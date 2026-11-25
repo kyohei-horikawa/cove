@@ -64,6 +64,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   private var revealSelectedTab = false
   private var searchButton: NSButton!
   private var copyPathButton: NSButton!
+  private var newFolderButton: NSButton?
   private var locationMode: LocationMode = .breadcrumb
   private enum LocationMode { case breadcrumb, path, search }
   private let monitor = PaneFolderMonitor()
@@ -225,8 +226,39 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     kindFilterControl.target = self
     kindFilterControl.action = #selector(changeKindFilter(_:))
     kindFilterControl.widthAnchor.constraint(equalToConstant: 100).isActive = true
-    let footerRow = horizontal([footer, activity, kindFilterControl])
+    let createFolder = symbolButton("folder.badge.plus", L("新規フォルダ"), target: self,
+      action: #selector(newFolderHere(_:)))
+    createFolder.setAccessibilityLabel(L("新規フォルダ ペイン%@", String(number)))
+    newFolderButton = createFolder
+    let terminal = symbolButton("terminal", L("現在のフォルダをGhosttyで開く"), target: self,
+      action: #selector(openCurrentFolderInGhostty(_:)))
+    terminal.setAccessibilityLabel(L("Ghosttyで開く ペイン%@", String(number)))
+    for button in [createFolder, terminal] {
+      button.isBordered = false
+      button.contentTintColor = .secondaryLabelColor
+      button.symbolConfiguration = .init(pointSize: 13, weight: .regular)
+      button.widthAnchor.constraint(equalToConstant: 24).isActive = true
+      button.heightAnchor.constraint(equalToConstant: 24).isActive = true
+    }
+    let actions = horizontal([createFolder, terminal], spacing: 2)
+    actions.widthAnchor.constraint(equalToConstant: 50).isActive = true
+    let status = horizontal([footer, activity])
+    let footerRow = NSView()
+    for control in [actions, status, kindFilterControl] {
+      control.translatesAutoresizingMaskIntoConstraints = false
+      footerRow.addSubview(control)
+    }
+    NSLayoutConstraint.activate([
+      actions.leadingAnchor.constraint(equalTo: footerRow.leadingAnchor, constant: 12),
+      actions.centerYAnchor.constraint(equalTo: footerRow.centerYAnchor),
+      status.leadingAnchor.constraint(equalTo: actions.trailingAnchor, constant: 8),
+      status.trailingAnchor.constraint(equalTo: kindFilterControl.leadingAnchor, constant: -8),
+      status.centerYAnchor.constraint(equalTo: footerRow.centerYAnchor),
+      kindFilterControl.trailingAnchor.constraint(equalTo: footerRow.trailingAnchor, constant: -12),
+      kindFilterControl.centerYAnchor.constraint(equalTo: footerRow.centerYAnchor),
+    ])
     footer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+    footer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     let stack = NSStackView(views: [header, scroll, footerRow])
     stack.orientation = .vertical
     stack.alignment = .width
@@ -260,17 +292,19 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       location.widthAnchor.constraint(greaterThanOrEqualToConstant: 80),
       location.widthAnchor.constraint(equalTo: nav.widthAnchor, constant: -112),
       footerRow.heightAnchor.constraint(equalToConstant: 28),
+      footerRow.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      footerRow.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       emptyLabel.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
       emptyLabel.centerYAnchor.constraint(equalTo: scroll.centerYAnchor),
       emptyLabel.widthAnchor.constraint(lessThanOrEqualTo: scroll.widthAnchor, constant: -24),
     ])
-    footerRow.edgeInsets = NSEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
     for button in [backButton, forwardButton, addTab, tabMenu, searchButton, copyPathButton] {
       button?.isBordered = false
       button?.widthAnchor.constraint(equalToConstant: 24).isActive = true
       button?.heightAnchor.constraint(equalToConstant: 28).isActive = true
     }
     rebuildTabs()
+    updateActionButtons()
     reload()
   }
   func configureGrid() {
@@ -413,12 +447,29 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       action: #selector(newFolderHere(_:)), keyEquivalent: "")
     item.target = self
     menu.addItem(item)
+    let terminal = NSMenuItem(title: L("Ghosttyで開く"),
+      action: #selector(openCurrentFolderInGhostty(_:)), keyEquivalent: "")
+    terminal.target = self
+    menu.addItem(terminal)
     return menu
+  }
+  func updateActionButtons() {
+    newFolderButton?.isEnabled = owner?.busy == false
   }
   @objc private func newFolderHere(_ sender: Any?) {
     owner?.activate(self)
     owner?.window?.makeFirstResponder(fileView)
     owner?.newFolder(sender)
+  }
+  @objc private func openCurrentFolderInGhostty(_ sender: Any?) {
+    owner?.activate(self)
+    owner?.openGhostty(at: url)
+  }
+  @objc private func openSelectionInGhostty(_ sender: Any?) {
+    owner?.activate(self)
+    let selected = selection
+    let folder = selected.count == 1 && selected[0].isDirectory ? selected[0].url : url
+    owner?.openGhostty(at: folder)
   }
   func makeContextMenu() -> NSMenu {
     let menu = NSMenu()
@@ -438,6 +489,11 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       item.target = owner
       menu.addItem(item)
     }
+    menu.addItem(.separator())
+    let terminal = NSMenuItem(title: L("Ghosttyで開く"),
+      action: #selector(openSelectionInGhostty(_:)), keyEquivalent: "")
+    terminal.target = self
+    menu.addItem(terminal)
     return menu
   }
   func setActive(_ active: Bool) {

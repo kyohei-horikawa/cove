@@ -331,6 +331,17 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     let ops = operations
     runOperation(L("フォルダを作成")) { try await ops.createFolder(at: dest) }
   }
+  func openGhostty(at folder: URL) {
+    guard let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.mitchellh.ghostty") else {
+      showError(NSError(domain: "Cove.Ghostty", code: 1,
+        userInfo: [NSLocalizedDescriptionKey: L("Ghosttyが見つかりません")]))
+      return
+    }
+    NSWorkspace.shared.open([folder], withApplicationAt: terminal, configuration: .init()) {
+      [weak self] _, error in
+      if let error { Task { @MainActor [weak self] in self?.showError(error) } }
+    }
+  }
   @objc func renameSelected(_ sender: Any?) {
     guard !busy, let selected = activePane.selection.first, activePane.selection.count == 1,
       let name = prompt(L("名前を変更"), value: selected.name)
@@ -770,6 +781,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     return enabled
   }
   func updateToolbar() {
+    for pane in panes where pane.isViewLoaded { pane.updateActionButtons() }
     for item in window?.toolbar?.items ?? [] {
       item.isEnabled = validateToolbarItem(item)
     }

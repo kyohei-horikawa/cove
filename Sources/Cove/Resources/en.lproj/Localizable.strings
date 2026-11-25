@@ -256,3 +256,8 @@
 "ペイン%@へコピー" = "Copy to Pane %@";
 "ペイン%@へ移動…" = "Move to Pane %@…";
 "ペイン%@へ移動" = "Focus Pane %@";
+"新規フォルダ ペイン%@" = "New Folder, Pane %@";
+"Ghosttyで開く" = "Open in Ghostty";
+"現在のフォルダをGhosttyで開く" = "Open Current Folder in Ghostty";
+"Ghosttyで開く ペイン%@" = "Open in Ghostty, Pane %@";
+"Ghosttyが見つかりません" = "Ghostty could not be found";
