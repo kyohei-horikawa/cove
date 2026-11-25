@@ -13,7 +13,7 @@ UI改善: 2段のペインヘッダー、幅に応じた場所表示、⌘Lの�
 ## 安全性と機能制約
 - フォルダ/リンクの移動は未対応。コピーは内容manifestのSHA-256照合後に同一保存先volume上で非上書き公開。ディレクトリ/リンクもコピー可能で、リンクを再帰追跡しない。容量は論理file sizeで、APFS共有extent・圧縮・resource fork込みの物理占有量ではない。
 - コピー/移動は完全なfilesystem transactionではない。外部プロセスが同時に書き換えるファイルではraceを完全に排除できない。作業中ファイルの移動は避ける。manifestは通常data fork/リンク文字列/構造を検証し、ACL/xattr/resource fork一致までは検証しない。FileManagerは可能な属性をコピーするが、その同一性を保証しない。
-- Undoは起動中のメモリ内だけ。コピーのUndoは意図的に未実装。移動をUndoすると元を復元するが、コピー先は保持する。Undoはinodeと非衝突を検査し、追加された内容を持つフォルダは削除しない。跨volumeのUndoは保守的に拒否、case-only renameはcase-insensitive volume上では衝突として拒否する場合がある。
+- Undoは起動中のメモリ内だけ。コピーのUndoは意図的に未実装。移動をUndoすると元を復元するが、コピー先は保持する。Undoはinodeと非衝突を検査し、追加された内容を持つフォルダは削除しない。跨volumeのUndoは保守的に拒否する。case-insensitive volume上の大文字・小文字のみのリネームとUndoは同一inodeかつ別エントリ非存在を確認したうえで2段階の非上書きリネーム（`RENAME_EXCL`）で安全に実行する。
 - 複数ファイル操作は順次実行。途中失敗時はそれ以前の成功が残り、全体rollbackをしない。FileManager.copyItem実行途中のキャンセル/byte進捗は未対応。ログ書き込み失敗が操作後に発生した場合、実ファイルの結果を確認する。履歴windowはログ全体を読むため長期運用でローテーションが必要。
 - 状態復元はタブパス・選択タブ・隠し設定・表示形式・種類フィルター・密度・ソート・ペイン数・分割方向・サイドバー・情報panel・操作対象ペイン・ウィンドウframe。表示列は保存するが、列の順序・幅と分割比率は名前付きワークスペースに含めない。symlink先のフォルダをダブルクリックすると既定アプリで開く。アプリpackageも現時点でフォルダ扱いになる。
 
@@ -64,3 +64,5 @@ Material Icon Theme素材: `material-icon-theme` v5.40.0（MIT License）の参�
 パス補完・Finder連携・CLIランチャー: パス入力（⌘L）のTab／Shift＋Tab補完は指定ディレクトリ直下の通常フォルダのみを非同期列挙し、symlinkを追跡しない。Finder連携について、実機（macOS 27.2.1）では`NSWorkspace.setDefaultApplication`だけでなく`LSSetDefaultRoleHandlerForContentType`も`public.folder`（`.all`/`.viewer`/`.editor`および`com.apple.finder`自身への指定を含む）に対して`paramErr (-50)`を返すことを確認した。そのため「Coveを標準ファイルブラウザにする」では非公開LaunchServices plistの直接書き換えを行わず、`LSRegisterURL`と`NSFileViewer`（「Finderで表示」系の標準ビューア）を設定・バックアップ復元し、`public.folder`を変更できなかった場合はその旨をステータス表示する。`cove` CLIおよび他アプリからの「Finderで表示」Apple Eventの実操作連携は追加確認が必要。
 
 Open With固定（サブメニュー＋拡張子別固定）: ピン留めアプリ一覧と拡張子ごとの固定アプリはCoveの`state.json`に保存し、macOS全体の既定アプリ（LaunchServices）は変更しない。おすすめアプリ一覧は拡張子から解決した`UTType`のみで取得し、symlink先を追跡しない。複数選択時は全項目が同一の非空拡張子を持つ通常ファイルの場合のみ拡張子固定メニューを表示する。登録済み`.app`が移動・削除されている場合は通知のうえmacOS既定アプリへフォールバックする。右クリックサブメニューやパネルのGUI実操作は未検証。
+
+2026-11-26のバグ修正・UI改善パス: `CoveCore`（重複しない複製命名、APFSでの安全な大文字小文字リネーム／Undo、RAW拡張子セット統一、ソートの決定的な名前タイブレーク、EXIF数値整形、`OpenLocation`のパス正規化）およびGUI（日本語IME変換保護、テキスト欄とファイル操作の⌘Z分離、修飾キー厳密判定、情報パネルの複数選択サマリー・シンボリックリンク先表示、フォルダ統計・操作履歴・コマンドパレットの改善、タイル対応の並べ替えメニュー、タブ／サイドバー／サブフォルダD&D・ホバー・空状態改善）は自動テスト（Core 30件・GUI 24件）とrelease `Cove.app`の隔離起動・CLIスモークテストまで確認済み。画面収録権限の制約によりスクリーンショットによる視覚回帰確認・実マウスD&D・VoiceOver操作は未検証。

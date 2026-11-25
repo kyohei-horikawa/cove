@@ -171,3 +171,11 @@ Terminal画面への操作ツールアクセスは拒否されたため、別の
 
 ## Open With固定（2026-11-26）
 `swift build`、コアテスト25件、GUIテスト12件（`OpenWithTests` 3件・日英`LocalizationTests`含む）、`./scripts/build-app.sh`による`build/Cove.app`再ビルドに成功。`OpenWithPreferences`の正規化・重複排除・ピン留め／解除・拡張子別バッチ起動・欠損アプリ時のフォールバック・旧`state.json`後方互換・壊れたsymlinkに対するおすすめアプリ取得安全性を自動テストで確認した。最新`build/Cove.app`を再起動してプロセス更新を確認。右クリックサブメニューと`NSOpenPanel`チェックボックスのGUI実操作は未検証。
+
+## バグ修正・UI改善パス（2026-11-26）
+`swift test --package-path Packages/CoveCore`（30件成功）、`swift test`（24件成功）、`swift build`、`./scripts/build-app.sh release`（警告0件、adhoc署名）に成功。
+
+- **CoveCoreバグ修正**: `FileOperations.duplicate(_:)`の非上書き連番命名（ファイル／ドット付きフォルダ／ドットファイル）、case-insensitive APFS上での安全な2段階`RENAME_EXCL`による大文字・小文字リネームとUndo、symlinkコピー時の誤った自己内包拒否修正、`FileKindFilter.rawExtensions`（14拡張子）を`MetadataService`・`ThumbnailPipeline`へ統一、ソート時の決定的な昇順名前タイブレーク、EXIF数値／露出時間整形、`OpenLocation`のパス正規化による同一フォルダ統合を単体テストで検証した。
+- **GUI入力・ショートカット・メモリ修正**: `PaneController`の`hasMarkedText()`による日本語IME変換保護、⌘Zのレスポンダーチェーン分離（テキスト編集中は`NSWindow`のテキストUndo、ファイル一覧／タイルではファイルUndo）、修飾キーの厳密判定（`Opt+Space`や`Shift+⌘↓`等の誤奪取防止）、一覧ヘッダー／タイル余白ダブルクリックの誤起動防止、メニュー項目・コピー／ペーストのバリデーション、Quick Lookの非選択時トグルとペイン切替同期、`FileRowView.prepareForReuse()`のホバー残留修正、`BrowserWindowController.deinit`でのボリューム監視解除、言語切替・ワークスペース復元時の非表示ペイン遅延維持とUndo履歴保持を実装・テストした。
+- **UI・操作性改善**: 親フォルダ移動時の元フォルダ自動選択、作成／リネーム／複製／コピー／復元項目の自動選択表示、ファイル名変更時の拡張子除外選択、リスト／タイルのタイプ選択、タブ前後切替（⇧⌘[／⇧⌘]）・中クリック閉じ・右クリックメニュー、サブフォルダD&Dと自己フォルダドロップ拒否、サイドバーのReturn移動・フォーカス復帰・右クリックメニュー、情報パネルの複数選択集計（合計容量・内訳）と非表示時I/O抑止・シンボリックリンク先表示、フォルダ統計の容量順ソート・コピー対応、操作履歴の新しい順整形表示／JSONL切替、コマンドパレットの関連度ランキングと操作拡充、タイル対応の「並べ替え」メニュー、フォルダの「新しいタブ／対向ペインで開く」、ホバー／アクティブペイン／フッター／空状態／等幅数字日付／お気に入り塗りつぶし星の調整を実装し、全`L("...")`リテラルの日英翻訳網羅を自動テストで検証した。
+- **実機スモーク検証**: 専用一時ディレクトリと隔離`--state-directory`でrelease版`build/Cove.app/Contents/MacOS/cove-files`（`list`/`stats`/`hash`）および`Cove.app`の起動・`--folder`オープン・`state.json`保存・終了を確認。ユーザーの写真およびライブ設定には一切書き込んでいない。画面収録・実ポインターD&D・VoiceOverの目視操作は未検証。
