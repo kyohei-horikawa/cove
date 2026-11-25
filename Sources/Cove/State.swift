@@ -12,6 +12,7 @@ struct SavedState: Codable {
   var favorites: [String] = []
   var recent: [String] = []
   var inspectorVisible = true
+  var appearance: String?
 }
 @MainActor final class StateStore {
   static let shared = StateStore()
@@ -56,6 +57,7 @@ struct SavedState: Codable {
 @MainActor func horizontal(_ views: [NSView], spacing: CGFloat = 6) -> NSStackView {
   let stack = NSStackView(views: views)
   stack.orientation = .horizontal
+  stack.distribution = .fill
   stack.alignment = .centerY
   stack.spacing = spacing
   return stack

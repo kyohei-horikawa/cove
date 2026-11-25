@@ -39,14 +39,22 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   let emptyLabel = NSTextField(labelWithString: "")
   let activity = NSProgressIndicator()
   let tabBar = NSStackView()
-  let activeStrip = NSView()
-  private var watcher: FolderWatcher?
+  let header = PaneHeaderView()
+  let paneLabel = NSTextField(labelWithString: "")
+  let location = NSView()
+  let tabScroll = NSScrollView()
+  private var isActive = false
+  private var revealSelectedTab = false
+  private var searchButton: NSButton!
+  private var locationMode: LocationMode = .breadcrumb
+  private enum LocationMode { case breadcrumb, path, search }
+  private let monitor = PaneFolderMonitor()
+  private var monitorTask: Task<Void, Never>?
   private var loadTask: Task<Void, Never>?
   private var searchTask: Task<Void, Never>?
   private let service = DirectoryService()
   private var backButton: NSButton!
   private var forwardButton: NSButton!
-  private var upButton: NSButton!
   init(number: Int, saved: SavedPane?, initial: URL) {
     self.number = number
     let paths = saved?.paths ?? []
@@ -60,46 +68,73 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
   override func loadView() {
     view = NSView()
-    view.wantsLayer = true
-    activeStrip.wantsLayer = true
-    activeStrip.translatesAutoresizingMaskIntoConstraints = false
+    header.translatesAutoresizingMaskIntoConstraints = false
     tabBar.orientation = .horizontal
-    tabBar.spacing = 2
+    tabBar.spacing = 4
     tabBar.alignment = .centerY
     tabBar.distribution = .fill
+    tabBar.translatesAutoresizingMaskIntoConstraints = true
+    tabScroll.drawsBackground = false
+    tabScroll.hasHorizontalScroller = true
+    tabScroll.horizontalScroller?.controlSize = .mini
+    tabScroll.autohidesScrollers = true
+    tabScroll.borderType = .noBorder
+    tabScroll.documentView = tabBar
+    paneLabel.stringValue = "ペイン \(number)"
+    paneLabel.font = .systemFont(ofSize: 11, weight: .medium)
+    paneLabel.setContentHuggingPriority(.required, for: .horizontal)
+    let addTab = symbolButton("plus", "新規タブ ⌘T", target: self, action: #selector(newTab))
+    let tabMenu = symbolButton("chevron.down", "タブの一覧", target: self, action: #selector(showTabMenu(_:)))
+    let tabsRow = horizontal([paneLabel, tabScroll, addTab, tabMenu], spacing: 8)
+    tabsRow.translatesAutoresizingMaskIntoConstraints = false
     backButton = symbolButton("chevron.left", "戻る ⌘[", target: self, action: #selector(back))
     forwardButton = symbolButton("chevron.right", "進む ⌘]", target: self, action: #selector(forward))
-    upButton = symbolButton("arrow.up", "親フォルダ ⌘↑", target: self, action: #selector(up))
     pathField.placeholderString = "フォルダパスを入力 ⌘L"
     pathField.font = .systemFont(ofSize: 12)
+    pathField.delegate = self
     pathField.target = self
     pathField.action = #selector(goPath)
     pathField.setAccessibilityLabel("フォルダパス ペイン\(number)")
-    let refresh = symbolButton(
-      "arrow.clockwise", "再読み込み ⌘R", target: self, action: #selector(refresh))
-    let nav = horizontal([backButton, forwardButton, upButton, pathField, refresh], spacing: 4)
-    pathField.setContentHuggingPriority(.defaultLow, for: .horizontal)
-    search.placeholderString = "名前で検索"
+    search.placeholderString = "このフォルダを検索"
     search.delegate = self
     search.sendsSearchStringImmediately = true
     search.setAccessibilityLabel("名前検索 ペイン\(number)")
     breadcrumb.pathStyle = .standard
+    breadcrumb.clipsToBounds = true
+    location.clipsToBounds = true
+    breadcrumb.font = .systemFont(ofSize: 12)
+    breadcrumb.focusRingType = .default
     breadcrumb.target = self
     breadcrumb.action = #selector(breadcrumbClicked)
     breadcrumb.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-    search.widthAnchor.constraint(equalToConstant: 150).isActive = true
-    let pathRow = horizontal([breadcrumb, search], spacing: 10)
-    breadcrumb.setContentHuggingPriority(.defaultLow, for: .horizontal)
+    breadcrumb.setAccessibilityLabel("フォルダの場所 ペイン\(number)")
+    for editor in [breadcrumb, pathField, search] {
+      editor.translatesAutoresizingMaskIntoConstraints = false
+      location.addSubview(editor)
+      NSLayoutConstraint.activate([
+        editor.leadingAnchor.constraint(equalTo: location.leadingAnchor),
+        editor.trailingAnchor.constraint(equalTo: location.trailingAnchor),
+        editor.centerYAnchor.constraint(equalTo: location.centerYAnchor),
+      ])
+    }
+    pathField.isHidden = true
+    search.isHidden = true
+    location.setContentHuggingPriority(.init(1), for: .horizontal)
+    searchButton = symbolButton("magnifyingglass", "このフォルダを検索 ⌘F", target: self, action: #selector(toggleSearch))
+    let nav = horizontal([backButton, forwardButton, location, searchButton], spacing: 4)
+    nav.translatesAutoresizingMaskIntoConstraints = false
+    header.addSubview(tabsRow)
+    header.addSubview(nav)
     let scroll = NSScrollView()
     scroll.hasVerticalScroller = true
     scroll.hasHorizontalScroller = true
     scroll.autohidesScrollers = true
     scroll.borderType = .noBorder
     table.headerView = NSTableHeaderView()
-    table.usesAlternatingRowBackgroundColors = true
-    table.style = .fullWidth
-    table.rowHeight = 28
-    table.intercellSpacing = NSSize(width: 10, height: 2)
+    table.usesAlternatingRowBackgroundColors = false
+    table.style = .inset
+    table.rowHeight = 30
+    table.intercellSpacing = NSSize(width: 12, height: 2)
     table.allowsMultipleSelection = true
     table.allowsEmptySelection = true
     table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
@@ -143,36 +178,61 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     activity.isDisplayedWhenStopped = false
     let footerRow = horizontal([footer, activity])
     footer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-    let stack = NSStackView(views: [tabBar, nav, pathRow, scroll, footerRow])
+    let stack = NSStackView(views: [header, scroll, footerRow])
     stack.orientation = .vertical
     stack.alignment = .width
-    stack.spacing = 8
+    stack.spacing = 0
     stack.translatesAutoresizingMaskIntoConstraints = false
     view.addSubview(stack)
-    view.addSubview(activeStrip)
     emptyLabel.textColor = .secondaryLabelColor
     emptyLabel.font = .systemFont(ofSize: 13)
     emptyLabel.translatesAutoresizingMaskIntoConstraints = false
     emptyLabel.isHidden = true
     view.addSubview(emptyLabel)
     NSLayoutConstraint.activate([
-      activeStrip.topAnchor.constraint(equalTo: view.topAnchor),
-      activeStrip.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      activeStrip.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      activeStrip.heightAnchor.constraint(equalToConstant: 2),
-      stack.topAnchor.constraint(equalTo: view.topAnchor, constant: 10),
-      stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
-      stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
-      stack.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -8),
-      tabBar.heightAnchor.constraint(equalToConstant: 28),
-      nav.heightAnchor.constraint(equalToConstant: 28),
-      pathRow.heightAnchor.constraint(equalToConstant: 24),
-      footerRow.heightAnchor.constraint(equalToConstant: 20),
+      stack.topAnchor.constraint(equalTo: view.topAnchor),
+      stack.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      stack.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      stack.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+      header.heightAnchor.constraint(equalToConstant: 84),
+      header.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      header.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      tabsRow.topAnchor.constraint(equalTo: header.topAnchor, constant: 8),
+      tabsRow.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 12),
+      tabsRow.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -12),
+      tabsRow.heightAnchor.constraint(equalToConstant: 32),
+      tabScroll.widthAnchor.constraint(greaterThanOrEqualToConstant: 80),
+      nav.topAnchor.constraint(equalTo: tabsRow.bottomAnchor, constant: 4),
+      nav.leadingAnchor.constraint(equalTo: tabsRow.leadingAnchor),
+      nav.trailingAnchor.constraint(equalTo: tabsRow.trailingAnchor),
+      nav.heightAnchor.constraint(equalToConstant: 32),
+      location.heightAnchor.constraint(equalToConstant: 28),
+      location.widthAnchor.constraint(greaterThanOrEqualToConstant: 80),
+      location.widthAnchor.constraint(equalTo: nav.widthAnchor, constant: -84),
+      footerRow.heightAnchor.constraint(equalToConstant: 32),
       emptyLabel.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
       emptyLabel.centerYAnchor.constraint(equalTo: scroll.centerYAnchor),
+      emptyLabel.widthAnchor.constraint(lessThanOrEqualTo: scroll.widthAnchor, constant: -24),
     ])
+    footerRow.edgeInsets = NSEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
+    for button in [backButton, forwardButton, addTab, tabMenu, searchButton] {
+      button?.isBordered = false
+      button?.widthAnchor.constraint(equalToConstant: 24).isActive = true
+      button?.heightAnchor.constraint(equalToConstant: 28).isActive = true
+    }
     rebuildTabs()
     reload()
+  }
+  override func viewDidLayout() {
+    super.viewDidLayout()
+    // Preserve a legible current-folder name and the full ancestor menu in narrow panes.
+    let style: NSPathControl.Style = view.bounds.width < 408 ? .popUp : .standard
+    if breadcrumb.pathStyle != style { breadcrumb.pathStyle = style }
+    if revealSelectedTab, tabBar.arrangedSubviews.indices.contains(tabIndex) {
+      revealSelectedTab = false
+      let tab = tabBar.arrangedSubviews[tabIndex]
+      tab.scrollToVisible(tab.bounds)
+    }
   }
   func makeContextMenu() -> NSMenu {
     let menu = NSMenu()
@@ -195,8 +255,14 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     return menu
   }
   func setActive(_ active: Bool) {
-    activeStrip.layer?.backgroundColor =
-      (active ? NSColor.controlAccentColor : NSColor.separatorColor).cgColor
+    isActive = active
+    header.active = active
+    paneLabel.font = .systemFont(ofSize: 11, weight: active ? .semibold : .regular)
+    paneLabel.textColor = active ? .controlAccentColor : .secondaryLabelColor
+    paneLabel.setAccessibilityValue(active ? "アクティブ" : "非アクティブ")
+    for tab in tabBar.arrangedSubviews.compactMap({ $0 as? BrowserTabView }) {
+      tab.paneActive = active
+    }
   }
   func rebuildTabs() {
     for v in tabBar.arrangedSubviews {
@@ -205,26 +271,28 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     }
     for (i, tab) in tabs.enumerated() {
       let name = tab.url.lastPathComponent.isEmpty ? "/" : tab.url.lastPathComponent
-      let button = NSButton(title: name, target: self, action: #selector(selectTab(_:)))
-      button.tag = i
-      button.bezelStyle = .texturedRounded
-      button.state = i == tabIndex ? .on : .off
-      button.setButtonType(.pushOnPushOff)
-      button.font = .systemFont(ofSize: 11, weight: i == tabIndex ? .semibold : .regular)
-      button.lineBreakMode = .byTruncatingMiddle
-      button.toolTip = tab.url.path
-      button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-      tabBar.addArrangedSubview(button)
+      let item = BrowserTabView(name: name, path: tab.url.path, index: i,
+                                selected: i == tabIndex, canClose: tabs.count > 1, target: self)
+      item.paneActive = isActive
+      tabBar.addArrangedSubview(item)
     }
-    tabBar.addArrangedSubview(
-      symbolButton("plus", "新規タブ ⌘T", target: self, action: #selector(newTab)))
-    if tabs.count > 1 {
-      tabBar.addArrangedSubview(
-        symbolButton("xmark", "タブを閉じる ⌘W", target: self, action: #selector(closeTab)))
+    tabBar.setFrameSize(NSSize(width: tabBar.fittingSize.width, height: 32))
+    tabBar.layoutSubtreeIfNeeded()
+    revealSelectedTab = true
+    view.needsLayout = true
+  }
+  @objc func showTabMenu(_ sender: NSButton) {
+    let menu = NSMenu()
+    for (i, tab) in tabs.enumerated() {
+      let item = NSMenuItem(title: tab.url.lastPathComponent.isEmpty ? "/" : tab.url.lastPathComponent,
+                            action: #selector(selectTab(_:)), keyEquivalent: "")
+      item.tag = i
+      item.target = self
+      item.state = i == tabIndex ? .on : .off
+      item.toolTip = tab.url.path
+      menu.addItem(item)
     }
-    let spacer = NSView()
-    spacer.setContentHuggingPriority(.init(1), for: .horizontal)
-    tabBar.addArrangedSubview(spacer)
+    menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.minY), in: sender)
   }
   @objc func newTab() {
     tabs.append(BrowserTab(url: url))
@@ -232,11 +300,20 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     changeTab()
   }
   @objc func closeTab() {
+    closeTab(at: tabIndex)
+  }
+  @objc func closeTabButton(_ sender: NSButton) { closeTab(at: sender.tag) }
+  private func closeTab(at index: Int) {
     guard tabs.count > 1 else { return }
-    closedTabs.append(url)
-    tabs.remove(at: tabIndex)
+    let selected = tabIndex == index
+    closedTabs.append(tabs[index].url)
+    tabs.remove(at: index)
+    if index < tabIndex { tabIndex -= 1 }
     tabIndex = min(tabIndex, tabs.count - 1)
-    changeTab()
+    if selected { changeTab() } else {
+      rebuildTabs()
+      owner?.saveState()
+    }
   }
   func restoreTab() {
     guard let path = closedTabs.popLast() else { return }
@@ -244,12 +321,15 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     tabIndex = tabs.count - 1
     changeTab()
   }
-  @objc func selectTab(_ sender: NSButton) {
-    tabIndex = sender.tag
+  @objc func selectTab(_ sender: AnyObject) {
+    guard let index = (sender as? NSButton)?.tag ?? (sender as? NSMenuItem)?.tag,
+          tabs.indices.contains(index) else { return }
+    tabIndex = index
     changeTab()
   }
   func changeTab() {
     search.stringValue = ""
+    setLocationMode(.breadcrumb)
     allEntries = []
     rows = []
     table.reloadData()
@@ -261,6 +341,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   func navigate(_ folder: URL) {
     tabs[tabIndex].navigate(folder.standardizedFileURL)
     search.stringValue = ""
+    setLocationMode(.breadcrumb)
     allEntries = []
     rows = []
     table.reloadData()
@@ -280,6 +361,64 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     changeTab()
   }
   @objc func up() { navigate(url.deletingLastPathComponent()) }
+  func focusPath() {
+    owner?.activate(self)
+    pathField.stringValue = url.path
+    setLocationMode(.path)
+    view.window?.makeFirstResponder(pathField)
+    pathField.selectText(nil)
+  }
+  @objc func focusSearch() {
+    owner?.activate(self)
+    setLocationMode(.search)
+    view.window?.makeFirstResponder(search)
+    search.selectText(nil)
+  }
+  @objc func toggleSearch() {
+    if locationMode == .search { cancelLocationEditing() } else { focusSearch() }
+  }
+  @objc func finishSearch() { view.window?.makeFirstResponder(table) }
+  override func cancelOperation(_ sender: Any?) {
+    if locationMode != .breadcrumb { cancelLocationEditing() }
+  }
+  private func setLocationMode(_ mode: LocationMode) {
+    locationMode = mode
+    breadcrumb.isHidden = mode != .breadcrumb
+    pathField.isHidden = mode != .path
+    search.isHidden = mode != .search
+    searchButton?.image = NSImage(systemSymbolName: mode == .search ? "xmark" : "magnifyingglass",
+                                  accessibilityDescription: nil)
+    let help = mode == .search ? "検索を閉じる Esc" : "このフォルダを検索 ⌘F"
+    searchButton?.toolTip = help
+    searchButton?.setAccessibilityLabel(help)
+    searchButton?.contentTintColor = mode == .search ? .controlAccentColor : .secondaryLabelColor
+  }
+  private func cancelLocationEditing() {
+    if locationMode == .path {
+      pathField.stringValue = url.path
+      setLocationMode(search.stringValue.isEmpty ? .breadcrumb : .search)
+    } else {
+      search.stringValue = ""
+      setLocationMode(.breadcrumb)
+      applyFilter()
+    }
+    view.window?.makeFirstResponder(table)
+  }
+  func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+    if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+      cancelLocationEditing()
+      return true
+    }
+    if control === pathField, commandSelector == #selector(NSResponder.insertNewline(_:)) {
+      goPath()
+      return true
+    }
+    if control === search, commandSelector == #selector(NSResponder.insertNewline(_:)) {
+      finishSearch()
+      return true
+    }
+    return false
+  }
   @objc func goPath() {
     let path = NSString(string: pathField.stringValue).expandingTildeInPath
     let target = path.hasPrefix("/") ? URL(fileURLWithPath: path) : url.appendingPathComponent(path)
@@ -299,17 +438,27 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     let hidden = showHidden
     pathField.stringValue = folder.path
     breadcrumb.url = folder
+    breadcrumb.toolTip = folder.path + "\n⌘Lでパスを編集"
     backButton.isEnabled = tabs[tabIndex].index > 0
     forwardButton.isEnabled = tabs[tabIndex].index + 1 < tabs[tabIndex].history.count
     activity.startAnimation(nil)
     emptyLabel.isHidden = true
     footer.stringValue = "読み込み中…"
-    watcher = nil
-    do {
-      watcher = try FolderWatcher(url: folder) { [weak self] in
-        Task { @MainActor [weak self] in self?.reload() }
+    monitorTask?.cancel()
+    let monitor = monitor
+    monitorTask = Task { [weak self] in
+      do {
+        try await monitor.watch(folder) { [weak self] in
+          Task { @MainActor [weak self] in
+            guard let self, self.url == folder else { return }
+            self.reload()
+          }
+        }
+      } catch {
+        guard !Task.isCancelled else { return }
+        self?.owner?.status("監視: \(error.localizedDescription)")
       }
-    } catch { owner?.status("監視: \(error.localizedDescription)") }
+    }
     loadTask = Task { [weak self] in
       guard let self else { return }
       do {
@@ -376,6 +525,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
         ? ""
         : " ・ \(items.count)選択 ・ \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))")
       + (showHidden ? " ・ 隠し項目表示" : "")
+    footer.toolTip = footer.stringValue
   }
   func tableView(
     _ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]
@@ -407,10 +557,13 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   }()
   func makeCell(_ id: NSUserInterfaceItemIdentifier) -> NSTableCellView {
     let cell = NSTableCellView()
+    cell.clipsToBounds = true
     cell.identifier = id
     let label = NSTextField(labelWithString: "")
-    label.font = .systemFont(ofSize: 12)
+    label.font = .systemFont(ofSize: 13)
     label.lineBreakMode = .byTruncatingMiddle
+    label.maximumNumberOfLines = 1
+    label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     label.translatesAutoresizingMaskIntoConstraints = false
     cell.textField = label
     cell.addSubview(label)
@@ -430,6 +583,10 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     } else {
       label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2).isActive = true
       label.textColor = .secondaryLabelColor
+      if id.rawValue == "size" {
+        label.alignment = .right
+        label.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+      } else { label.font = .systemFont(ofSize: 12) }
     }
     NSLayoutConstraint.activate([
       label.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -4),
@@ -479,5 +636,21 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   }
   var saved: SavedPane {
     SavedPane(paths: tabs.map { $0.url.path }, selectedTab: tabIndex, showHidden: showHidden)
+  }
+}
+
+/// Creating/stopping an FSEvents stream may wait on filesystem access. Keep it off MainActor
+/// and retain the same stream when only the directory contents change.
+private actor PaneFolderMonitor {
+  private var folder: URL?
+  private var watcher: FolderWatcher?
+
+  func watch(_ url: URL, onChange: @escaping @Sendable () -> Void) throws {
+    try Task.checkCancellation()
+    if folder == url, watcher != nil { return }
+    watcher = nil
+    folder = nil
+    watcher = try FolderWatcher(url: url, onChange: onChange)
+    folder = url
   }
 }

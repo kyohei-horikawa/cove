@@ -23,7 +23,7 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     table.headerView = nil
     table.style = .sourceList
     table.backgroundColor = .clear
-    table.rowHeight = 29
+    table.rowHeight = 32
     table.focusRingType = .none
     let column = NSTableColumn(identifier: .init("location"))
     table.addTableColumn(column)
@@ -83,6 +83,11 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
       }
     }
     table.reloadData()
+    if let url = owner?.activePane.url { selectLocation(url) }
+  }
+  func selectLocation(_ url: URL) {
+    let index = rows.firstIndex { $0.url?.standardizedFileURL == url.standardizedFileURL }
+    table.selectRowIndexes(index.map { IndexSet(integer: $0) } ?? [], byExtendingSelection: false)
   }
   func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
   func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool { rows[row].url == nil }
@@ -94,7 +99,7 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     let data = rows[row]
     if data.url == nil {
       let text = NSTextField(labelWithString: data.title)
-      text.font = .systemFont(ofSize: 10, weight: .semibold)
+      text.font = .systemFont(ofSize: 11, weight: .semibold)
       text.textColor = .secondaryLabelColor
       return text
     }
@@ -102,10 +107,10 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     cell.toolTip = data.url?.path
     let icon = NSImageView(
       image: NSImage(systemSymbolName: data.symbol, accessibilityDescription: nil) ?? NSImage())
-    icon.contentTintColor = .secondaryLabelColor
+    icon.contentTintColor = .controlAccentColor
     icon.translatesAutoresizingMaskIntoConstraints = false
     let text = NSTextField(labelWithString: data.title)
-    text.font = .systemFont(ofSize: 12)
+    text.font = .systemFont(ofSize: 13)
     text.lineBreakMode = .byTruncatingMiddle
     text.translatesAutoresizingMaskIntoConstraints = false
     cell.addSubview(icon)

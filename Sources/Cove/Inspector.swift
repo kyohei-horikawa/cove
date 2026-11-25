@@ -1,6 +1,7 @@
 import AppKit
 import CoveCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 @MainActor final class InspectorModel: ObservableObject {
   @Published var entry: FileEntry?
@@ -10,13 +11,18 @@ import SwiftUI
   @Published var error: String?
   private var task: Task<Void, Never>?
   private let service = MetadataService()
+  var showsPhotoMetadata: Bool {
+    guard selectionCount == 1, let entry, !entry.isDirectory, !entry.isSymbolicLink else { return false }
+    return ["arw", "cr2", "cr3", "dng", "raf", "nef"].contains(entry.fileExtension)
+      || UTType(filenameExtension: entry.fileExtension)?.conforms(to: .image) == true
+  }
   func update(_ entries: [FileEntry]) {
     task?.cancel()
     metadata = nil
     error = nil
     selectionCount = entries.count
     entry = entries.first
-    guard let entry = entries.first, entries.count == 1, !entry.isDirectory, !entry.isSymbolicLink
+    guard let entry = entries.first, showsPhotoMetadata
     else {
       loading = false
       return
@@ -53,16 +59,19 @@ struct InspectorView: View {
       if let entry = model.entry {
         ScrollView {
           VStack(alignment: .leading, spacing: 16) {
-            HStack {
-              Spacer()
+            HStack(alignment: .center, spacing: 12) {
               Image(nsImage: NSWorkspace.shared.icon(forFile: entry.url.path)).resizable()
-                .scaledToFit().frame(width: 76, height: 76)
-              Spacer()
-            }.padding(.top, 20)
-            Text(model.selectionCount > 1 ? "\(model.selectionCount)項目を選択" : entry.name).font(
-              .system(size: 15, weight: .semibold)
-            ).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            field("種類", entry.kind)
+                .scaledToFit().frame(width: 48, height: 48)
+              VStack(alignment: .leading, spacing: 4) {
+                Text(model.selectionCount > 1 ? "\(model.selectionCount)項目を選択" : entry.name)
+                  .font(.system(size: 14, weight: .semibold))
+                  .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                if model.selectionCount == 1 {
+                  Text(entry.kind).font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+              }
+            }.padding(.top, 16)
+            Divider()
             if !entry.isDirectory {
               field("容量", ByteCountFormatter.string(fromByteCount: entry.size, countStyle: .file))
             }
@@ -73,9 +82,9 @@ struct InspectorView: View {
               field("作成日時", created.formatted(date: .numeric, time: .shortened))
             }
             field("場所", entry.url.deletingLastPathComponent().path)
-            if model.selectionCount == 1 {
+            if model.showsPhotoMetadata {
               Divider()
-              Text("写真メタデータ").font(.subheadline).foregroundStyle(.secondary)
+              Text("撮影情報").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
               if model.loading { ProgressView().controlSize(.small) }
               if let error = model.error { Text(error).foregroundStyle(.red) }
               ForEach(model.metadata?.fields ?? []) { field($0.label, $0.value) }
@@ -104,13 +113,15 @@ struct InspectorView: View {
         Spacer()
       }
     }.frame(minWidth: 220, idealWidth: 260, maxWidth: .infinity, maxHeight: .infinity).background(
-      Color(nsColor: .controlBackgroundColor))
+      Color(nsColor: .windowBackgroundColor))
   }
   private func field(_ title: String, _ value: String) -> some View {
-    VStack(alignment: .leading, spacing: 3) {
-      Text(title).font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
+    HStack(alignment: .top, spacing: 12) {
+      Text(title).font(.system(size: 11)).foregroundStyle(.secondary)
+        .frame(width: 64, alignment: .leading)
       Text(value).font(.system(size: 12)).textSelection(.enabled).fixedSize(
         horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }.contextMenu { Button("コピー") { copy(value) } }.frame(maxWidth: .infinity, alignment: .leading)
   }
 }

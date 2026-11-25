@@ -13,6 +13,9 @@ import AppKit
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
   var browser: BrowserWindowController!
   func applicationDidFinishLaunching(_ notification: Notification) {
+    if let name = StateStore.shared.state.appearance {
+      NSApp.appearance = NSAppearance(named: NSAppearance.Name(name))
+    }
     let args = CommandLine.arguments
     let initial: URL? = args.firstIndex(of: "--folder").flatMap {
       args.indices.contains($0 + 1) ? URL(fileURLWithPath: args[$0 + 1]) : nil
@@ -109,6 +112,7 @@ import AppKit
     let view = menu("表示")
     add(view, "Quick Look", #selector(BrowserWindowController.quickLook(_:)), " ", [])
     add(view, "再読み込み", #selector(BrowserWindowController.refresh(_:)), "r")
+    add(view, "このフォルダを検索", #selector(BrowserWindowController.focusSearch(_:)), "f")
     add(
       view, "隠しファイルを表示", #selector(BrowserWindowController.toggleHidden(_:)), ".",
       [.command, .shift])
@@ -124,6 +128,16 @@ import AppKit
       view, "フォルダ統計…", #selector(BrowserWindowController.showStatistics(_:)), "i",
       [.command, .shift])
     add(view, "操作履歴…", #selector(BrowserWindowController.showHistory(_:)), "h", [.command, .shift])
+    let appearanceItem = NSMenuItem(title: "外観", action: nil, keyEquivalent: "")
+    let appearanceMenu = NSMenu(title: "外観")
+    appearanceItem.submenu = appearanceMenu
+    view.addItem(appearanceItem)
+    for (i, title) in ["システムに合わせる", "ライト", "ダーク"].enumerated() {
+      let item = NSMenuItem(title: title, action: #selector(BrowserWindowController.setAppearance(_:)), keyEquivalent: "")
+      item.tag = i
+      item.target = browser
+      appearanceMenu.addItem(item)
+    }
     let columnsItem = NSMenuItem(title: "カラム", action: nil, keyEquivalent: "")
     let columns = NSMenu(title: "カラム")
     columnsItem.submenu = columns
@@ -139,7 +153,7 @@ import AppKit
     let density = NSMenu(title: "表示密度")
     densityItem.submenu = density
     view.addItem(densityItem)
-    for (name, height) in [("コンパクト", 22), ("標準", 28), ("ゆったり", 36)] {
+    for (name, height) in [("コンパクト", 24), ("標準", 30), ("ゆったり", 38)] {
       let item = NSMenuItem(
         title: name, action: #selector(BrowserWindowController.setDensity(_:)), keyEquivalent: "")
       item.tag = height

@@ -5,7 +5,7 @@ import SwiftUI
 
 @MainActor
 final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate,
-  NSMenuItemValidation, @preconcurrency QLPreviewPanelDataSource
+  NSMenuItemValidation, NSToolbarItemValidation, @preconcurrency QLPreviewPanelDataSource
 {
   let sidebar = SidebarController()
   let paneSplit = NSSplitViewController()
@@ -53,8 +53,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     rootSplit.splitView.dividerStyle = .thin
     rootSplit.splitView.autosaveName = "CoveRootSplit"
     let side = NSSplitViewItem(sidebarWithViewController: sidebar)
-    side.minimumThickness = 155
-    side.maximumThickness = 245
+    side.minimumThickness = 170
+    side.maximumThickness = 260
     side.canCollapse = true
     rootSplit.addSplitViewItem(side)
     paneSplit.splitView.isVertical = true
@@ -108,7 +108,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     toolbar.displayMode = .iconOnly
     toolbar.allowsUserCustomization = true
     window.toolbar = toolbar
-    window.toolbarStyle = .unified
+    window.toolbarStyle = .unifiedCompact
     if !window.setFrameUsingName("CoveMainWindow") { window.center() }
     activate(panes[0])
     for name in [
@@ -129,6 +129,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   func activate(_ pane: PaneController) {
     if let i = panes.firstIndex(where: { $0 === pane }) { activeIndex = i }
     for p in panes { p.setActive(p === pane) }
+    sidebar.selectLocation(pane.url)
     window?.title =
       "Cove — " + (pane.url.lastPathComponent.isEmpty ? "/" : pane.url.lastPathComponent)
     inspectorModel.update(pane.selection)
@@ -345,8 +346,16 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     }
   }
   @objc func focusPath(_ sender: Any?) {
-    window?.makeFirstResponder(activePane.pathField)
-    activePane.pathField.selectText(nil)
+    activePane.focusPath()
+  }
+  @objc func focusSearch(_ sender: Any?) { activePane.focusSearch() }
+  @objc func setAppearance(_ sender: NSMenuItem) {
+    let names: [NSAppearance.Name?] = [nil, .aqua, .darkAqua]
+    guard names.indices.contains(sender.tag) else { return }
+    let name = names[sender.tag]
+    NSApp.appearance = name.flatMap { NSAppearance(named: $0) }
+    StateStore.shared.state.appearance = name?.rawValue
+    saveState()
   }
   @objc func back(_ sender: Any?) { activePane.back() }
   @objc func forward(_ sender: Any?) { activePane.forward() }
@@ -478,6 +487,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   }
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
     let a = item.action
+    if a == #selector(setAppearance(_:)) {
+      let names: [NSAppearance.Name?] = [nil, .aqua, .darkAqua]
+      if names.indices.contains(item.tag) {
+        item.state = StateStore.shared.state.appearance == names[item.tag]?.rawValue ? .on : .off
+      }
+    }
     if a == #selector(toggleColumn(_:)), activePane.table.tableColumns.indices.contains(item.tag) {
       item.state = activePane.table.tableColumns[item.tag].isHidden ? .off : .on
       return item.tag > 0
@@ -505,12 +520,21 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     if let a, selectionActions.contains(a) { return !activePane.selection.isEmpty }
     return true
   }
+  func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
+    switch item.itemIdentifier.rawValue {
+    case "folder": return !busy
+    case "transfer": return !busy && dualPane && !activePane.selection.isEmpty
+    case "preview": return !activePane.selection.isEmpty
+    default: return true
+    }
+  }
   func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
     toolbarDefaultItemIdentifiers(toolbar)
   }
   func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
     [
-      .init("folder"), .init("favorite"), .flexibleSpace, .init("transfer"), .init("panes"),
+      .init("sidebar"), .space, .init("folder"), .init("favorite"), .flexibleSpace,
+      .init("preview"), .init("transfer"), .space, .init("panes"),
       .init("inspector"),
     ]
   }
@@ -519,9 +543,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     willBeInsertedIntoToolbar flag: Bool
   ) -> NSToolbarItem? {
     let definitions: [String: (String, String, Selector)] = [
+      "sidebar": ("サイドバー", "sidebar.left", #selector(toggleSidebar(_:))),
       "folder": ("新規フォルダ", "folder.badge.plus", #selector(newFolder(_:))),
       "favorite": ("お気に入り切替", "star", #selector(addFavorite(_:))),
       "transfer": ("対向ペインへコピー", "arrow.right.doc.on.clipboard", #selector(copyToOther(_:))),
+      "preview": ("Quick Look", "eye", #selector(quickLook(_:))),
       "panes": ("1 / 2ペイン切替", "rectangle.split.2x1", #selector(togglePanes(_:))),
       "inspector": ("情報パネル", "sidebar.right", #selector(toggleInspector(_:))),
     ]
