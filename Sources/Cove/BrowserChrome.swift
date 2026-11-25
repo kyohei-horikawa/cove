@@ -1,5 +1,45 @@
 import AppKit
 
+/// Keep symbol size independent of the toolbar's automatic image scaling.
+@MainActor final class ToolbarIconButton: NSButton {
+  init(symbol: String, label: String, help: String, target: AnyObject, action: Selector,
+       toggles: Bool) {
+    super.init(frame: NSRect(x: 0, y: 0, width: 32, height: 28))
+    title = ""
+    image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
+    image?.isTemplate = true
+    symbolConfiguration = .init(pointSize: 16, weight: .regular, scale: .medium)
+    imagePosition = .imageOnly
+    imageScaling = .scaleNone
+    bezelStyle = .inline
+    isBordered = true
+    showsBorderOnlyWhileMouseInside = true
+    setButtonType(toggles ? .pushOnPushOff : .momentaryPushIn)
+    contentTintColor = .secondaryLabelColor
+    toolTip = help
+    setAccessibilityLabel(label)
+    self.target = target
+    self.action = action
+    translatesAutoresizingMaskIntoConstraints = false
+    NSLayoutConstraint.activate([
+      widthAnchor.constraint(equalToConstant: 32),
+      heightAnchor.constraint(equalToConstant: 28),
+    ])
+  }
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+  override func draw(_ dirtyRect: NSRect) {
+    if state == .on && isEnabled {
+      NSColor.controlAccentColor.withAlphaComponent(0.10).setFill()
+      NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 2), xRadius: 6, yRadius: 6).fill()
+    }
+    super.draw(dirtyRect)
+  }
+  override func viewDidChangeEffectiveAppearance() {
+    super.viewDidChangeEffectiveAppearance()
+    needsDisplay = true
+  }
+}
+
 /// Semantic colors are resolved when drawing, including after appearance changes.
 @MainActor final class PaneHeaderView: NSView {
   var active = false { didSet { needsDisplay = true } }

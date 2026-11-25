@@ -41,3 +41,5 @@ FileKindFilterは浅い一覧の拡張子による分類。DirectoryService acto
 日時列追加: FileEntryで既にprefetchしているcreationDate／contentModificationDateを使用し、列表示時の追加I/Oは行わない。createdのソートもDirectoryService actorへ委譲。表示列はPaneSnapshot.visibleColumnsへoptionalで保存し、旧JSONは従来の初期表示を維持する。列の切替は位置ではなくidentifierで解決するため、並べ替え後も対象列が変わらない。
 
 表示サイズ: ⌘＋／⌘−／⌘0は既存の3段階密度へ接続し、ペイン別rowHeightの永続化を再利用する。再利用セルのフォントを描画時に密度から決め、タイルは画像領域・ラベルの高さも変更する。サイズ変更時はURLで選択を復元し、選択項目をスクロールで可視化する。ショートカットはメニューのkeyEquivalentで扱い、キーボード配列を考慮して⌘＝も拡大として受け付ける。
+
+ツールバー: SF Symbolsを16pt・regularに統一し、NSToolbarItemの自動拡大を避けて32×28ptのネイティブNSButtonへ配置する。押下・ホバー・キーボードフォーカスはAppKit、オン状態の薄い背景はセマンティック色で描画する。sidebar／favorite／panes／inspectorは実状態に同期し、preview／transferは選択と操作可否で無効化する。記号だけのボタンにも日本語ラベルとショートカット付きツールチップを付ける。

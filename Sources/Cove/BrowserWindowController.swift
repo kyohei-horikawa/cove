@@ -144,9 +144,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     window?.title =
       "Cove — " + (pane.url.lastPathComponent.isEmpty ? "/" : pane.url.lastPathComponent)
     inspectorModel.update(pane.selection)
+    updateToolbar()
   }
   func selectionChanged(_ pane: PaneController) {
     guard pane === activePane else { return }
+    updateToolbar()
     inspectorModel.update(pane.selection)
     if QLPreviewPanel.sharedPreviewPanelExists(), let panel = QLPreviewPanel.shared(),
       panel.isVisible, panel.currentController as? BrowserWindowController === self
@@ -170,6 +172,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     store.state.sidebarVisible = !rootSplit.splitViewItems[0].isCollapsed
     store.state.activePane = activeIndex
     store.save()
+    updateToolbar()
   }
   func windowWillClose(_ notification: Notification) { saveState() }
   func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -219,6 +222,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       return
     }
     busy = true
+    updateToolbar()
     status(label)
     operationSpinner.startAnimation(nil)
     operationTask = Task { [weak self] in
@@ -231,6 +235,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
         showError(error)
       }
       busy = false
+      updateToolbar()
       operationSpinner.stopAnimation(nil)
       panes.forEach { $0.reload() }
     }
@@ -465,6 +470,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     }
     store.save()
     sidebar.refresh()
+    updateToolbar()
   }
   @objc func showStatistics(_ sender: Any?) {
     let folder = activePane.url
@@ -581,11 +587,32 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     return true
   }
   func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
-    switch item.itemIdentifier.rawValue {
-    case "folder": return !busy
-    case "transfer": return !busy && dualPane && !activePane.selection.isEmpty
-    case "preview": return !activePane.selection.isEmpty
-    default: return true
+    let id = item.itemIdentifier.rawValue
+    let enabled: Bool
+    switch id {
+    case "folder": enabled = !busy
+    case "transfer": enabled = !busy && dualPane && !activePane.selection.isEmpty
+    case "preview": enabled = !activePane.selection.isEmpty
+    default: enabled = true
+    }
+    if let button = item.view as? ToolbarIconButton {
+      button.isEnabled = enabled
+      let selected: Bool
+      switch id {
+      case "sidebar": selected = !rootSplit.splitViewItems[0].isCollapsed
+      case "favorite": selected = StateStore.shared.state.favorites.contains(activePane.url.path)
+      case "panes": selected = dualPane
+      case "inspector": selected = !inspectorItem.isCollapsed
+      default: selected = false
+      }
+      button.state = selected ? .on : .off
+      button.contentTintColor = selected ? .labelColor : .secondaryLabelColor
+    }
+    return enabled
+  }
+  func updateToolbar() {
+    for item in window?.toolbar?.items ?? [] {
+      item.isEnabled = validateToolbarItem(item)
     }
   }
   func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -602,23 +629,25 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     _ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
     willBeInsertedIntoToolbar flag: Bool
   ) -> NSToolbarItem? {
-    let definitions: [String: (String, String, Selector)] = [
-      "sidebar": ("サイドバー", "sidebar.left", #selector(toggleSidebar(_:))),
-      "folder": ("新規フォルダ", "folder.badge.plus", #selector(newFolder(_:))),
-      "favorite": ("お気に入り切替", "star", #selector(addFavorite(_:))),
-      "transfer": ("対向ペインへコピー", "arrow.right.doc.on.clipboard", #selector(copyToOther(_:))),
-      "preview": ("Quick Look", "eye", #selector(quickLook(_:))),
-      "panes": ("1 / 2ペイン切替", "rectangle.split.2x1", #selector(togglePanes(_:))),
-      "inspector": ("情報パネル", "sidebar.right", #selector(toggleInspector(_:))),
+    let definitions: [String: (String, String, String, Selector, Bool)] = [
+      "sidebar": ("サイドバー", "sidebar.left", "サイドバー ⌥⌘S", #selector(toggleSidebar(_:)), true),
+      "folder": ("新規フォルダ", "folder.badge.plus", "新規フォルダ ⇧⌘N", #selector(newFolder(_:)), false),
+      "favorite": ("お気に入り", "star", "お気に入りに追加／解除 ⇧⌘D", #selector(addFavorite(_:)), true),
+      "transfer": ("対向ペインへコピー", "square.on.square", "対向ペインへコピー F5", #selector(copyToOther(_:)), false),
+      "preview": ("Quick Look", "viewfinder", "Quick Look · Space", #selector(quickLook(_:)), false),
+      "panes": ("2ペイン", "rectangle.split.2x1", "1／2ペイン切替 ⌘2", #selector(togglePanes(_:)), true),
+      "inspector": ("情報パネル", "info.circle", "情報パネル ⌥⌘I", #selector(toggleInspector(_:)), true),
     ]
-    guard let (label, symbol, action) = definitions[id.rawValue] else { return nil }
+    guard let (label, symbol, help, action, toggles) = definitions[id.rawValue] else { return nil }
     let item = NSToolbarItem(itemIdentifier: id)
     item.label = label
     item.paletteLabel = label
-    item.toolTip = label
-    item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
+    item.toolTip = help
+    item.view = ToolbarIconButton(symbol: symbol, label: label, help: help,
+      target: self, action: action, toggles: toggles)
     item.target = self
     item.action = action
+    item.isEnabled = validateToolbarItem(item)
     return item
   }
 }
