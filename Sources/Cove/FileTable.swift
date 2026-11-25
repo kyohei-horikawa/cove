@@ -1,5 +1,31 @@
 import AppKit
 
+@MainActor final class FileRowView: NSTableRowView {
+  private var hoverArea: NSTrackingArea?
+  private var hovered = false { didSet { needsDisplay = true } }
+  override func updateTrackingAreas() {
+    super.updateTrackingAreas()
+    if let hoverArea { removeTrackingArea(hoverArea) }
+    let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+    addTrackingArea(area)
+    hoverArea = area
+    hovered = window.map {
+      let point = convert($0.mouseLocationOutsideOfEventStream, from: nil)
+      return visibleRect.contains(point) && $0.isKeyWindow
+    } ?? false
+  }
+  override func mouseEntered(with event: NSEvent) { hovered = true }
+  override func mouseExited(with event: NSEvent) { hovered = false }
+  override func drawBackground(in dirtyRect: NSRect) {
+    super.drawBackground(in: dirtyRect)
+    if hovered && !isSelected { drawHoverSurface(in: bounds.insetBy(dx: 4, dy: 3)) }
+  }
+  override func viewDidChangeEffectiveAppearance() {
+    super.viewDidChangeEffectiveAppearance()
+    needsDisplay = true
+  }
+}
+
 @MainActor final class FileTable: NSTableView {
   var activate: (() -> Void)?
   var preview: (() -> Void)?

@@ -71,7 +71,24 @@ import CoveCore
 
 @MainActor private final class TileSurface: NSView {
   var selected = false { didSet { needsDisplay = true } }
+  private var hoverArea: NSTrackingArea?
+  private var hovered = false { didSet { needsDisplay = true } }
+  override func updateTrackingAreas() {
+    super.updateTrackingAreas()
+    if let hoverArea { removeTrackingArea(hoverArea) }
+    let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+    addTrackingArea(area)
+    hoverArea = area
+    hovered = window.map {
+      let point = convert($0.mouseLocationOutsideOfEventStream, from: nil)
+      return visibleRect.contains(point) && $0.isKeyWindow
+    } ?? false
+  }
+  override func mouseEntered(with event: NSEvent) { hovered = true }
+  override func mouseExited(with event: NSEvent) { hovered = false }
+  func clearHover() { hovered = false }
   override func draw(_ dirtyRect: NSRect) {
+    if hovered && !selected { drawHoverSurface(in: bounds.insetBy(dx: 4, dy: 4)) }
     if selected {
       NSColor.controlAccentColor.withAlphaComponent(0.16).setFill()
       NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 9, yRadius: 9).fill()
@@ -153,6 +170,7 @@ import CoveCore
     name.font = .systemFont(ofSize: nameFontSize, weight: isSelected ? .semibold : .regular)
   }
   override func prepareForReuse() {
+    (view as? TileSurface)?.clearHover()
     thumbnail.suspend()
     entry = nil
     super.prepareForReuse()

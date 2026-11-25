@@ -7,6 +7,7 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     var symbol: String
     var url: URL?
     var offersFavoriteAddition = false
+    var favoritePath: String?
   }
   weak var owner: BrowserWindowController?
   let table = NSTableView()
@@ -33,6 +34,8 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     table.target = self
     table.action = #selector(go)
     table.registerForDraggedTypes([.fileURL])
+    table.menu = NSMenu()
+    table.menu?.delegate = self
     table.setAccessibilityLabel(L("場所"))
     scroll.documentView = table
     view.addSubview(scroll)
@@ -58,7 +61,8 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     rows.append(Row(title: L("お気に入り"), symbol: "", url: nil, offersFavoriteAddition: true))
     for path in StateStore.shared.state.favorites {
       let url = URL(fileURLWithPath: path)
-      rows.append(Row(title: url.lastPathComponent.isEmpty ? "/" : url.lastPathComponent, symbol: "star", url: url))
+      rows.append(Row(title: url.lastPathComponent.isEmpty ? "/" : url.lastPathComponent,
+                      symbol: "star", url: url, favoritePath: path))
     }
     rows.append(Row(title: L("場所"), symbol: "", url: nil))
     for volume in FileManager.default.mountedVolumeURLs(
@@ -129,12 +133,35 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     text.translatesAutoresizingMaskIntoConstraints = false
     cell.addSubview(icon)
     cell.addSubview(text)
+    var textTrailing = cell.trailingAnchor
+    if let path = data.favoritePath {
+      let remove = FavoriteRemoveButton(
+        image: NSImage(systemSymbolName: "xmark", accessibilityDescription: L("お気に入りから削除")) ?? NSImage(),
+        target: self, action: #selector(removeFavoriteButton(_:)))
+      remove.favoritePath = path
+      remove.toolTip = L("お気に入りから削除")
+      remove.setAccessibilityLabel(L("お気に入りから削除") + ": " + data.title)
+      remove.bezelStyle = .inline
+      remove.isBordered = true
+      remove.showsBorderOnlyWhileMouseInside = true
+      remove.symbolConfiguration = .init(pointSize: 9, weight: .medium)
+      remove.contentTintColor = .secondaryLabelColor
+      remove.translatesAutoresizingMaskIntoConstraints = false
+      cell.addSubview(remove)
+      NSLayoutConstraint.activate([
+        remove.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -2),
+        remove.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+        remove.widthAnchor.constraint(equalToConstant: 20),
+        remove.heightAnchor.constraint(equalToConstant: 22),
+      ])
+      textTrailing = remove.leadingAnchor
+    }
     NSLayoutConstraint.activate([
       icon.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 6),
       icon.widthAnchor.constraint(equalToConstant: 16),
       icon.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
       text.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 8),
-      text.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -4),
+      text.trailingAnchor.constraint(equalTo: textTrailing, constant: -4),
       text.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
     ])
     return cell
@@ -144,6 +171,19 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     if rows.indices.contains(i), let url = rows[i].url { owner?.activePane.navigate(url) }
   }
   @objc private func addFavoriteFolder() { owner?.chooseFavoriteFolders(nil) }
+  @objc private func removeFavoriteButton(_ sender: FavoriteRemoveButton) { removeFavorite(path: sender.favoritePath) }
+  @objc private func removeFavoriteMenuItem(_ sender: NSMenuItem) {
+    if let path = sender.representedObject as? String { removeFavorite(path: path) }
+  }
+  private func removeFavorite(path: String) {
+    let store = StateStore.shared
+    guard store.state.favorites.contains(path) else { return }
+    store.state.favorites.removeAll { $0 == path }
+    store.save()
+    refresh()
+    owner?.updateToolbar()
+    owner?.status(L("お気に入りから削除しました"))
+  }
 
   private var favoriteDropRows: ClosedRange<Int>? {
     guard let first = rows.firstIndex(where: { $0.offersFavoriteAddition }) else { return nil }
@@ -175,4 +215,20 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     owner.addFavoriteFolders(urls)
     return true
   }
+}
+
+extension SidebarController: NSMenuDelegate {
+  func menuNeedsUpdate(_ menu: NSMenu) {
+    menu.removeAllItems()
+    let row = table.clickedRow
+    guard rows.indices.contains(row), let path = rows[row].favoritePath else { return }
+    let item = NSMenuItem(title: L("お気に入りから削除"), action: #selector(removeFavoriteMenuItem(_:)), keyEquivalent: "")
+    item.target = self
+    item.representedObject = path
+    menu.addItem(item)
+  }
+}
+
+@MainActor private final class FavoriteRemoveButton: NSButton {
+  var favoritePath = ""
 }

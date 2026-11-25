@@ -75,7 +75,7 @@ struct SavedState: Codable {
 @MainActor func symbolButton(_ symbol: String, _ help: String, target: AnyObject, action: Selector)
   -> NSButton
 {
-  let button = HoverButton(
+  let button = NSButton(
     image: NSImage(systemSymbolName: symbol, accessibilityDescription: help) ?? NSImage(),
     target: target, action: action)
   button.bezelStyle = .texturedRounded

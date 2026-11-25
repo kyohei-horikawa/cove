@@ -747,6 +747,12 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     _ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]
   ) { applyFilter(); owner?.saveState() }
   func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
+  func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+    let identifier = NSUserInterfaceItemIdentifier("FileRow")
+    let view = (tableView.makeView(withIdentifier: identifier, owner: self) as? FileRowView) ?? FileRowView()
+    view.identifier = identifier
+    return view
+  }
   func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView?
   {
     guard rows.indices.contains(row), let id = tableColumn?.identifier else { return nil }
