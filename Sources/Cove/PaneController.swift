@@ -266,8 +266,8 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     reload()
   }
   func configureGrid() {
-    let layout = NSCollectionViewFlowLayout()
-    layout.itemSize = NSSize(width: 136, height: 180)
+    let layout = LeadingGridLayout()
+    layout.itemSize = LeadingGridLayout.tileSize(for: 30)
     layout.minimumInteritemSpacing = 12
     layout.minimumLineSpacing = 12
     layout.sectionInset = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
@@ -857,9 +857,8 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     let selected = Set(selection.map(\.url))
     table.rowHeight = CGFloat(height)
     table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<rows.count))
-    if let layout = grid.collectionViewLayout as? NSCollectionViewFlowLayout {
-      layout.itemSize = height < 30 ? NSSize(width: 112, height: 148)
-        : height > 30 ? NSSize(width: 184, height: 220) : NSSize(width: 136, height: 180)
+    if let layout = grid.collectionViewLayout as? LeadingGridLayout {
+      layout.itemSize = LeadingGridLayout.tileSize(for: height)
     }
     reloadFileViews(preserving: selected)
     if let first = rows.firstIndex(where: { selected.contains($0.url) }) {

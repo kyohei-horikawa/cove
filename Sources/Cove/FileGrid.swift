@@ -104,7 +104,7 @@ import CoveCore
     name.font = .systemFont(ofSize: 12)
     name.alignment = .center
     name.lineBreakMode = .byTruncatingMiddle
-    name.maximumNumberOfLines = 2
+    name.maximumNumberOfLines = 1
     name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     detail.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
     detail.textColor = .secondaryLabelColor
@@ -113,13 +113,13 @@ import CoveCore
     view.addSubview(thumbnail)
     view.addSubview(name)
     view.addSubview(detail)
-    nameHeight = name.heightAnchor.constraint(equalToConstant: 32)
+    nameHeight = name.heightAnchor.constraint(equalToConstant: 18)
     detailHeight = detail.heightAnchor.constraint(equalToConstant: 14)
     NSLayoutConstraint.activate([
       thumbnail.topAnchor.constraint(equalTo: view.topAnchor, constant: 8),
       thumbnail.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
       thumbnail.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -8),
-      name.topAnchor.constraint(equalTo: thumbnail.bottomAnchor, constant: 8),
+      name.topAnchor.constraint(equalTo: thumbnail.bottomAnchor, constant: 6),
       name.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
       name.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -8),
       nameHeight,
@@ -137,7 +137,7 @@ import CoveCore
     _ = view
     nameFontSize = density < 30 ? 11 : density > 30 ? 14 : 12
     detail.font = .monospacedDigitSystemFont(ofSize: nameFontSize - 1, weight: .regular)
-    nameHeight.constant = density < 30 ? 30 : density > 30 ? 38 : 32
+    nameHeight.constant = density < 30 ? 16 : density > 30 ? 20 : 18
     detailHeight.constant = density < 30 ? 13 : density > 30 ? 16 : 14
     self.entry = entry
     name.stringValue = entry.name
