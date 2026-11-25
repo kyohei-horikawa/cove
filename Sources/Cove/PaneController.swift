@@ -209,6 +209,8 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     activity.controlSize = .small
     activity.isDisplayedWhenStopped = false
     for kind in FileKindFilter.allCases { kindFilterControl.addItem(withTitle: kind.title) }
+    // These are always-available choices, not commands requiring column validation.
+    kindFilterControl.menu?.autoenablesItems = false
     kindFilterControl.selectItem(at: FileKindFilter.allCases.firstIndex(of: kindFilter) ?? 0)
     kindFilterControl.controlSize = .small
     kindFilterControl.setAccessibilityLabel("種類で絞り込み ペイン\(number)")
@@ -389,6 +391,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     owner?.saveState()
   }
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
+    guard item.action == #selector(toggleHeaderColumn(_:)) else { return true }
     guard let id = item.representedObject as? String,
           let column = table.tableColumn(withIdentifier: .init(id)) else { return false }
     item.state = column.isHidden ? .off : .on
