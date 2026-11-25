@@ -1,0 +1,114 @@
+{
+  "cores" : 14,
+  "date" : "2026-11-25T05:39:56Z",
+  "measurements" : [
+    {
+      "cache" : "first-call\/no-app-cache\/OS-uncontrolled",
+      "cpuSeconds" : 0.011507000000000017,
+      "operation" : "list-1000",
+      "residentBytesAfter" : 10895360,
+      "seconds" : 0.012696917
+    },
+    {
+      "cache" : "repeat\/no-app-cache\/OS-uncontrolled",
+      "cpuSeconds" : 0.009833999999999982,
+      "operation" : "list-1000",
+      "residentBytesAfter" : 11567104,
+      "seconds" : 0.009832833
+    },
+    {
+      "cache" : "in-memory-snapshot",
+      "cpuSeconds" : 0.0037359999999999893,
+      "operation" : "name-search-1000",
+      "residentBytesAfter" : 12746752,
+      "seconds" : 0.003735542
+    },
+    {
+      "cache" : "OS-uncontrolled",
+      "cpuSeconds" : 0.006658999999999998,
+      "operation" : "folder-statistics-1000",
+      "residentBytesAfter" : 12763136,
+      "seconds" : 0.006659417
+    },
+    {
+      "cache" : "first-call\/no-app-cache\/OS-uncontrolled",
+      "cpuSeconds" : 0.10894299999999979,
+      "operation" : "list-10000",
+      "residentBytesAfter" : 27967488,
+      "seconds" : 0.10897125
+    },
+    {
+      "cache" : "repeat\/no-app-cache\/OS-uncontrolled",
+      "cpuSeconds" : 0.10575400000000013,
+      "operation" : "list-10000",
+      "residentBytesAfter" : 34422784,
+      "seconds" : 0.105759583
+    },
+    {
+      "cache" : "in-memory-snapshot",
+      "cpuSeconds" : 0.024726999999999943,
+      "operation" : "name-search-10000",
+      "residentBytesAfter" : 34521088,
+      "seconds" : 0.02473375
+    },
+    {
+      "cache" : "OS-uncontrolled",
+      "cpuSeconds" : 0.07656399999999985,
+      "operation" : "folder-statistics-10000",
+      "residentBytesAfter" : 34652160,
+      "seconds" : 0.076562708
+    },
+    {
+      "cache" : "first-call\/no-app-cache\/OS-uncontrolled",
+      "cpuSeconds" : 1.1587390000000006,
+      "operation" : "list-100000",
+      "residentBytesAfter" : 176685056,
+      "seconds" : 1.1588262089999999
+    },
+    {
+      "cache" : "repeat\/no-app-cache\/OS-uncontrolled",
+      "cpuSeconds" : 1.1739069999999998,
+      "operation" : "list-100000",
+      "residentBytesAfter" : 243531776,
+      "seconds" : 1.174444208
+    },
+    {
+      "cache" : "in-memory-snapshot",
+      "cpuSeconds" : 0.2254719999999999,
+      "operation" : "name-search-100000",
+      "residentBytesAfter" : 243613696,
+      "seconds" : 0.225546458
+    },
+    {
+      "cache" : "OS-uncontrolled",
+      "cpuSeconds" : 0.795812999999999,
+      "operation" : "folder-statistics-100000",
+      "residentBytesAfter" : 224477184,
+      "seconds" : 0.796216042
+    },
+    {
+      "cache" : "first-call\/OS-uncontrolled",
+      "cpuSeconds" : 0.09300500000000156,
+      "operation" : "sha256-256MiB",
+      "residentBytesAfter" : 225656832,
+      "seconds" : 0.093192083
+    },
+    {
+      "cache" : "repeat\/OS-uncontrolled",
+      "cpuSeconds" : 0.09129099999999823,
+      "operation" : "sha256-256MiB",
+      "residentBytesAfter" : 225673216,
+      "seconds" : 0.091287667
+    },
+    {
+      "cache" : "OS-uncontrolled\/APFS-clone-possible\/three-manifest-reads",
+      "cpuSeconds" : 0.28478199999999987,
+      "operation" : "verified-copy-256MiB",
+      "residentBytesAfter" : 227082240,
+      "seconds" : 0.2862205
+    }
+  ],
+  "memoryBytes" : 25769803776,
+  "note" : "Core API microbenchmark, release build. OS page cache uncontrolled. RAW suffix fixtures are one-byte synthetic files, not valid photos. UI paint\/ARW\/EXIF\/4 panes not measured. RSS is process snapshot, not peak allocation. CPU seconds are process-wide user+system time.",
+  "os" : "Version 27.2.1 (Build 26B131)"
+}

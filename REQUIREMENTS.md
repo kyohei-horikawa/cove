@@ -1,10 +1,10 @@
-# Orca 要件定義
+# Cove 要件定義
 
 ## 目的と環境
 Finderと共存する個人用macOSネイティブファイルマネージャー。日常操作、RAW写真選別・現像ソフトへの受け渡し、開発、外付けSSDへのバックアップを効率化する。対象はMacBook Pro M4 Pro / 24GB / Apple Silicon、Sony α1 IIの約60MB ARW。Lightroom Classic、Capture One、DxO PhotoLab、Narrative Selectと併用する。
 
 ## 技術方針（更新後）
-言語自体への固執を避け、macOS操作性・速度・メモリ・保守性・開発効率で決める。初期実装はSwift、AppKit + SwiftUI、NSTableView、NSCollectionView、Swift Concurrency、Foundation、FSEvents、ImageIO / QuickLookThumbnailing、ImageIO / optional ExifTool、SQLite、CryptoKit、Swift Argument Parser、Swift Testing / XCTest。OrcaCoreは独立Swift Package、GUIとCLIが共有。不要な多言語・FFI・依存は追加しない。性能不足にはアルゴリズム→I/O→キャッシュ→並列処理の順で対処し、それでも不足した場合のみRust/C/C++を検討する。
+言語自体への固執を避け、macOS操作性・速度・メモリ・保守性・開発効率で決める。初期実装はSwift、AppKit + SwiftUI、NSTableView、NSCollectionView、Swift Concurrency、Foundation、FSEvents、ImageIO / QuickLookThumbnailing、ImageIO / optional ExifTool、SQLite、CryptoKit、Swift Argument Parser、Swift Testing / XCTest。CoveCoreは独立Swift Package、GUIとCLIが共有。不要な多言語・FFI・依存は追加しない。性能不足にはアルゴリズム→I/O→キャッシュ→並列処理の順で対処し、それでも不足した場合のみRust/C/C++を検討する。
 
 ## 機能要件
 | ID | 分類 | 要件 |

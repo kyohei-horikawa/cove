@@ -1,13 +1,13 @@
-# Orca 開発規約
+# Cove 開発規約
 - 応答・設計書は日本語。ローマ字入力は日本語として解釈する。
-- Swift 6 / macOS 14+。GUI は AppKit + SwiftUI、コアは Packages/OrcaCore。
+- Swift 6 / macOS 14+。GUI は AppKit + SwiftUI、コアは Packages/CoveCore。
 - UI スレッドで一覧走査、ハッシュ、コピー、EXIF解析を実行しない。
 - ユーザーの写真を検証用に変更しない。書き込み検証は専用一時ディレクトリ。
 - 上書き禁止。削除は確認後にゴミ箱へ。未承認スクリプトの自動実行禁止。
 - RAWのフルデコード、カタログ編集、外部送信禁止。
 - copy 検証前に移動元を削除しない。symlink を再帰追跡しない。
 - 既存未コミット変更を巻き戻さない。意味のある単位で差分確認後コミット。
-- ビルド: swift build。コアテスト: swift test --package-path Packages/OrcaCore。
-- 配布用ローカルアプリ: ./scripts/build-app.sh。性能: swift run -c release orca-bench。
+- ビルド: swift build。コアテスト: swift test --package-path Packages/CoveCore。
+- 配布用ローカルアプリ: ./scripts/build-app.sh。性能: swift run -c release cove-bench。
 - API実現性は公式資料と実機で検証。未検証を成功扱いしない。
 - 不足は docs/KNOWN_LIMITATIONS.md、計測は docs/BENCHMARKS.md に記録する。

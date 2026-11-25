@@ -33,5 +33,8 @@ Electron: macOS専用でWebランタイムを抱える必要がない。Rust/C/C
 - [CryptoKit](https://developer.apple.com/documentation/cryptokit)、[FileHandle](https://developer.apple.com/documentation/foundation/filehandle/read(uptocount:)): 増分ハッシュとチャンク読み込み。
 - [Swift Argument Parser](https://github.com/apple/swift-argument-parser)、[Swift Testing](https://developer.apple.com/documentation/testing/definingtests)。
 
+## 初回検証結果
+2026-11-25、release core列挙は1k初回12.70ms、10k108.97ms、100k1158.83ms。repeatでは100k1174.44ms、プロセスRSS232.2MiB。1MiBチャンクのSHA-256は256MiBでrepeat91.29ms、検証copy286.22ms（APFS cloneの可能性あり）。OS cache未制御、GUI描画と区別する。Foundation一時値のpool境界とURL cache寿命を改善し、別言語導入は見送った。GUIで10k一覧/検索、2ペイン、Quick Look、基本操作を確認。raw実物・4ペイン・SwiftUI描画比較は未検証。詳細と生データは[計測記録](docs/BENCHMARKS.md)、[制約](docs/KNOWN_LIMITATIONS.md)。
+
 ## 計測方針
 1k/10k/100k列挙、60MB ARW、EXIFバッチ、再帰容量、コピー、ハッシュ、名前/EXIF検索、4ペイン、RSS/CPU/起動/応答を実機で測る。初版で測っていない項目を未測定と明記する。アプリキャッシュなしの初回と同一プロセス再実行を区別するが、OS page cacheはpurgeしないため真のcold I/Oとはしない。結果は[docs/BENCHMARKS.md](docs/BENCHMARKS.md)へ。

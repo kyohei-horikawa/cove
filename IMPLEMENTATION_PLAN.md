@@ -7,4 +7,7 @@
 5. Phase 5 — コールド/ウォーム実測、RSS/CPU/応答/起動時間、AppKitとSwiftUIの比較、最適化、アクセシビリティ/英語、署名/配布。アルゴリズム/I/O/キャッシュ/並列化でも不足したときだけ別言語の部分導入を検討。
 
 ## 完了基準
-`swift build`とコアテスト成功。`scripts/build-app.sh`でOrca.appを生成・起動。一時サンプルでナビゲーション/複数選択/コピー/リネーム/ゴミ箱/Undo/監視/Quick Lookを検証。docs/KNOWN_LIMITATIONS.mdとdocs/BENCHMARKS.mdに結果・未実装・制約を記録。実物RAW未計測を合格扱いしない。
+`swift build`とコアテスト成功。`scripts/build-app.sh`でCove.appを生成・起動。一時サンプルでナビゲーション/複数選択/コピー/リネーム/ゴミ箱/Undo/監視/Quick Lookを検証。docs/KNOWN_LIMITATIONS.mdとdocs/BENCHMARKS.mdに結果・未実装・制約を記録。実物RAW未計測を合格扱いしない。
+
+## 2026-11-25進捗
+Phase 0部分完了: 公式API調査、コア実ビルド/テスト、1k/10k/100k core計測とメモリ改善、安全copy、EXIF合成JPEG、FSEvents、Quick Look。RAW実物/SwiftUI比較/実D&D/SSDは保留。Phase 1は起動可能な初期版として基本操作を実装、全項目完了とはしない。次の作業は実物Sony ARWを使った読み取り専用検証とPhase 2のthumbnail/cache/gridの実装。

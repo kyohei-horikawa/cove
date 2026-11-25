@@ -1,12 +1,12 @@
 // swift-tools-version: 6.0
 import PackageDescription
 let package = Package(
-    name: "Orca", platforms: [.macOS(.v14)],
-    products: [.executable(name: "Orca", targets: ["Orca"]), .executable(name: "orca", targets: ["OrcaCLI"]), .executable(name: "orca-bench", targets: ["OrcaBench"])],
-    dependencies: [.package(path: "Packages/OrcaCore"), .package(url: "https://github.com/apple/swift-argument-parser", from: "1.8.0")],
+    name: "Cove", platforms: [.macOS(.v14)],
+    products: [.executable(name: "Cove", targets: ["Cove"]), .executable(name: "cove-files", targets: ["CoveCLI"]), .executable(name: "cove-bench", targets: ["CoveBench"])],
+    dependencies: [.package(path: "Packages/CoveCore"), .package(url: "https://github.com/apple/swift-argument-parser", from: "1.8.0")],
     targets: [
-        .executableTarget(name: "Orca", dependencies: ["OrcaCore"]),
-        .executableTarget(name: "OrcaCLI", dependencies: ["OrcaCore", .product(name: "ArgumentParser", package: "swift-argument-parser")]),
-        .executableTarget(name: "OrcaBench", dependencies: ["OrcaCore"])
+        .executableTarget(name: "Cove", dependencies: ["CoveCore"]),
+        .executableTarget(name: "CoveCLI", dependencies: ["CoveCore", .product(name: "ArgumentParser", package: "swift-argument-parser")]),
+        .executableTarget(name: "CoveBench", dependencies: ["CoveCore"])
     ]
 )
