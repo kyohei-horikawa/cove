@@ -29,10 +29,10 @@ public enum FileKindFilter: String, CaseIterable, Codable, Sendable {
     default: return false
     }
   }
-  private static let rawExtensions: Set<String> = ["arw", "cr2", "cr3", "dng", "raf", "nef", "nrw", "orf", "rw2", "pef", "srw", "rwl", "3fr", "iiq"]
-  private static let jpegExtensions: Set<String> = ["jpg", "jpeg", "jpe"]
-  private static let imageExtensions: Set<String> = ["jpg", "jpeg", "jpe", "heic", "heif", "png", "tif", "tiff", "gif", "bmp", "webp", "avif"]
-  private static let videoExtensions: Set<String> = ["mp4", "mov", "m4v", "avi", "mkv", "mts", "m2ts"]
+  public static let rawExtensions: Set<String> = ["arw", "cr2", "cr3", "dng", "raf", "nef", "nrw", "orf", "rw2", "pef", "srw", "rwl", "3fr", "iiq"]
+  public static let jpegExtensions: Set<String> = ["jpg", "jpeg", "jpe"]
+  public static let imageExtensions: Set<String> = ["jpg", "jpeg", "jpe", "heic", "heif", "png", "tif", "tiff", "gif", "bmp", "webp", "avif"]
+  public static let videoExtensions: Set<String> = ["mp4", "mov", "m4v", "avi", "mkv", "mts", "m2ts"]
 }
 
 extension DirectoryService {

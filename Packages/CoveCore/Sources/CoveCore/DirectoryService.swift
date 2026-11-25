@@ -17,7 +17,9 @@ public actor DirectoryService: DirectoryListing, FileSearching {
       for url in urls {
         try Task.checkCancellation()
         do { result.append(try FileEntry(url: url)) } catch let error as CocoaError
-          where error.code == .fileReadNoSuchFile
+          where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile
+        { continue } catch let error as NSError
+          where error.domain == NSPOSIXErrorDomain && error.code == Int(ENOENT)
         { continue }
       }
       result.sort { a, b in
@@ -63,14 +65,18 @@ public actor DirectoryService: DirectoryListing, FileSearching {
         let comparison: ComparisonResult = autoreleasepool {
           switch key {
           case "size":
+            if a.isDirectory && b.isDirectory { return .orderedSame }
             return a.size == b.size
-              ? a.name.localizedStandardCompare(b.name)
+              ? .orderedSame
               : a.size < b.size ? .orderedAscending : .orderedDescending
           case "modified": return (a.modified ?? .distantPast).compare(b.modified ?? .distantPast)
           case "created": return (a.created ?? .distantPast).compare(b.created ?? .distantPast)
           case "kind": return a.kind.localizedStandardCompare(b.kind)
           default: return a.name.localizedStandardCompare(b.name)
           }
+        }
+        if comparison == .orderedSame {
+          return autoreleasepool { a.name.localizedStandardCompare(b.name) == .orderedAscending }
         }
         return ascending ? comparison == .orderedAscending : comparison == .orderedDescending
       }

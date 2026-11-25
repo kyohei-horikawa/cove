@@ -53,6 +53,15 @@ public enum FileIntegrity {
   }
 }
 
+public struct UndoOutcome: Sendable, Equatable {
+  public let message: String
+  public let revealedURL: URL?
+  public init(message: String, revealedURL: URL?) {
+    self.message = message
+    self.revealedURL = revealedURL
+  }
+}
+
 public actor FileOperations: FileOperating {
   private let fm = FileManager.default
   private let journalURL: URL
@@ -62,12 +71,23 @@ public actor FileOperations: FileOperating {
     case trash(URL, URL, String)
   }
   private var undoStack: [Undo] = []
+  public var canUndo: Bool { !undoStack.isEmpty }
   public init(journalURL: URL) { self.journalURL = journalURL }
   public static func validateName(_ name: String) throws {
     guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
       ![".", ".."].contains(name),
       name.rangeOfCharacter(from: CharacterSet(charactersIn: "/:\0\n\r")) == nil
     else { throw CoveError.invalidName }
+  }
+  public static func duplicateCandidateName(for name: String, isDirectory: Bool, attempt: Int) -> String {
+    let suffix = attempt <= 1 ? " copy" : " copy \(attempt)"
+    if isDirectory { return name + suffix }
+    let url = URL(fileURLWithPath: "/" + name)
+    let ext = url.pathExtension
+    guard !ext.isEmpty else { return name + suffix }
+    let stem = url.deletingPathExtension().lastPathComponent
+    guard !stem.isEmpty else { return name + suffix }
+    return stem + suffix + "." + ext
   }
   private func exists(_ url: URL) -> Bool { (try? fm.attributesOfItem(atPath: url.path)) != nil }
   private func ensureFree(_ url: URL) throws {
@@ -79,6 +99,32 @@ public actor FileOperations: FileOperating {
   }
   private func same(_ url: URL, _ id: String) throws {
     guard try identity(url) == id else { throw CoveError.changed(url.path) }
+  }
+  private func isCaseOnlySameEntry(_ source: URL, _ target: URL) -> Bool {
+    let sourceParent = source.deletingLastPathComponent().standardizedFileURL
+    let targetParent = target.deletingLastPathComponent().standardizedFileURL
+    guard sourceParent == targetParent else { return false }
+    let sourceName = source.lastPathComponent
+    let targetName = target.lastPathComponent
+    guard sourceName != targetName,
+      sourceName.caseInsensitiveCompare(targetName) == .orderedSame
+    else { return false }
+    guard let sourceID = try? identity(source), let targetID = try? identity(target),
+      sourceID == targetID
+    else { return false }
+    guard let siblings = try? fm.contentsOfDirectory(atPath: sourceParent.path) else { return false }
+    return siblings.contains(sourceName) && !siblings.contains(targetName)
+  }
+  private func caseOnlyRename(_ source: URL, to target: URL) throws {
+    let temp = source.deletingLastPathComponent().appendingPathComponent(
+      ".cove-rename-" + UUID().uuidString)
+    try exclusiveRename(source, temp)
+    do {
+      try exclusiveRename(temp, target)
+    } catch {
+      try? exclusiveRename(temp, source)
+      throw error
+    }
   }
   private func log(_ kind: String, _ source: URL, _ target: URL? = nil) throws {
     try fm.createDirectory(
@@ -127,23 +173,50 @@ public actor FileOperations: FileOperating {
     try Self.validateName(name)
     let target = source.deletingLastPathComponent().appendingPathComponent(name)
     guard source.standardizedFileURL != target.standardizedFileURL else { return source }
-    try ensureFree(target)
+    let caseOnly = isCaseOnlySameEntry(source, target)
+    if !caseOnly { try ensureFree(target) }
     let id = try identity(source)
     try log("begin:rename", source, target)
-    try exclusiveRename(source, target)
+    if caseOnly {
+      try caseOnlyRename(source, to: target)
+    } else {
+      try exclusiveRename(source, target)
+    }
     undoStack.append(.rename(target, source, id))
     try log("done:rename", source, target)
     return target
+  }
+  public func duplicate(_ source: URL) throws -> URL {
+    try Task.checkCancellation()
+    let entry = try FileEntry(url: source)
+    let parent = source.deletingLastPathComponent()
+    for attempt in 1...1000 {
+      try Task.checkCancellation()
+      let candidateName = Self.duplicateCandidateName(
+        for: entry.name, isDirectory: entry.isDirectory, attempt: attempt)
+      let destination = parent.appendingPathComponent(candidateName)
+      if exists(destination) { continue }
+      do {
+        try copy(source, to: destination)
+        return destination
+      } catch CoveError.collision {
+        continue
+      }
+    }
+    throw CoveError.collision(parent.appendingPathComponent(entry.name + " copy").path)
   }
   public func copy(_ source: URL, to destination: URL) throws {
     try Task.checkCancellation()
     try Self.validateName(destination.lastPathComponent)
     try ensureFree(destination)
-    let sourcePath = source.resolvingSymlinksInPath().standardizedFileURL.path
-    let parent = destination.deletingLastPathComponent().resolvingSymlinksInPath()
-      .standardizedFileURL.path
-    guard parent != sourcePath && !parent.hasPrefix(sourcePath + "/") else {
-      throw CoveError.unsupported("フォルダを自身の内側へコピーできません。")
+    let sourceEntry = try FileEntry(url: source)
+    if sourceEntry.isDirectory && !sourceEntry.isSymbolicLink {
+      let sourcePath = source.resolvingSymlinksInPath().standardizedFileURL.path
+      let parent = destination.deletingLastPathComponent().resolvingSymlinksInPath()
+        .standardizedFileURL.path
+      guard sourcePath != "/" && parent != sourcePath && !parent.hasPrefix(sourcePath + "/") else {
+        throw CoveError.unsupported("フォルダを自身の内側へコピーできません。")
+      }
     }
     try log("begin:copy", source, destination)
     let container = destination.deletingLastPathComponent().appendingPathComponent(
@@ -187,7 +260,11 @@ public actor FileOperations: FileOperating {
     try log("done:trash", url, result as URL?)
   }
   public func undo() throws -> String {
+    try undoWithOutcome().message
+  }
+  public func undoWithOutcome() throws -> UndoOutcome {
     guard let last = undoStack.last else { throw CoveError.noUndo }
+    let revealed: URL?
     switch last {
     case .folder(let url, let id):
       try same(url, id)
@@ -198,15 +275,30 @@ public actor FileOperations: FileOperating {
       // Trash rather than permanently delete; never recursively remove user data.
       try fm.trashItem(at: url, resultingItemURL: nil)
       try log("done:undo-create", url)
-    case .rename(let current, let original, let id), .trash(let current, let original, let id):
+      revealed = nil
+    case .rename(let current, let original, let id):
+      try same(current, id)
+      let caseOnly = isCaseOnlySameEntry(current, original)
+      if !caseOnly { try ensureFree(original) }
+      try log("begin:undo-restore", current, original)
+      if caseOnly {
+        try caseOnlyRename(current, to: original)
+      } else {
+        // Restore atomically without overwriting. Cross-volume restore is conservatively refused.
+        try exclusiveRename(current, original)
+      }
+      try log("done:undo-restore", current, original)
+      revealed = original
+    case .trash(let current, let original, let id):
       try same(current, id)
       try ensureFree(original)
       try log("begin:undo-restore", current, original)
       // Restore atomically without overwriting. Cross-volume restore is conservatively refused.
       try exclusiveRename(current, original)
       try log("done:undo-restore", current, original)
+      revealed = original
     }
     undoStack.removeLast()
-    return "操作を取り消しました"
+    return UndoOutcome(message: "操作を取り消しました", revealedURL: revealed)
   }
 }

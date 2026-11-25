@@ -20,30 +20,53 @@ public actor MetadataService: MetadataReading, ThumbnailProviding {
     func add(_ label: String, _ value: Any?) {
       if let value { fields.append(MetadataField(label, String(describing: value))) }
     }
-    let date = exif[kCGImagePropertyExifDateTimeOriginal as String] as? String
+    let rawDate = (exif[kCGImagePropertyExifDateTimeOriginal as String] as? String)?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    let date = rawDate.flatMap { $0.isEmpty ? nil : $0 }
     add("撮影日時（EXIF）", date)
     add("カメラ", tiff[kCGImagePropertyTIFFModel as String])
     add("レンズ", exif[kCGImagePropertyExifLensModel as String])
-    add("焦点距離 (mm)", exif[kCGImagePropertyExifFocalLength as String])
-    add("F値", exif[kCGImagePropertyExifFNumber as String])
-    if let exposure = exif[kCGImagePropertyExifExposureTime as String] as? Double {
-      add(
-        "シャッター",
-        exposure > 0 && exposure < 1 ? "1/\(Int((1 / exposure).rounded())) s" : "\(exposure) s")
+    add("焦点距離 (mm)", Self.formatDecimal(exif[kCGImagePropertyExifFocalLength as String], maxFractionDigits: 1))
+    add("F値", Self.formatDecimal(exif[kCGImagePropertyExifFNumber as String], maxFractionDigits: 1))
+    if let exposure = (exif[kCGImagePropertyExifExposureTime as String] as? NSNumber)?.doubleValue, exposure > 0 {
+      add("シャッター", Self.formatExposure(exposure))
     }
-    if let iso = exif[kCGImagePropertyExifISOSpeedRatings as String] as? [NSNumber] {
+    if let iso = exif[kCGImagePropertyExifISOSpeedRatings as String] as? [NSNumber], !iso.isEmpty {
       add("ISO", iso.map(\.stringValue).joined(separator: ", "))
     }
-    add("露出補正 (EV)", exif[kCGImagePropertyExifExposureBiasValue as String])
+    add("露出補正 (EV)", Self.formatDecimal(exif[kCGImagePropertyExifExposureBiasValue as String], maxFractionDigits: 1, signed: true))
     if let w = p[kCGImagePropertyPixelWidth as String] as? Int,
       let h = p[kCGImagePropertyPixelHeight as String] as? Int
     {
       add("画像サイズ", "\(w) × \(h)")
-      add("画素数", String(format: "%.1f MP", Double(w * h) / 1_000_000))
+      add("画素数", String(format: "%.1f MP", Double(w) * Double(h) / 1_000_000))
     }
     if let type = CGImageSourceGetType(source) { add("画像形式", type as String) }
     if date == nil { fields.append(MetadataField("撮影日時（EXIF）", "記録なし / 未対応")) }
     return PhotoMetadata(fields: fields, captureDate: date)
+  }
+  static func formatDecimal(_ raw: Any?, maxFractionDigits: Int = 1, signed: Bool = false) -> String? {
+    guard let number = raw as? NSNumber else { return raw.map { String(describing: $0) } }
+    let value = number.doubleValue
+    guard value.isFinite else { return nil }
+    let scale = pow(10.0, Double(maxFractionDigits))
+    let rounded = (value * scale).rounded() / scale
+    if rounded == 0 { return "0" }
+    let absValue = abs(rounded)
+    let prefix = rounded < 0 ? "-" : (signed ? "+" : "")
+    if absValue == absValue.rounded() {
+      return prefix + String(Int(absValue))
+    }
+    var formatted = String(format: "%.\(maxFractionDigits)f", absValue)
+    while formatted.contains(".") && formatted.hasSuffix("0") { formatted.removeLast() }
+    if formatted.hasSuffix(".") { formatted.removeLast() }
+    return prefix + formatted
+  }
+  static func formatExposure(_ seconds: Double) -> String {
+    if seconds > 0 && seconds <= 0.5 {
+      return "1/\(max(1, Int((1 / seconds).rounded()))) s"
+    }
+    return (formatDecimal(seconds, maxFractionDigits: 2) ?? "\(seconds)") + " s"
   }
   /// RAW paths never permit creation from a full image. Missing embedded previews return nil.
   public func thumbnailPNG(at url: URL, maxPixelSize: Int = 512) throws -> Data? {
@@ -56,7 +79,7 @@ public actor MetadataService: MetadataReading, ThumbnailProviding {
         url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary)
     else { return nil }
     let sourceType = CGImageSourceGetType(source).flatMap { UTType($0 as String) }
-    let raw = ["arw", "cr2", "cr3", "dng", "raf", "nef"].contains(url.pathExtension.lowercased())
+    let raw = FileKindFilter.rawExtensions.contains(url.pathExtension.lowercased())
       || sourceType?.conforms(to: .rawImage) == true
     var options: [CFString: Any] = [
       kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
