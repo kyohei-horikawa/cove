@@ -1,20 +1,36 @@
 import AppKit
 
 @MainActor func drawHoverSurface(in rect: NSRect) {
+  let path = NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6)
   NSGraphicsContext.saveGraphicsState()
   let shadow = NSShadow()
-  shadow.shadowColor = NSColor.black.withAlphaComponent(0.20)
-  shadow.shadowBlurRadius = 3
+  shadow.shadowColor = NSColor.black.withAlphaComponent(0.14)
+  shadow.shadowBlurRadius = 2.5
   shadow.shadowOffset = NSSize(width: 0, height: -1)
   shadow.set()
   NSColor.controlBackgroundColor.setFill()
-  NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5).fill()
+  path.fill()
   NSGraphicsContext.restoreGraphicsState()
+  NSColor.labelColor.withAlphaComponent(0.045).setFill()
+  path.fill()
+  NSColor.separatorColor.withAlphaComponent(0.45).setStroke()
+  path.lineWidth = 0.5
+  path.stroke()
 }
 
 /// Status feedback should not reserve a second bottom bar or intercept file clicks.
 @MainActor final class StatusNoticeView: NSVisualEffectView {
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
+  override var wantsUpdateLayer: Bool { true }
+  override func updateLayer() {
+    super.updateLayer()
+    layer?.borderWidth = 0.5
+    layer?.borderColor = NSColor.separatorColor.cgColor
+  }
+  override func viewDidChangeEffectiveAppearance() {
+    super.viewDidChangeEffectiveAppearance()
+    needsDisplay = true
+  }
 }
 
 /// Keep symbol size independent of the toolbar's automatic image scaling.
@@ -65,11 +81,28 @@ import AppKit
     NSColor.windowBackgroundColor.setFill()
     bounds.fill()
     if active {
-      NSColor.controlAccentColor.withAlphaComponent(0.035).setFill()
+      NSColor.controlAccentColor.withAlphaComponent(0.055).setFill()
       bounds.fill()
+      NSColor.controlAccentColor.withAlphaComponent(0.85).setFill()
+      NSRect(x: 0, y: bounds.maxY - 2, width: bounds.width, height: 2).fill()
     }
     NSColor.separatorColor.setFill()
     NSRect(x: 0, y: 0, width: bounds.width, height: 1 / (window?.backingScaleFactor ?? 2)).fill()
+  }
+
+  override func viewDidChangeEffectiveAppearance() {
+    super.viewDidChangeEffectiveAppearance()
+    needsDisplay = true
+  }
+}
+
+@MainActor final class PaneFooterView: NSView {
+  override func draw(_ dirtyRect: NSRect) {
+    NSColor.windowBackgroundColor.setFill()
+    bounds.fill()
+    let line = 1 / (window?.backingScaleFactor ?? 2)
+    NSColor.separatorColor.setFill()
+    NSRect(x: 0, y: bounds.maxY - line, width: bounds.width, height: line).fill()
   }
 
   override func viewDidChangeEffectiveAppearance() {

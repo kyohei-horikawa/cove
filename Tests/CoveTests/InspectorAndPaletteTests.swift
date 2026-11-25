@@ -1,3 +1,4 @@
+import AppKit
 import CoveCore
 import Foundation
 import Testing
@@ -75,4 +76,44 @@ import Testing
   #expect(lines[1].contains("⋯ [begin:create-folder]"))
   let raw = BrowserWindowController.formatHistoryText(jsonl, rawMode: true)
   #expect(raw.split(separator: "\n").first?.contains("done:rename") == true)
+}
+
+@Test @MainActor func leadingGridLayoutPacksRowsFromLeadingEdgeWithFixedSpacing() throws {
+  final class StubDataSource: NSObject, NSCollectionViewDataSource {
+    let count: Int
+    init(count: Int) { self.count = count }
+    func collectionView(_ collectionView: NSCollectionView, numberOfItemsInSection section: Int) -> Int { count }
+    func collectionView(_ collectionView: NSCollectionView, itemForRepresentedObjectAt indexPath: IndexPath) -> NSCollectionViewItem {
+      NSCollectionViewItem()
+    }
+  }
+  let layout = LeadingGridLayout()
+  layout.itemSize = LeadingGridLayout.tileSize(for: 30) // 120x164
+  layout.minimumInteritemSpacing = 12
+  layout.minimumLineSpacing = 12
+  layout.sectionInset = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+  let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 500, height: 600))
+  let grid = NSCollectionView(frame: NSRect(x: 0, y: 0, width: 500, height: 600))
+  grid.collectionViewLayout = layout
+  let source = StubDataSource(count: 5)
+  grid.dataSource = source
+  scroll.documentView = grid
+  let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 600),
+    styleMask: [.titled], backing: .buffered, defer: false)
+  window.contentView = scroll
+  grid.reloadData()
+  layout.prepare()
+  window.layoutIfNeeded()
+
+  let attrs = layout.layoutAttributesForElements(in: NSRect(x: 0, y: 0, width: 500, height: 600))
+    .sorted { ($0.indexPath?.item ?? 0) < ($1.indexPath?.item ?? 0) }
+  try #require(attrs.count == 5)
+  // Row 1: items 0, 1, 2 at x = 12, 144, 276 (3 * 120 + 2 * 12 + 24 = 408 <= 500, 4 items would need 540 > 500)
+  #expect(abs(attrs[0].frame.origin.x - 12) < 0.5)
+  #expect(abs(attrs[1].frame.origin.x - 144) < 0.5)
+  #expect(abs(attrs[2].frame.origin.x - 276) < 0.5)
+  // Row 2: items 3, 4 restart at x = 12, 144
+  #expect(abs(attrs[3].frame.origin.x - 12) < 0.5)
+  #expect(abs(attrs[4].frame.origin.x - 144) < 0.5)
+  #expect(attrs[3].frame.origin.y > attrs[0].frame.origin.y)
 }

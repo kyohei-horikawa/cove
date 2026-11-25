@@ -56,7 +56,10 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   let search = NSSearchField()
   let breadcrumb = NSPathControl()
   let footer = NSTextField(labelWithString: L("読み込み中…"))
+  let emptyOverlay = NSStackView()
+  let emptyIcon = NSImageView()
   let emptyLabel = NSTextField(labelWithString: "")
+  let clearFilterButton = NSButton(title: L("フィルターを解除"), target: nil, action: nil)
   let activity = NSProgressIndicator()
   let tabBar = NSStackView()
   let header = PaneHeaderView()
@@ -231,6 +234,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     // These are always-available choices, not commands requiring column validation.
     kindFilterControl.menu?.autoenablesItems = false
     kindFilterControl.selectItem(at: FileKindFilter.allCases.firstIndex(of: kindFilter) ?? 0)
+    kindFilterControl.contentTintColor = kindFilter == .all ? nil : .controlAccentColor
     kindFilterControl.controlSize = .small
     kindFilterControl.setAccessibilityLabel(L("種類で絞り込み ペイン%@", String(number)))
     kindFilterControl.toolTip = L("ファイルの種類で絞り込み")
@@ -254,7 +258,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     let actions = horizontal([createFolder, terminal], spacing: 2)
     actions.widthAnchor.constraint(equalToConstant: 50).isActive = true
     let status = horizontal([footer, activity])
-    let footerRow = NSView()
+    let footerRow = PaneFooterView()
     for control in [actions, status, kindFilterControl] {
       control.translatesAutoresizingMaskIntoConstraints = false
       footerRow.addSubview(control)
@@ -276,12 +280,30 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     stack.spacing = 0
     stack.translatesAutoresizingMaskIntoConstraints = false
     view.addSubview(stack)
+    emptyIcon.symbolConfiguration = .init(pointSize: 28, weight: .light)
+    emptyIcon.contentTintColor = .tertiaryLabelColor
     emptyLabel.textColor = .secondaryLabelColor
     emptyLabel.font = .systemFont(ofSize: 13)
-    emptyLabel.translatesAutoresizingMaskIntoConstraints = false
-    emptyLabel.isHidden = true
-    emptyLabel.menu = makeBackgroundMenu()
-    view.addSubview(emptyLabel)
+    emptyLabel.alignment = .center
+    emptyLabel.lineBreakMode = .byWordWrapping
+    clearFilterButton.bezelStyle = .rounded
+    clearFilterButton.controlSize = .small
+    clearFilterButton.target = self
+    clearFilterButton.action = #selector(clearFilters(_:))
+    clearFilterButton.isHidden = true
+    emptyOverlay.orientation = .vertical
+    emptyOverlay.alignment = .centerX
+    emptyOverlay.spacing = 8
+    emptyOverlay.addArrangedSubview(emptyIcon)
+    emptyOverlay.addArrangedSubview(emptyLabel)
+    emptyOverlay.addArrangedSubview(clearFilterButton)
+    emptyOverlay.translatesAutoresizingMaskIntoConstraints = false
+    emptyOverlay.isHidden = true
+    let emptyBackgroundMenu = makeBackgroundMenu()
+    emptyOverlay.menu = emptyBackgroundMenu
+    emptyIcon.menu = emptyBackgroundMenu
+    emptyLabel.menu = emptyBackgroundMenu
+    view.addSubview(emptyOverlay)
     NSLayoutConstraint.activate([
       stack.topAnchor.constraint(equalTo: view.topAnchor),
       stack.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -305,9 +327,9 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       footerRow.heightAnchor.constraint(equalToConstant: 28),
       footerRow.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       footerRow.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      emptyLabel.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
-      emptyLabel.centerYAnchor.constraint(equalTo: scroll.centerYAnchor),
-      emptyLabel.widthAnchor.constraint(lessThanOrEqualTo: scroll.widthAnchor, constant: -24),
+      emptyOverlay.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
+      emptyOverlay.centerYAnchor.constraint(equalTo: scroll.centerYAnchor),
+      emptyOverlay.widthAnchor.constraint(lessThanOrEqualTo: scroll.widthAnchor, constant: -32),
     ])
     for button in [backButton, forwardButton, addTab, tabMenu, searchButton, copyPathButton] {
       button?.isBordered = false
@@ -373,7 +395,19 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     owner?.activate(self)
     kindFilter = kind
     kindFilterControl.selectItem(at: FileKindFilter.allCases.firstIndex(of: kind) ?? 0)
+    kindFilterControl.contentTintColor = kind == .all ? nil : .controlAccentColor
     applyFilter()
+    owner?.saveState()
+  }
+  @objc func clearFilters(_ sender: Any?) {
+    owner?.activate(self)
+    search.stringValue = ""
+    setLocationMode(.breadcrumb)
+    kindFilter = .all
+    kindFilterControl.selectItem(at: 0)
+    kindFilterControl.contentTintColor = nil
+    applyFilter()
+    view.window?.makeFirstResponder(fileView)
     owner?.saveState()
   }
   func setViewMode(_ mode: BrowserViewMode) {
@@ -455,6 +489,9 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   }
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
     if item.action == #selector(newFolderHere(_:)) { return owner?.busy == false }
+    if item.action == #selector(pasteHere(_:)) || item.action == #selector(pasteAndMoveHere(_:)) {
+      return owner?.busy == false && owner?.hasPasteboardFileURLs == true
+    }
     if item.action == #selector(closeTabMenuAction(_:)) || item.action == #selector(closeOtherTabsAction(_:)) {
       return tabs.count > 1
     }
@@ -510,11 +547,41 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       action: #selector(newFolderHere(_:)), keyEquivalent: "")
     item.target = self
     menu.addItem(item)
+    menu.addItem(.separator())
+    let paste = NSMenuItem(title: L("ペースト"), action: #selector(pasteHere(_:)), keyEquivalent: "")
+    paste.target = self
+    menu.addItem(paste)
+    let pasteMove = NSMenuItem(title: L("コピーした項目を移動…"), action: #selector(pasteAndMoveHere(_:)), keyEquivalent: "")
+    pasteMove.target = self
+    menu.addItem(pasteMove)
+    menu.addItem(.separator())
+    let copyPath = NSMenuItem(title: L("現在のフォルダパスをコピー"), action: #selector(copyFolderPath), keyEquivalent: "")
+    copyPath.target = self
+    menu.addItem(copyPath)
+    let refreshItem = NSMenuItem(title: L("再読み込み"), action: #selector(refresh), keyEquivalent: "")
+    refreshItem.target = self
+    menu.addItem(refreshItem)
+    let statsItem = NSMenuItem(title: L("フォルダ統計…"), action: #selector(showStatisticsHere(_:)), keyEquivalent: "")
+    statsItem.target = self
+    menu.addItem(statsItem)
+    menu.addItem(.separator())
     let terminal = NSMenuItem(title: L("Ghosttyで開く"),
       action: #selector(openCurrentFolderInGhostty(_:)), keyEquivalent: "")
     terminal.target = self
     menu.addItem(terminal)
     return menu
+  }
+  @objc private func pasteHere(_ sender: Any?) {
+    owner?.activate(self)
+    owner?.pasteFiles(sender)
+  }
+  @objc private func pasteAndMoveHere(_ sender: Any?) {
+    owner?.activate(self)
+    owner?.pasteAndMove(sender)
+  }
+  @objc private func showStatisticsHere(_ sender: Any?) {
+    owner?.activate(self)
+    owner?.showStatistics(sender)
   }
   func updateActionButtons() {
     newFolderButton?.isEnabled = owner?.busy == false
@@ -546,16 +613,30 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     openWithItem.submenu = openWithMenu
     menu.addItem(openWithItem)
 
-    let items: [(String, Selector)] = [
-      ("Quick Look", #selector(BrowserWindowController.quickLook(_:))),
-      (L("絶対パスをコピー"), #selector(BrowserWindowController.copyPaths(_:))),
+    let quickLookItem = NSMenuItem(title: "Quick Look", action: #selector(BrowserWindowController.quickLook(_:)), keyEquivalent: "")
+    quickLookItem.target = owner
+    menu.addItem(quickLookItem)
+
+    menu.addItem(.separator())
+
+    for (title, action) in [
       (L("コピー"), #selector(BrowserWindowController.copyFiles(_:))),
+      (L("絶対パスをコピー"), #selector(BrowserWindowController.copyPaths(_:))),
       (L("対向ペインへコピー"), #selector(BrowserWindowController.copyToOther(_:))),
+      (L("対向ペインへ移動…"), #selector(BrowserWindowController.moveToOther(_:))),
+    ] {
+      let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+      item.target = owner
+      menu.addItem(item)
+    }
+
+    menu.addItem(.separator())
+
+    for (title, action) in [
       (L("複製"), #selector(BrowserWindowController.duplicateSelected(_:))),
       (L("名前を変更…"), #selector(BrowserWindowController.renameSelected(_:))),
       (L("ゴミ箱に入れる…"), #selector(BrowserWindowController.trashSelected(_:))),
-    ]
-    for (title, action) in items {
+    ] {
       let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
       item.target = owner
       menu.addItem(item)
@@ -946,7 +1027,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     backgroundRefreshing = quiet
     if !quiet {
       activity.startAnimation(nil)
-      emptyLabel.isHidden = true
+      emptyOverlay.isHidden = true
       footer.stringValue = L("読み込み中…")
     }
     monitorTask?.cancel()
@@ -989,8 +1070,10 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
         allEntries = []
         rows = []
         reloadFileViews()
+        emptyIcon.image = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: nil)
         emptyLabel.stringValue = L("このフォルダを読み込めません")
-        emptyLabel.isHidden = false
+        clearFilterButton.isHidden = true
+        emptyOverlay.isHidden = false
         footer.stringValue = errorText(error)
         footer.toolTip = errorText(error)
       }
@@ -1005,9 +1088,9 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   }
   func controlTextDidChange(_ obj: Notification) {
     if obj.object as? NSTextField === pathField { resetPathCompletion() }
-    if obj.object as? NSSearchField === search { applyFilter() }
+    if obj.object as? NSSearchField === search { applyFilter(debounce: allEntries.count > 2000) }
   }
-  func applyFilter() {
+  func applyFilter(debounce: Bool = false) {
     searchTask?.cancel()
     filterRevision += 1
     let token = filterRevision
@@ -1018,6 +1101,9 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     let sortKey = table.sortDescriptors.first?.key
     let ascending = table.sortDescriptors.first?.ascending ?? true
     searchTask = Task { [weak self] in
+      if debounce {
+        do { try await Task.sleep(for: .milliseconds(70)) } catch { return }
+      }
       guard let self else { return }
       do {
         let filtered = try await service.filtered(in: entries, query: query, kind: kind)
@@ -1034,10 +1120,17 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
         reloadFileViews(preserving: selected)
         if reveal, let index = rows.firstIndex(where: { selected.contains($0.url) }) {
           if viewMode == .list { table.scrollRowToVisible(index) }
-          else { grid.scrollToItems(at: [IndexPath(item: index, section: 0)], scrollPosition: .top) }
+          else if index < grid.numberOfItems(inSection: 0) {
+            grid.scrollToItems(at: [IndexPath(item: index, section: 0)], scrollPosition: .top)
+          }
         }
-        emptyLabel.stringValue = query.isEmpty && kind == .all ? L("このフォルダは空です") : L("一致する項目がありません")
-        emptyLabel.isHidden = !rows.isEmpty
+        let isFiltered = !query.isEmpty || kind != .all
+        emptyIcon.image = NSImage(
+          systemSymbolName: isFiltered ? "line.3.horizontal.decrease.circle" : "folder",
+          accessibilityDescription: nil)
+        emptyLabel.stringValue = isFiltered ? L("一致する項目がありません") : L("このフォルダは空です")
+        clearFilterButton.isHidden = !isFiltered
+        emptyOverlay.isHidden = !rows.isEmpty
         updateFooter()
         owner?.selectionChanged(self)
       } catch { if !Task.isCancelled { footer.stringValue = errorText(error) } }
@@ -1046,9 +1139,13 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   func updateFooter() {
     if listingLoading && !backgroundRefreshing { footer.stringValue = L("読み込み中…"); return }
     let items = selection
-    let bytes = items.reduce(Int64(0)) { $0 + ($1.isDirectory ? 0 : $1.size) }
+    let bytes = items.reduce(Int64(0)) { $0 + ($1.isDirectory || $1.isSymbolicLink ? 0 : $1.size) }
+    let isFiltered = !search.stringValue.isEmpty || kindFilter != .all
+    let countText = isFiltered && rows.count != allEntries.count
+      ? L("%@ / %@項目", rows.count.formatted(), allEntries.count.formatted())
+      : L("%@項目", rows.count.formatted())
     footer.stringValue =
-      L("%@項目", rows.count.formatted())
+      countText
       + (items.isEmpty
         ? ""
         : L(" ・ %@選択 ・ %@", String(items.count), ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)))
@@ -1079,10 +1176,14 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     switch id.rawValue {
     case "name":
       cell.textField?.stringValue = e.name
+      if let nameCell = cell as? NameTableCellView {
+        let iconSize: CGFloat = table.rowHeight < 30 ? 16 : table.rowHeight > 30 ? 26 : 20
+        nameCell.setIconSize(iconSize)
+      }
       (cell.imageView as? ThumbnailImageView)?.configure(e)
     case "size":
       cell.textField?.stringValue =
-        e.isDirectory ? "—" : ByteCountFormatter.string(fromByteCount: e.size, countStyle: .file)
+        (e.isDirectory || e.isSymbolicLink) ? "—" : ByteCountFormatter.string(fromByteCount: e.size, countStyle: .file)
     case "kind": cell.textField?.stringValue = L(e.kind)
     case "created":
       cell.textField?.stringValue = e.created.map { Self.dateFormatter.string(from: $0) } ?? "—"
@@ -1100,7 +1201,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     return f
   }()
   func makeCell(_ id: NSUserInterfaceItemIdentifier) -> NSTableCellView {
-    let cell = NSTableCellView()
+    let cell = id.rawValue == "name" ? NameTableCellView() : NSTableCellView()
     cell.clipsToBounds = true
     cell.identifier = id
     let label = NSTextField(labelWithString: "")
@@ -1111,16 +1212,23 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     label.translatesAutoresizingMaskIntoConstraints = false
     cell.textField = label
     cell.addSubview(label)
-    if id.rawValue == "name" {
+    if let nameCell = cell as? NameTableCellView {
       let icon = ThumbnailImageView()
       icon.translatesAutoresizingMaskIntoConstraints = false
       icon.imageScaling = .scaleProportionallyDown
+      icon.wantsLayer = true
+      icon.layer?.cornerRadius = 3
+      icon.layer?.masksToBounds = true
       cell.imageView = icon
       cell.addSubview(icon)
+      let width = icon.widthAnchor.constraint(equalToConstant: 20)
+      let height = icon.heightAnchor.constraint(equalToConstant: 20)
+      nameCell.iconWidth = width
+      nameCell.iconHeight = height
       NSLayoutConstraint.activate([
         icon.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2),
-        icon.widthAnchor.constraint(equalToConstant: 20),
-        icon.heightAnchor.constraint(equalToConstant: 20),
+        width,
+        height,
         icon.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
         label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 6),
       ])
@@ -1218,6 +1326,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<rows.count))
     if let layout = grid.collectionViewLayout as? LeadingGridLayout {
       layout.itemSize = LeadingGridLayout.tileSize(for: height)
+      layout.invalidateLayout()
     }
     reloadFileViews(preserving: selected)
     if let first = rows.firstIndex(where: { selected.contains($0.url) }) {
@@ -1274,6 +1383,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     kindFilter = saved.kindFilter.flatMap(FileKindFilter.init(rawValue:)) ?? .all
     viewModeControl.selectedSegment = viewMode == .list ? 0 : 1
     kindFilterControl.selectItem(at: FileKindFilter.allCases.firstIndex(of: kindFilter) ?? 0)
+    kindFilterControl.contentTintColor = kindFilter == .all ? nil : .controlAccentColor
     search.stringValue = ""
     setLocationMode(.breadcrumb)
     restoreDisplay(saved)
@@ -1294,6 +1404,15 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       sortAscending: isViewLoaded ? table.sortDescriptors.first?.ascending : initialDisplay?.sortAscending,
       visibleColumns: isViewLoaded ? table.tableColumns.filter { !$0.isHidden }.map { $0.identifier.rawValue }
         : initialDisplay?.visibleColumns)
+  }
+}
+
+@MainActor private final class NameTableCellView: NSTableCellView {
+  var iconWidth: NSLayoutConstraint?
+  var iconHeight: NSLayoutConstraint?
+  func setIconSize(_ size: CGFloat) {
+    if iconWidth?.constant != size { iconWidth?.constant = size }
+    if iconHeight?.constant != size { iconHeight?.constant = size }
   }
 }
 

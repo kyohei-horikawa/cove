@@ -12,7 +12,27 @@ import AppKit
     // Ask the superclass for the entire row before testing the adjusted frames.
     let rowRect = NSRect(x: 0, y: rect.minY,
       width: max(collectionView?.bounds.width ?? 0, rect.maxX), height: rect.height)
-    return super.layoutAttributesForElements(in: rowRect).map(aligned).filter { $0.frame.intersects(rect) }
+    let raw = super.layoutAttributesForElements(in: rowRect)
+    var items = raw.filter { $0.representedElementCategory == .item && $0.indexPath != nil }
+    items.sort {
+      let a = $0.indexPath!, b = $1.indexPath!
+      return a.section != b.section ? a.section < b.section : a.item < b.item
+    }
+    var results: [NSCollectionViewLayoutAttributes] = raw.filter { $0.representedElementCategory != .item }
+    var currentRowY: CGFloat?
+    var column = 0
+    for source in items {
+      let copy = source.copy() as! NSCollectionViewLayoutAttributes
+      if let y = currentRowY, abs(source.frame.minY - y) < 0.5 {
+        column += 1
+      } else {
+        currentRowY = source.frame.minY
+        column = 0
+      }
+      copy.frame.origin.x = sectionInset.left + CGFloat(column) * (source.frame.width + minimumInteritemSpacing)
+      if copy.frame.intersects(rect) { results.append(copy) }
+    }
+    return results
   }
 
   override func layoutAttributesForItem(at indexPath: IndexPath) -> NSCollectionViewLayoutAttributes? {

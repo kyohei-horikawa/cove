@@ -313,3 +313,6 @@
 "言語：日本語" = "Language: Japanese";
 "言語：English" = "Language: English";
 "Coveの表示言語" = "Cove display language";
+"%@ / %@項目" = "%@ of %@ items";
+"フィルターを解除" = "Clear Filter";
+"（見つかりません）" = " (Missing)";

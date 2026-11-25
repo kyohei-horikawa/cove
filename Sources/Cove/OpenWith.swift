@@ -215,8 +215,10 @@ struct OpenWithPreferences: Equatable, Sendable {
 
     // 1. Extension-specific fixed default app (B)
     if let ext = commonExt, let fixedApp {
+      let name = OpenWithHelper.appDisplayName(at: fixedApp)
+        + (OpenWithHelper.appExists(at: fixedApp) ? "" : L("（見つかりません）"))
       let item = makeOpenItem(
-        title: L("%@（.%@ の固定）", OpenWithHelper.appDisplayName(at: fixedApp), ext),
+        title: L("%@（.%@ の固定）", name, ext),
         appPath: fixedApp)
       item.state = .on
       menu.addItem(item)
@@ -288,13 +290,15 @@ struct OpenWithPreferences: Equatable, Sendable {
       let unpinRoot = NSMenuItem(title: L("固定アプリを解除"), action: nil, keyEquivalent: "")
       let unpinMenu = NSMenu(title: L("固定アプリを解除"))
       for path in prefs.pinnedApps {
+        let exists = OpenWithHelper.appExists(at: path)
+        let title = OpenWithHelper.appDisplayName(at: path) + (exists ? "" : L("（見つかりません）"))
         let item = NSMenuItem(
-          title: OpenWithHelper.appDisplayName(at: path),
+          title: title,
           action: #selector(BrowserWindowController.removePinnedOpenWithApp(_:)),
           keyEquivalent: "")
         item.target = owner
         item.representedObject = path
-        if OpenWithHelper.appExists(at: path) {
+        if exists {
           item.image = OpenWithHelper.appMenuIcon(at: path)
         }
         unpinMenu.addItem(item)

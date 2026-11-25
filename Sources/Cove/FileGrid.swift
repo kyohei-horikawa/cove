@@ -131,11 +131,12 @@ import CoveCore
   override func draw(_ dirtyRect: NSRect) {
     if hovered && !selected { drawHoverSurface(in: bounds.insetBy(dx: 4, dy: 4)) }
     if selected {
+      let inset = bounds.insetBy(dx: 1.5, dy: 1.5)
       NSColor.controlAccentColor.withAlphaComponent(0.16).setFill()
-      NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 9, yRadius: 9).fill()
+      NSBezierPath(roundedRect: inset, xRadius: 9, yRadius: 9).fill()
       NSColor.controlAccentColor.setStroke()
-      let border = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 9, yRadius: 9)
-      border.lineWidth = 2
+      let border = NSBezierPath(roundedRect: inset, xRadius: 9, yRadius: 9)
+      border.lineWidth = 1.5
       border.stroke()
     }
   }
@@ -158,6 +159,9 @@ import CoveCore
   override func loadView() {
     view = TileSurface()
     thumbnail.imageScaling = .scaleProportionallyUpOrDown
+    thumbnail.wantsLayer = true
+    thumbnail.layer?.cornerRadius = 5
+    thumbnail.layer?.masksToBounds = true
     thumbnail.translatesAutoresizingMaskIntoConstraints = false
     name.font = .systemFont(ofSize: 12)
     name.alignment = .center
@@ -199,7 +203,10 @@ import CoveCore
     detailHeight.constant = density < 30 ? 13 : density > 30 ? 16 : 14
     self.entry = entry
     name.stringValue = entry.name
-    detail.stringValue = entry.isDirectory ? L("フォルダ") : ByteCountFormatter.string(fromByteCount: entry.size, countStyle: .file)
+    detail.stringValue =
+      entry.isSymbolicLink ? L("リンク")
+      : entry.isDirectory ? L("フォルダ")
+      : ByteCountFormatter.string(fromByteCount: entry.size, countStyle: .file)
     view.toolTip = entry.url.path
     view.setAccessibilityLabel(entry.name)
     thumbnail.configure(entry, pixels: 512, automaticallyLoad: false)
