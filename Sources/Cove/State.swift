@@ -36,6 +36,7 @@ struct SavedState: Codable {
   var sidebarVisible: Bool?
   var activePane: Int?
   var language: String?
+  var paneLayout: PaneLayout?
 }
 @MainActor final class StateStore {
   static let shared = StateStore()

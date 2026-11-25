@@ -194,6 +194,9 @@ extension BrowserWindowController {
         (L("リスト表示"), "⌥⌘1", "list.bullet", "list table", #selector(showList(_:))),
         (L("このフォルダを検索"), "⌘F", "magnifyingglass", "search filter 名前", #selector(focusSearch(_:))),
         (L("2ペインを切り替え"), "⌘2", "rectangle.split.2x1", "dual pane", #selector(togglePanes(_:))),
+        (L("左右に分割"), "", "rectangle.split.2x1", "split columns side by side vertical", #selector(toggleColumns(_:))),
+        (L("上下に分割"), "", "rectangle.split.1x2", "split rows stacked horizontal", #selector(toggleRows(_:))),
+        (L("4ペイン"), "", "square.split.2x2", "four quad grid panes", #selector(showFourPanes(_:))),
         (L("分割方向を切り替え"), L("左右／上下"), "rectangle.split.1x2", "split orientation", #selector(toggleOrientation(_:))),
         (L("情報パネルを切り替え"), "⌥⌘I", "sidebar.right", "inspector preview exif", #selector(toggleInspector(_:))),
         (L("サイドバーを切り替え"), "⌥⌘S", "sidebar.left", "sidebar", #selector(toggleSidebar(_:))),
@@ -240,7 +243,7 @@ extension BrowserWindowController {
           keywords: "filter " + kind.rawValue, run: { [weak self] in self?.activePane.setKindFilter(kind) }))
       }
       for workspace in StateStore.shared.state.workspaces ?? [] where !busy {
-        entries.append(PaletteEntry(title: workspace.name, detail: L("ワークスペース ・ %@ペイン", workspace.dualPane ? "2" : "1"),
+        entries.append(PaletteEntry(title: workspace.name, detail: L("ワークスペース ・ %@ペイン", String(workspace.resolvedLayout.paneCount)),
           symbol: "rectangle.3.group", keywords: "workspace", run: { [weak self] in self?.restoreWorkspace(workspace) }))
       }
     }

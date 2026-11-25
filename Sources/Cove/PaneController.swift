@@ -197,7 +197,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     table.openItem = { [weak self] in self?.openSelected() }
     table.copyFiles = { [weak self] in self?.copyToPasteboard() }
     table.pasteFiles = { [weak self] in self?.owner?.pasteFiles(nil) }
-    table.trashFiles = { [weak self] in self?.owner?.trashSelected(nil) }
+    table.trashFiles = { [weak self] in self?.owner?.trashSelectedImmediately(nil) }
     table.parent = { [weak self] in self?.up() }
     table.registerForDraggedTypes([.fileURL])
     table.setDraggingSourceOperationMask(.copy, forLocal: true)
@@ -291,7 +291,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     grid.openItem = { [weak self] in self?.openSelected() }
     grid.copyFiles = { [weak self] in self?.copyToPasteboard() }
     grid.pasteFiles = { [weak self] in self?.owner?.pasteFiles(nil) }
-    grid.trashFiles = { [weak self] in self?.owner?.trashSelected(nil) }
+    grid.trashFiles = { [weak self] in self?.owner?.trashSelectedImmediately(nil) }
     grid.parent = { [weak self] in self?.up() }
     grid.selectionChanged = { [weak self] in self?.gridSelectionChanged() }
     grid.receiveFiles = { [weak self] urls in
@@ -623,6 +623,8 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     }
   }
   func reload(background: Bool = false) {
+    // Collapsed panes create their controls lazily when first shown.
+    guard isViewLoaded else { return }
     if background, listingLoading { pendingWatchRefresh = true; return }
     watchRefreshTask?.cancel()
     watchRefreshTask = nil
@@ -899,6 +901,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     } else { table.sortDescriptors = [] }
   }
   func restoreSession(from old: PaneController) {
+    _ = view
     tabs = old.tabs
     tabIndex = old.tabIndex
     closedTabs = old.closedTabs
@@ -936,9 +939,12 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   }
   var saved: SavedPane {
     SavedPane(paths: tabs.map { $0.url.path }, selectedTab: tabIndex, showHidden: showHidden,
-      viewMode: viewMode.rawValue, kindFilter: kindFilter.rawValue, rowHeight: Double(table.rowHeight),
-      sortKey: table.sortDescriptors.first?.key, sortAscending: table.sortDescriptors.first?.ascending,
-      visibleColumns: table.tableColumns.filter { !$0.isHidden }.map { $0.identifier.rawValue })
+      viewMode: viewMode.rawValue, kindFilter: kindFilter.rawValue,
+      rowHeight: isViewLoaded ? Double(table.rowHeight) : initialDisplay?.rowHeight,
+      sortKey: isViewLoaded ? table.sortDescriptors.first?.key : initialDisplay?.sortKey,
+      sortAscending: isViewLoaded ? table.sortDescriptors.first?.ascending : initialDisplay?.sortAscending,
+      visibleColumns: isViewLoaded ? table.tableColumns.filter { !$0.isHidden }.map { $0.identifier.rawValue }
+        : initialDisplay?.visibleColumns)
   }
 }
 

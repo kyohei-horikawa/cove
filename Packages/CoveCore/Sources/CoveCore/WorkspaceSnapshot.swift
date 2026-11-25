@@ -29,15 +29,21 @@ public struct WorkspaceSnapshot: Codable, Equatable, Identifiable, Sendable {
   public var inspectorVisible: Bool
   public var sidebarVisible: Bool
   public var activePane: Int
+  public var layout: PaneLayout?
+  public var resolvedLayout: PaneLayout { layout ?? (dualPane ? (splitVertical ? .columns : .rows) : .single) }
   public init(id: UUID = UUID(), name: String, panes: [PaneSnapshot], dualPane: Bool,
-              splitVertical: Bool, inspectorVisible: Bool, sidebarVisible: Bool, activePane: Int) {
+              splitVertical: Bool, inspectorVisible: Bool, sidebarVisible: Bool, activePane: Int,
+              layout: PaneLayout? = nil) {
     self.id = id; self.name = name; self.panes = panes; self.dualPane = dualPane
     self.splitVertical = splitVertical; self.inspectorVisible = inspectorVisible
     self.sidebarVisible = sidebarVisible; self.activePane = activePane
+    self.layout = layout
   }
   public func validate() throws {
     guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, name.count <= 80,
-          panes.count == 2, (0..<2).contains(activePane), dualPane || activePane == 0 else {
+          [2, 4].contains(panes.count), resolvedLayout.paneCount <= panes.count,
+          resolvedLayout.visibleIndices.contains(activePane),
+          layout == nil || dualPane == (resolvedLayout != .single) else {
       throw WorkspaceError.invalidConfiguration
     }
     for pane in panes {

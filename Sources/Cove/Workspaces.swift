@@ -5,7 +5,7 @@ extension BrowserWindowController: NSMenuDelegate {
   func captureWorkspace(name: String) -> WorkspaceSnapshot {
     WorkspaceSnapshot(name: name, panes: panes.map(\.saved), dualPane: dualPane,
       splitVertical: paneSplit.splitView.isVertical, inspectorVisible: !inspectorItem.isCollapsed,
-      sidebarVisible: !rootSplit.splitViewItems[0].isCollapsed, activePane: activeIndex)
+      sidebarVisible: !rootSplit.splitViewItems[0].isCollapsed, activePane: activeIndex, layout: layout)
   }
   func restoreWorkspace(_ snapshot: WorkspaceSnapshot) {
     guard !busy else { NSSound.beep(); return }
@@ -13,10 +13,9 @@ extension BrowserWindowController: NSMenuDelegate {
     previousWorkspace = captureWorkspace(name: L("直前の配置"))
     restoringWorkspace = true
     for (pane, saved) in zip(panes, snapshot.panes) { pane.applySaved(saved) }
-    dualPane = snapshot.dualPane
-    setSplitOrientation(vertical: snapshot.splitVertical)
-    paneSplit.splitViewItems[1].isCollapsed = !dualPane
-    rootSplit.splitViewItems[1].minimumThickness = dualPane && snapshot.splitVertical ? 650 : 330
+    layout = snapshot.resolvedLayout
+    if layout != .single { lastSplitLayout = layout }
+    applyPaneLayout(balance: true)
     rootSplit.splitViewItems[0].isCollapsed = !snapshot.sidebarVisible
     inspectorItem.isCollapsed = !snapshot.inspectorVisible
     activate(panes[snapshot.activePane])

@@ -16,8 +16,8 @@
 "%@項目を選択" = "%@ items selected";
 "(なし)" = "(none)";
 "1／2ペイン切替 ⌘2" = "Toggle Dual Pane ⌘2";
-"2ペイン" = "Dual Pane";
-"2ペインを切り替え" = "Toggle Dual Pane";
+"2ペイン" = "Split View";
+"2ペインを切り替え" = "Toggle Split View";
 "Cove — 操作履歴" = "Cove — Operation History";
 "Coveについて" = "About Cove";
 "Coveの外観" = "Cove appearance";
@@ -250,3 +250,8 @@
 "露出補正 (EV)" = "Exposure Bias (EV)";
 "非アクティブ" = "Inactive";
 "項目を選択" = "Select an item";
+"左右に分割" = "Split Side by Side";
+"上下に分割" = "Split Top and Bottom";
+"4ペイン" = "Four Panes";
+"ペイン%@へコピー" = "Copy to Pane %@";
+"ペイン%@へ移動…" = "Move to Pane %@…";

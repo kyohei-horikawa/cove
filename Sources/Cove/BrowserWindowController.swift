@@ -9,13 +9,16 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
 {
   let sidebar = SidebarController()
   let paneSplit = NSSplitViewController()
+  var paneGroups: [NSSplitViewController] = []
   let rootSplit = NSSplitViewController()
   let inspectorModel = InspectorModel()
   var panes: [PaneController] = []
   var activeIndex = 0
   var activePane: PaneController { panes[activeIndex] }
-  var otherPane: PaneController? { dualPane ? panes[1 - activeIndex] : nil }
-  var dualPane: Bool
+  var otherPane: PaneController? { layout.partner(of: activeIndex).map { panes[$0] } }
+  var layout: PaneLayout
+  var dualPane: Bool { layout != .single }
+  var lastSplitLayout: PaneLayout = .columns
   var inspectorItem: NSSplitViewItem!
   let operations: FileOperations
   let statusLabel = NSTextField(labelWithString: "")
@@ -29,6 +32,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   var volumeObservers: [NSObjectProtocol] = []
   var historyWindow: NSWindow?
   var restoringWorkspace = false
+  private var initializing = true
   var previousWorkspace: WorkspaceSnapshot?
   var workspaceMenu: NSMenu?
   var palette: CommandPalette?
@@ -36,7 +40,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     let store = StateStore.shared
     operations = FileOperations(
       journalURL: store.directory.appendingPathComponent("operations.jsonl"))
-    dualPane = store.state.dualPane
+    let initialLayout = store.state.paneLayout ?? (store.state.dualPane ? (store.state.splitVertical == false ? .rows : .columns) : .single)
+    layout = initialLayout
+    lastSplitLayout = initialLayout == .single ? .columns : initialLayout
     let window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 1400, height: 820),
       styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false
@@ -48,9 +54,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     super.init(window: window)
     window.delegate = self
     let home = FileManager.default.homeDirectoryForCurrentUser
-    for i in 0..<2 {
+    for i in 0..<4 {
       let saved =
-        initial == nil && store.state.panes.indices.contains(i) ? store.state.panes[i] : nil
+        initial == nil && store.state.panes.indices.contains(i) ? store.state.panes[i]
+        : initial == nil && i >= 2 && store.state.panes.indices.contains(i - 2) ? store.state.panes[i - 2] : nil
       let pane = PaneController(number: i + 1, saved: saved, initial: initial ?? home)
       pane.owner = self
       panes.append(pane)
@@ -65,12 +72,23 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     side.canCollapse = true
     side.isCollapsed = !(store.state.sidebarVisible ?? true)
     rootSplit.addSplitViewItem(side)
-    paneSplit.splitView.isVertical = store.state.splitVertical ?? true
+    paneSplit.splitView.isVertical = layout != .rows
     paneSplit.splitView.dividerStyle = .thin
-    paneSplit.splitView.autosaveName = "CovePaneSplit"
-    for pane in panes {
-      let item = NSSplitViewItem(viewController: pane)
-      item.minimumThickness = paneSplit.splitView.isVertical ? 320 : 180
+    paneSplit.splitView.autosaveName = "CovePaneSplit2D"
+    for column in 0..<2 {
+      let group = NSSplitViewController()
+      group.splitView.isVertical = false
+      group.splitView.dividerStyle = .thin
+      group.splitView.autosaveName = "CovePaneColumn\(column)"
+      for index in [column, column + 2] {
+        let item = NSSplitViewItem(viewController: panes[index])
+        item.minimumThickness = 180
+        group.addSplitViewItem(item)
+      }
+      group.splitViewItems[1].isCollapsed = layout != .grid
+      paneGroups.append(group)
+      let item = NSSplitViewItem(viewController: group)
+      item.minimumThickness = layout == .rows ? 180 : 320
       paneSplit.addSplitViewItem(item)
     }
     paneSplit.splitViewItems[1].isCollapsed = !dualPane
@@ -138,10 +156,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     // AppKit can restore a collapsed split after reading its autosaved frame.
     // The explicit Cove pane setting takes precedence over that older geometry.
     window.contentView?.layoutSubtreeIfNeeded()
-    paneSplit.splitViewItems[1].isCollapsed = !dualPane
+    applyPaneLayout()
     rootSplit.splitViewItems[0].isCollapsed = !(store.state.sidebarVisible ?? true)
     inspectorItem.isCollapsed = !store.state.inspectorVisible
-    activate(panes[dualPane && store.state.activePane == 1 ? 1 : 0])
+    let savedActive = store.state.activePane ?? 0
+    activate(panes[layout.visibleIndices.contains(savedActive) ? savedActive : 0])
     for name in [
       NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification,
       NSWorkspace.didRenameVolumeNotification,
@@ -155,6 +174,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
           }
         })
     }
+    initializing = false
   }
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
   func activate(_ pane: PaneController) {
@@ -183,10 +203,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     saveState()
   }
   func saveState() {
-    guard panes.count == 2, inspectorItem != nil, !restoringWorkspace else { return }
+    guard !initializing, panes.count == 4, inspectorItem != nil, !restoringWorkspace else { return }
     let store = StateStore.shared
     store.state.panes = panes.map(\.saved)
     store.state.dualPane = dualPane
+    store.state.paneLayout = layout
     store.state.inspectorVisible = !inspectorItem.isCollapsed
     store.state.splitVertical = paneSplit.splitView.isVertical
     store.state.sidebarVisible = !rootSplit.splitViewItems[0].isCollapsed
@@ -322,12 +343,19 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     runOperation(L("名前を変更")) { _ = try await ops.rename(selected.url, to: name) }
   }
   @objc func trashSelected(_ sender: Any?) {
+    trashSelection(requiresConfirmation: true)
+  }
+  @objc func trashSelectedImmediately(_ sender: Any?) {
+    guard window?.firstResponder === activePane.fileView else { return }
+    trashSelection(requiresConfirmation: false)
+  }
+  private func trashSelection(requiresConfirmation: Bool) {
     let urls = activePane.selection.map(\.url)
-    guard !busy, !urls.isEmpty,
-      confirm(
+    guard !busy, !urls.isEmpty else { return }
+    if requiresConfirmation && !confirm(
         L("%@項目をゴミ箱に入れますか？", String(urls.count)),
         urls.prefix(5).map(\.lastPathComponent).joined(separator: "\n"), button: L("ゴミ箱に入れる"))
-    else { return }
+    { return }
     let ops = operations
     runOperation(L("ゴミ箱へ移動")) { for url in urls { try await ops.trash(url) } }
   }
@@ -429,30 +457,57 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   }
   @objc func restoreTab(_ sender: Any?) { activePane.restoreTab() }
   @objc func switchPane(_ sender: Any?) {
-    guard let otherPane else { return }
-    activate(otherPane)
-    window?.makeFirstResponder(otherPane.fileView)
+    let next = panes[layout.next(after: activeIndex)]
+    activate(next)
+    window?.makeFirstResponder(next.fileView)
+    saveState()
   }
   @objc func togglePanes(_ sender: Any?) {
-    dualPane.toggle()
-    paneSplit.splitViewItems[1].isCollapsed = !dualPane
-    rootSplit.splitViewItems[1].minimumThickness = dualPane && paneSplit.splitView.isVertical ? 650 : 330
-    if !dualPane {
-      activate(panes[0])
-      window?.makeFirstResponder(panes[0].fileView)
-    }
+    setPaneLayout(layout == .single ? lastSplitLayout : .single)
+  }
+  @objc func toggleColumns(_ sender: Any?) { setPaneLayout(layout.togglingColumns()) }
+  @objc func toggleRows(_ sender: Any?) { setPaneLayout(layout.togglingRows()) }
+  @objc func showFourPanes(_ sender: Any?) { setPaneLayout(.grid) }
+  func setPaneLayout(_ value: PaneLayout) {
+    guard !busy else { return }
+    if value != .single { lastSplitLayout = value }
+    layout = value
+    applyPaneLayout(balance: true)
+    if !layout.visibleIndices.contains(activeIndex) { activate(panes[activeIndex % layout.paneCount]) }
+    window?.makeFirstResponder(activePane.fileView)
     saveState()
   }
-  func setSplitOrientation(vertical: Bool) {
-    // Width constraints must not become height constraints during the axis change.
+  func applyPaneLayout(balance: Bool = false) {
     for item in paneSplit.splitViewItems { item.minimumThickness = 0 }
-    paneSplit.splitView.isVertical = vertical
-    for item in paneSplit.splitViewItems { item.minimumThickness = vertical ? 320 : 180 }
-    rootSplit.splitViewItems[1].minimumThickness = dualPane && vertical ? 650 : 330
+    for group in paneGroups { group.splitViewItems[1].isCollapsed = true }
+    paneSplit.splitView.isVertical = layout != .rows
+    paneSplit.splitViewItems[1].isCollapsed = !dualPane
+    for group in paneGroups { group.splitViewItems[1].isCollapsed = layout != .grid }
+    for item in paneSplit.splitViewItems { item.minimumThickness = layout == .rows ? 180 : 320 }
+    rootSplit.splitViewItems[1].minimumThickness = layout.hasColumns ? 650 : 330
+    if let window {
+      let screen = window.screen?.visibleFrame
+      let minimumHeight: CGFloat = layout.hasRows ? max(500, min(680, screen?.height ?? 680)) : 500
+      window.minSize = NSSize(width: 1000, height: minimumHeight)
+      if window.frame.height < minimumHeight {
+        var frame = window.frame
+        let top = frame.maxY
+        frame.size.height = minimumHeight
+        frame.origin.y = max(screen?.minY ?? 0, top - minimumHeight)
+        window.setFrame(frame, display: true)
+      }
+    }
+    window?.contentView?.layoutSubtreeIfNeeded()
+    if balance && dualPane {
+      let length = paneSplit.splitView.isVertical ? paneSplit.splitView.bounds.width : paneSplit.splitView.bounds.height
+      paneSplit.splitView.setPosition(length / 2, ofDividerAt: 0)
+      if layout == .grid {
+        for group in paneGroups { group.splitView.setPosition(group.splitView.bounds.height / 2, ofDividerAt: 0) }
+      }
+    }
   }
   @objc func toggleOrientation(_ sender: Any?) {
-    setSplitOrientation(vertical: !paneSplit.splitView.isVertical)
-    saveState()
+    if layout.paneCount == 2 { setPaneLayout(layout == .columns ? .rows : .columns) }
   }
   @objc func toggleInspector(_ sender: Any?) {
     inspectorItem.isCollapsed.toggle()
@@ -621,6 +676,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   }
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
     let a = item.action
+    if a == #selector(trashSelectedImmediately(_:)) {
+      return !busy && !activePane.selection.isEmpty && window?.firstResponder === activePane.fileView
+    }
+    if a == #selector(toggleColumns(_:)) { item.state = layout.hasColumns ? .on : .off; return !busy }
+    if a == #selector(toggleRows(_:)) { item.state = layout.hasRows ? .on : .off; return !busy }
+    if a == #selector(showFourPanes(_:)) { item.state = layout == .grid ? .on : .off; return !busy }
+    if a == #selector(toggleOrientation(_:)) { return !busy && layout.paneCount == 2 }
     if a == #selector(saveWorkspace(_:)) || a == #selector(openWorkspace(_:))
       || a == #selector(renameWorkspace(_:)) || a == #selector(deleteWorkspace(_:)) { return !busy }
     if a == #selector(restorePreviousWorkspace(_:)) { return !busy && previousWorkspace != nil }
@@ -644,7 +706,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       item.state = Int(activePane.table.rowHeight) == item.tag ? .on : .off
     }
     if a == #selector(toggleHidden(_:)) { item.state = activePane.showHidden ? .on : .off }
-    if a == #selector(togglePanes(_:)) { item.state = dualPane ? .on : .off }
+    if a == #selector(togglePanes(_:)) { item.state = dualPane ? .on : .off; return !busy }
     if a == #selector(toggleInspector(_:)) { item.state = inspectorItem.isCollapsed ? .off : .on }
     let mutations: [Selector] = [
       #selector(newFolder(_:)), #selector(renameSelected(_:)), #selector(trashSelected(_:)),
@@ -653,6 +715,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     ]
     if let a, mutations.contains(a), busy { return false }
     if a == #selector(copyToOther(_:)) || a == #selector(moveToOther(_:)) {
+      if let otherPane {
+        item.title = a == #selector(copyToOther(_:)) ? L("ペイン%@へコピー", String(otherPane.number))
+          : L("ペイン%@へ移動…", String(otherPane.number))
+      }
       return dualPane && !activePane.selection.isEmpty
     }
     if a == #selector(renameSelected(_:)) { return activePane.selection.count == 1 }
@@ -668,6 +734,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     let enabled: Bool
     switch id {
     case "folder": enabled = !busy
+    case "panes", "rows": enabled = !busy
     case "transfer": enabled = !busy && dualPane && !activePane.selection.isEmpty
     case "preview": enabled = !activePane.selection.isEmpty
     default: enabled = true
@@ -678,12 +745,16 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       switch id {
       case "sidebar": selected = !rootSplit.splitViewItems[0].isCollapsed
       case "favorite": selected = StateStore.shared.state.favorites.contains(activePane.url.path)
-      case "panes": selected = dualPane
+      case "panes": selected = layout.hasColumns
+      case "rows": selected = layout.hasRows
       case "inspector": selected = !inspectorItem.isCollapsed
       default: selected = false
       }
       button.state = selected ? .on : .off
       button.contentTintColor = selected ? .labelColor : .secondaryLabelColor
+      if id == "transfer", let otherPane {
+        button.toolTip = L("ペイン%@へコピー", String(otherPane.number)) + " · F5"
+      }
     }
     return enabled
   }
@@ -698,7 +769,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
     [
       .init("sidebar"), .space, .init("folder"), .init("favorite"), .flexibleSpace,
-      .init("preview"), .init("transfer"), .space, .init("panes"),
+      .init("preview"), .init("transfer"), .space, .init("panes"), .init("rows"),
       .init("inspector"),
     ]
   }
@@ -712,7 +783,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       "favorite": (L("お気に入り"), "star", L("お気に入りに追加／解除 ⇧⌘D"), #selector(addFavorite(_:)), true),
       "transfer": (L("対向ペインへコピー"), "square.on.square", L("対向ペインへコピー F5"), #selector(copyToOther(_:)), false),
       "preview": ("Quick Look", "viewfinder", "Quick Look · Space", #selector(quickLook(_:)), false),
-      "panes": (L("2ペイン"), "rectangle.split.2x1", L("1／2ペイン切替 ⌘2"), #selector(togglePanes(_:)), true),
+      "panes": (L("左右に分割"), "rectangle.split.2x1", L("左右に分割"), #selector(toggleColumns(_:)), true),
+      "rows": (L("上下に分割"), "rectangle.split.1x2", L("上下に分割"), #selector(toggleRows(_:)), true),
       "inspector": (L("情報パネル"), "info.circle", L("情報パネル ⌥⌘I"), #selector(toggleInspector(_:)), true),
     ]
     guard let (label, symbol, help, action, toggles) = definitions[id.rawValue] else { return nil }

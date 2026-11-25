@@ -83,9 +83,15 @@ import AppKit
     file.addItem(.separator())
     add(file, L("複製"), #selector(BrowserWindowController.duplicateSelected(_:)), "d")
     add(file, L("名前を変更…"), #selector(BrowserWindowController.renameSelected(_:)))
-    add(
-      file, L("ゴミ箱に入れる…"), #selector(BrowserWindowController.trashSelected(_:)),
-      String(UnicodeScalar(NSDeleteCharacter)!), .command)
+    add(file, L("ゴミ箱に入れる…"), #selector(BrowserWindowController.trashSelected(_:)))
+    let trashShortcut = NSMenuItem(title: L("ゴミ箱に入れる"),
+      action: #selector(BrowserWindowController.trashSelectedImmediately(_:)),
+      keyEquivalent: String(UnicodeScalar(NSDeleteCharacter)!))
+    trashShortcut.target = browser
+    trashShortcut.keyEquivalentModifierMask = .command
+    trashShortcut.isHidden = true
+    trashShortcut.allowsKeyEquivalentWhenHidden = true
+    file.addItem(trashShortcut)
     let edit = menu(L("編集"))
     add(edit, L("ファイル操作を取り消す"), #selector(BrowserWindowController.undoOperation(_:)), "z")
     edit.addItem(.separator())
@@ -133,6 +139,9 @@ import AppKit
       [.command, .shift])
     view.addItem(.separator())
     add(view, L("2ペイン"), #selector(BrowserWindowController.togglePanes(_:)), "2")
+    add(view, L("左右に分割"), #selector(BrowserWindowController.toggleColumns(_:)))
+    add(view, L("上下に分割"), #selector(BrowserWindowController.toggleRows(_:)))
+    add(view, L("4ペイン"), #selector(BrowserWindowController.showFourPanes(_:)))
     add(view, L("分割方向を切り替え"), #selector(BrowserWindowController.toggleOrientation(_:)))
     add(
       view, L("サイドバー"), #selector(BrowserWindowController.toggleSidebar(_:)), "s", [.command, .option])
