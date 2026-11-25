@@ -108,6 +108,10 @@ import Carbon
     add(file, L("タブを閉じる"), #selector(BrowserWindowController.closeTab(_:)), "w")
     add(
       file, L("閉じたタブを復元"), #selector(BrowserWindowController.restoreTab(_:)), "t", [.command, .shift])
+    add(
+      file, L("前のタブ"), #selector(BrowserWindowController.selectPreviousTab(_:)), "[", [.command, .shift])
+    add(
+      file, L("次のタブ"), #selector(BrowserWindowController.selectNextTab(_:)), "]", [.command, .shift])
     file.addItem(.separator())
     add(file, L("複製"), #selector(BrowserWindowController.duplicateSelected(_:)), "d")
     add(file, L("名前を変更…"), #selector(BrowserWindowController.renameSelected(_:)))

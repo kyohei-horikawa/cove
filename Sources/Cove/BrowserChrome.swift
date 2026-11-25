@@ -81,11 +81,19 @@ import AppKit
 @MainActor final class BrowserTabView: NSView {
   let selectButton: NSButton
   private let selected: Bool
+  private let tabIndex: Int
+  private let canClose: Bool
+  private weak var pane: PaneController?
+  private var hoverArea: NSTrackingArea?
+  private var hovered = false { didSet { needsDisplay = true } }
   var paneActive = false { didSet { needsDisplay = true } }
 
   init(name: String, path: String, index: Int, selected: Bool, canClose: Bool,
        target: PaneController) {
     self.selected = selected
+    self.tabIndex = index
+    self.canClose = canClose
+    self.pane = target
     selectButton = NSButton(title: name, target: target, action: #selector(PaneController.selectTab(_:)))
     super.init(frame: .zero)
     selectButton.tag = index
@@ -122,7 +130,7 @@ import AppKit
       trailing = close.leadingAnchor
     }
     let titleWidth = (name as NSString).size(withAttributes: [.font: selectButton.font!]).width
-    let tabWidth = min(180, max(32, ceil(titleWidth) + 16 + (canClose ? 23 : 0)))
+    let tabWidth = min(188, max(40, ceil(titleWidth) + 20 + (canClose ? 23 : 0)))
     NSLayoutConstraint.activate([
       heightAnchor.constraint(equalToConstant: 26),
       widthAnchor.constraint(equalToConstant: tabWidth),
@@ -131,15 +139,43 @@ import AppKit
       selectButton.topAnchor.constraint(equalTo: topAnchor),
       selectButton.bottomAnchor.constraint(equalTo: bottomAnchor),
     ])
+    let context = target.makeTabContextMenu(for: index)
+    menu = context
+    selectButton.menu = context
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+  override func updateTrackingAreas() {
+    super.updateTrackingAreas()
+    if let hoverArea { removeTrackingArea(hoverArea) }
+    let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+    addTrackingArea(area)
+    hoverArea = area
+  }
+  override func mouseEntered(with event: NSEvent) { hovered = true }
+  override func mouseExited(with event: NSEvent) { hovered = false }
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    if window == nil { hovered = false }
+  }
+  override func otherMouseDown(with event: NSEvent) {
+    if event.buttonNumber == 2, canClose {
+      pane?.closeTabAtIndex(tabIndex)
+      return
+    }
+    super.otherMouseDown(with: event)
+  }
+
   override func draw(_ dirtyRect: NSRect) {
-    guard selected else { return }
-    (paneActive ? NSColor.controlAccentColor.withAlphaComponent(0.10) : NSColor.controlBackgroundColor)
-      .setFill()
-    NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 5, yRadius: 5).fill()
+    if selected {
+      (paneActive ? NSColor.controlAccentColor.withAlphaComponent(0.12) : NSColor.controlBackgroundColor)
+        .setFill()
+      NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 5, yRadius: 5).fill()
+    } else if hovered {
+      NSColor.labelColor.withAlphaComponent(0.05).setFill()
+      NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 5, yRadius: 5).fill()
+    }
   }
 
   override func viewDidChangeEffectiveAppearance() {

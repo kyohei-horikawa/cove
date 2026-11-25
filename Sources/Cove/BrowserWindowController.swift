@@ -270,19 +270,28 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     a.addButton(withTitle: L("キャンセル"))
     return a.runModal() == .alertFirstButtonReturn
   }
-  func prompt(_ title: String, value: String = "") -> String? {
+  static func renameSelectionRange(for name: String, isDirectory: Bool) -> NSRange {
+    let nsName = name as NSString
+    let full = NSRange(location: 0, length: nsName.length)
+    guard !isDirectory else { return full }
+    let dot = nsName.range(of: ".", options: .backwards)
+    guard dot.location != NSNotFound, dot.location > 0 else { return full }
+    return NSRange(location: 0, length: dot.location)
+  }
+  func prompt(_ title: String, value: String = "", selection: NSRange? = nil) -> String? {
     let a = NSAlert()
     a.messageText = title
     a.addButton(withTitle: L("実行"))
     a.addButton(withTitle: L("キャンセル"))
-    let field = NSTextField(string: value)
+    let field = PreselectingTextField(string: value)
+    field.initialSelection = selection
     field.frame = NSRect(x: 0, y: 0, width: 320, height: 24)
     a.accessoryView = field
     a.window.initialFirstResponder = field
     guard a.runModal() == .alertFirstButtonReturn else { return nil }
     return field.stringValue
   }
-  func runOperation(_ label: String, work: @escaping @Sendable () async throws -> Void) {
+  func runOperation(_ label: String, work: @escaping @Sendable () async throws -> [URL]) {
     guard !busy else {
       NSSound.beep()
       return
@@ -293,8 +302,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     operationSpinner.startAnimation(nil)
     operationTask = Task { [weak self] in
       guard let self else { return }
+      var revealed: [URL] = []
       do {
-        try await work()
+        revealed = try await work()
         status(L("完了: ") + label)
       } catch is CancellationError { status(L("操作をキャンセルしました")) } catch {
         status(L("中断: ") + errorText(error))
@@ -306,7 +316,18 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       operationSpinner.stopAnimation(nil)
       operationSpinner.isHidden = true
       scheduleStatusDismiss()
-      panes.forEach { $0.reload() }
+      for pane in panes {
+        if !revealed.isEmpty {
+          let folderPath = pane.url.standardizedFileURL.path
+          let matching = revealed.compactMap { url -> URL? in
+            let std = url.standardizedFileURL
+            guard std.deletingLastPathComponent().path == folderPath else { return nil }
+            return URL(fileURLWithPath: std.path)
+          }
+          if !matching.isEmpty { pane.setPendingSelection(Set(matching)) }
+        }
+        pane.reload()
+      }
       processExternalOpens()
     }
   }
@@ -327,7 +348,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     }
     let dest = activePane.url.appendingPathComponent(name)
     let ops = operations
-    runOperation(L("フォルダを作成")) { try await ops.createFolder(at: dest) }
+    runOperation(L("フォルダを作成")) {
+      try await ops.createFolder(at: dest)
+      return [dest]
+    }
   }
   func openGhostty(at folder: URL) {
     guard let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.mitchellh.ghostty") else {
@@ -342,14 +366,19 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   }
   @objc func renameSelected(_ sender: Any?) {
     guard !busy, let selected = activePane.selection.first, activePane.selection.count == 1,
-      let name = prompt(L("名前を変更"), value: selected.name)
+      let name = prompt(
+        L("名前を変更"), value: selected.name,
+        selection: Self.renameSelectionRange(for: selected.name, isDirectory: selected.isDirectory))
     else { return }
     do { try FileOperations.validateName(name) } catch {
       showError(error)
       return
     }
     let ops = operations
-    runOperation(L("名前を変更")) { _ = try await ops.rename(selected.url, to: name) }
+    runOperation(L("名前を変更")) {
+      let renamed = try await ops.rename(selected.url, to: name)
+      return [renamed]
+    }
   }
   @objc func trashSelected(_ sender: Any?) {
     trashSelection(requiresConfirmation: true)
@@ -366,21 +395,29 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
         urls.prefix(5).map(\.lastPathComponent).joined(separator: "\n"), button: L("ゴミ箱に入れる"))
     { return }
     let ops = operations
-    runOperation(L("ゴミ箱へ移動")) { for url in urls { try await ops.trash(url) } }
+    runOperation(L("ゴミ箱へ移動")) {
+      for url in urls { try await ops.trash(url) }
+      return []
+    }
   }
   @objc func undo(_ sender: Any?) { undoOperation(sender) }
   @objc func undoOperation(_ sender: Any?) {
     let ops = operations
-    runOperation(L("直前の安全な操作を取り消す")) { _ = try await ops.undoWithOutcome() }
+    runOperation(L("直前の安全な操作を取り消す")) {
+      let outcome = try await ops.undoWithOutcome()
+      return outcome.revealedURL.map { [$0] } ?? []
+    }
   }
   @objc func duplicateSelected(_ sender: Any?) {
     let urls = activePane.selection.map(\.url)
     guard !urls.isEmpty, !busy else { return }
     let ops = operations
     runOperation(L("複製して検証中")) {
+      var created: [URL] = []
       for source in urls {
-        _ = try await ops.duplicate(source)
+        created.append(try await ops.duplicate(source))
       }
+      return created
     }
   }
   var hasPasteboardFileURLs: Bool {
@@ -427,6 +464,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     }
     let ops = operations
     runOperation(moving ? L("移動と検証中") : L("コピーと検証中")) {
+      var created: [URL] = []
       for source in sources {
         let target = destination.appendingPathComponent(source.lastPathComponent)
         if moving {
@@ -434,7 +472,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
         } else {
           try await ops.copy(source, to: target)
         }
+        created.append(target)
       }
+      return created
     }
   }
   @objc func focusPath(_ sender: Any?) {
@@ -465,6 +505,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     if activePane.tabs.count > 1 { activePane.closeTab() } else { window?.performClose(nil) }
   }
   @objc func restoreTab(_ sender: Any?) { activePane.restoreTab() }
+  @objc func selectPreviousTab(_ sender: Any?) { activePane.selectPreviousTab() }
+  @objc func selectNextTab(_ sender: Any?) { activePane.selectNextTab() }
   @objc func switchPane(_ sender: Any?) {
     let next = panes[layout.next(after: activeIndex)]
     activate(next)
@@ -707,6 +749,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       return !editingText && (!activePane.selection.isEmpty || panelOpen)
     }
     if a == #selector(restoreTab(_:)) { return !activePane.closedTabs.isEmpty }
+    if a == #selector(selectPreviousTab(_:)) || a == #selector(selectNextTab(_:)) {
+      return activePane.tabs.count > 1
+    }
     if a == #selector(chooseFavoriteFolders(_:)) { return window?.attachedSheet == nil }
     if a == #selector(addFavorite(_:)) {
       item.state = StateStore.shared.state.favorites.contains(activePane.url.standardizedFileURL.path) ? .on : .off
@@ -849,5 +894,17 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     item.action = action
     item.isEnabled = validateToolbarItem(item)
     return item
+  }
+}
+
+@MainActor private final class PreselectingTextField: NSTextField {
+  var initialSelection: NSRange?
+  override func becomeFirstResponder() -> Bool {
+    let ok = super.becomeFirstResponder()
+    if ok, let range = initialSelection, let editor = currentEditor() {
+      initialSelection = nil
+      editor.selectedRange = range
+    }
+    return ok
   }
 }

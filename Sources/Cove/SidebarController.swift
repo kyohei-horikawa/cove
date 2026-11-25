@@ -1,5 +1,17 @@
 import AppKit
 
+@MainActor private final class SidebarTable: NSTableView {
+  var openSelected: (() -> Void)?
+  override func keyDown(with event: NSEvent) {
+    let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+    if (event.keyCode == 36 || event.keyCode == 76) && mods.isEmpty {
+      openSelected?()
+      return
+    }
+    super.keyDown(with: event)
+  }
+}
+
 @MainActor
 final class SidebarController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
   struct Row {
@@ -8,9 +20,10 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     var url: URL?
     var offersFavoriteAddition = false
     var favoritePath: String?
+    var isRecent = false
   }
   weak var owner: BrowserWindowController?
-  let table = NSTableView()
+  let table: NSTableView = SidebarTable()
   var rows: [Row] = []
   override func loadView() {
     let effect = NSVisualEffectView()
@@ -33,6 +46,7 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     table.delegate = self
     table.target = self
     table.action = #selector(go)
+    (table as? SidebarTable)?.openSelected = { [weak self] in self?.go() }
     table.registerForDraggedTypes([.fileURL])
     table.menu = NSMenu()
     table.menu?.delegate = self
@@ -77,20 +91,21 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
         ))
     }
     if !StateStore.shared.state.recent.isEmpty {
-      rows.append(Row(title: L("最近のフォルダ"), symbol: "", url: nil))
+      rows.append(Row(title: L("最近のフォルダ"), symbol: "", url: nil, isRecent: true))
       for path in StateStore.shared.state.recent.prefix(6) {
         let url = URL(fileURLWithPath: path)
         rows.append(
           Row(
             title: url.lastPathComponent.isEmpty ? "/" : url.lastPathComponent, symbol: "clock",
-            url: url))
+            url: url, isRecent: true))
       }
     }
     table.reloadData()
     if let url = owner?.activePane.url { selectLocation(url) }
   }
   func selectLocation(_ url: URL) {
-    let index = rows.firstIndex { $0.url?.standardizedFileURL == url.standardizedFileURL }
+    let targetPath = url.standardizedFileURL.path
+    let index = rows.firstIndex { $0.url?.standardizedFileURL.path == targetPath }
     table.selectRowIndexes(index.map { IndexSet(integer: $0) } ?? [], byExtendingSelection: false)
   }
   func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
@@ -168,7 +183,31 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
   }
   @objc func go() {
     let i = table.selectedRow
-    if rows.indices.contains(i), let url = rows[i].url { owner?.activePane.navigate(url) }
+    if rows.indices.contains(i), let url = rows[i].url {
+      owner?.activePane.navigate(url)
+      if let pane = owner?.activePane { owner?.window?.makeFirstResponder(pane.fileView) }
+    }
+  }
+  @objc private func openRowInNewTab(_ sender: NSMenuItem) {
+    guard let url = sender.representedObject as? URL, let owner else { return }
+    owner.activePane.openInNewTab(url)
+    owner.window?.makeFirstResponder(owner.activePane.fileView)
+  }
+  @objc private func openRowInGhostty(_ sender: NSMenuItem) {
+    guard let url = sender.representedObject as? URL else { return }
+    owner?.openGhostty(at: url)
+  }
+  @objc private func copyRowPath(_ sender: NSMenuItem) {
+    guard let url = sender.representedObject as? URL else { return }
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(url.path, forType: .string)
+    owner?.status(L("フォルダパスをコピーしました"))
+  }
+  @objc private func clearRecentFolders(_ sender: Any?) {
+    StateStore.shared.state.recent = []
+    StateStore.shared.save()
+    refresh()
+    owner?.status(L("最近のフォルダをクリアしました"))
   }
   @objc private func addFavoriteFolder() { owner?.chooseFavoriteFolders(nil) }
   @objc private func removeFavoriteButton(_ sender: FavoriteRemoveButton) { removeFavorite(path: sender.favoritePath) }
@@ -221,11 +260,37 @@ extension SidebarController: NSMenuDelegate {
   func menuNeedsUpdate(_ menu: NSMenu) {
     menu.removeAllItems()
     let row = table.clickedRow
-    guard rows.indices.contains(row), let path = rows[row].favoritePath else { return }
-    let item = NSMenuItem(title: L("お気に入りから削除"), action: #selector(removeFavoriteMenuItem(_:)), keyEquivalent: "")
-    item.target = self
-    item.representedObject = path
-    menu.addItem(item)
+    guard rows.indices.contains(row) else { return }
+    let data = rows[row]
+    if let url = data.url {
+      let openTab = NSMenuItem(title: L("新しいタブで開く"), action: #selector(openRowInNewTab(_:)), keyEquivalent: "")
+      openTab.target = self
+      openTab.representedObject = url
+      menu.addItem(openTab)
+
+      let terminal = NSMenuItem(title: L("Ghosttyで開く"), action: #selector(openRowInGhostty(_:)), keyEquivalent: "")
+      terminal.target = self
+      terminal.representedObject = url
+      menu.addItem(terminal)
+
+      let copyPath = NSMenuItem(title: L("パスをコピー"), action: #selector(copyRowPath(_:)), keyEquivalent: "")
+      copyPath.target = self
+      copyPath.representedObject = url
+      menu.addItem(copyPath)
+    }
+    if let path = data.favoritePath {
+      if !menu.items.isEmpty { menu.addItem(.separator()) }
+      let item = NSMenuItem(title: L("お気に入りから削除"), action: #selector(removeFavoriteMenuItem(_:)), keyEquivalent: "")
+      item.target = self
+      item.representedObject = path
+      menu.addItem(item)
+    }
+    if data.isRecent && !StateStore.shared.state.recent.isEmpty {
+      if !menu.items.isEmpty { menu.addItem(.separator()) }
+      let clear = NSMenuItem(title: L("最近のフォルダをクリア"), action: #selector(clearRecentFolders(_:)), keyEquivalent: "")
+      clear.target = self
+      menu.addItem(clear)
+    }
   }
 }
 

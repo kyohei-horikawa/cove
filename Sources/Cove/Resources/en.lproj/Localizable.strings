@@ -291,3 +291,11 @@
 "固定する" = "Pin";
 "固定アプリを設定" = "Set Default";
 "開くアプリ" = "Open With";
+"前のタブ" = "Previous Tab";
+"次のタブ" = "Next Tab";
+"タブを複製" = "Duplicate Tab";
+"他のタブを閉じる" = "Close Other Tabs";
+"パスをコピー" = "Copy Path";
+"新しいタブで開く" = "Open in New Tab";
+"最近のフォルダをクリア" = "Clear Recent Folders";
+"最近のフォルダをクリアしました" = "Cleared recent folders";

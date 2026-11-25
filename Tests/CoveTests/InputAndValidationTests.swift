@@ -75,3 +75,56 @@ import Testing
   let dirKey = ThumbnailKey(dirEntry, pixels: 96)
   #expect(fileKey != dirKey)
 }
+
+@Test @MainActor func renameSelectionRangeSelectsStemOnlyForFiles() {
+  let raw = BrowserWindowController.renameSelectionRange(for: "DSC00123.ARW", isDirectory: false)
+  #expect(raw == NSRange(location: 0, length: 8))
+
+  let compound = BrowserWindowController.renameSelectionRange(for: "archive.tar.gz", isDirectory: false)
+  #expect(compound == NSRange(location: 0, length: 11))
+
+  let dotfile = BrowserWindowController.renameSelectionRange(for: ".gitignore", isDirectory: false)
+  #expect(dotfile == NSRange(location: 0, length: 10))
+
+  let dotWithExt = BrowserWindowController.renameSelectionRange(for: ".env.local", isDirectory: false)
+  #expect(dotWithExt == NSRange(location: 0, length: 4))
+
+  let noExt = BrowserWindowController.renameSelectionRange(for: "Makefile", isDirectory: false)
+  #expect(noExt == NSRange(location: 0, length: 8))
+
+  let folder = BrowserWindowController.renameSelectionRange(for: "release v1.0", isDirectory: true)
+  #expect(folder == NSRange(location: 0, length: 12))
+}
+
+@Test @MainActor func dropValidationRejectsSelfFolderAndAllowsSubfolderDrops() {
+  let pane = PaneController(number: 1, saved: nil, initial: URL(fileURLWithPath: "/tmp/source"))
+  let sourceFile = URL(fileURLWithPath: "/tmp/source/photo.jpg")
+  let subfolder = URL(fileURLWithPath: "/tmp/source/export")
+  let otherFile = URL(fileURLWithPath: "/tmp/other/clip.mov")
+
+  #expect(!pane.shouldAcceptDrop([sourceFile], into: URL(fileURLWithPath: "/tmp/source")))
+  #expect(!pane.shouldAcceptDrop([subfolder], into: subfolder))
+  #expect(pane.shouldAcceptDrop([sourceFile], into: subfolder))
+  #expect(pane.shouldAcceptDrop([otherFile], into: URL(fileURLWithPath: "/tmp/source")))
+  #expect(!pane.shouldAcceptDrop([], into: URL(fileURLWithPath: "/tmp/source")))
+}
+
+@Test @MainActor func tabCyclingAndCloseOtherTabsRecordClosedHistory() {
+  let saved = SavedPane(paths: ["/tmp", "/usr", "/var"], selectedTab: 1, showHidden: false)
+  let pane = PaneController(number: 1, saved: saved, initial: URL(fileURLWithPath: "/tmp"))
+  _ = pane.view
+  defer { pane.teardown() }
+
+  #expect(pane.tabIndex == 1)
+  pane.selectNextTab()
+  #expect(pane.tabIndex == 2)
+  pane.selectNextTab()
+  #expect(pane.tabIndex == 0)
+  pane.selectPreviousTab()
+  #expect(pane.tabIndex == 2)
+
+  pane.closeOtherTabs(keeping: 1)
+  #expect(pane.tabs.count == 1)
+  #expect(pane.tabs[0].url.path == "/usr")
+  #expect(pane.closedTabs.map(\.path) == ["/tmp", "/var"])
+}

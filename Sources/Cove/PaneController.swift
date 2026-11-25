@@ -343,7 +343,11 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     grid.canCopy = { [weak self] in !(self?.selection.isEmpty ?? true) }
     grid.canPaste = { [weak self] in self?.owner?.busy == false && self?.owner?.hasPasteboardFileURLs == true }
     grid.canUndoFiles = { [weak self] in self?.owner?.busy == false && self?.owner?.canUndo == true }
-    grid.canAcceptDrop = { [weak self] in self?.owner?.busy == false }
+    grid.canAcceptDrop = { [weak self] urls in
+      guard let self else { return false }
+      return self.shouldAcceptDrop(urls, into: self.url)
+    }
+    grid.typeSelect = { [weak self] prefix in self?.selectByPrefix(prefix) }
     grid.trashFiles = { [weak self] in self?.owner?.trashSelectedImmediately(nil) }
     grid.parent = { [weak self] in self?.up() }
     grid.selectionChanged = { [weak self] in self?.gridSelectionChanged() }
@@ -451,11 +455,54 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   }
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
     if item.action == #selector(newFolderHere(_:)) { return owner?.busy == false }
+    if item.action == #selector(closeTabMenuAction(_:)) || item.action == #selector(closeOtherTabsAction(_:)) {
+      return tabs.count > 1
+    }
     guard item.action == #selector(toggleHeaderColumn(_:)) else { return true }
     guard let id = item.representedObject as? String,
           let column = table.tableColumn(withIdentifier: .init(id)) else { return false }
     item.state = column.isHidden ? .off : .on
     return id != "name"
+  }
+  func makeTabContextMenu(for index: Int) -> NSMenu {
+    let menu = NSMenu()
+    let duplicate = NSMenuItem(title: L("タブを複製"), action: #selector(duplicateTabAction(_:)), keyEquivalent: "")
+    duplicate.target = self
+    duplicate.tag = index
+    menu.addItem(duplicate)
+
+    let copy = NSMenuItem(title: L("パスをコピー"), action: #selector(copyTabPathAction(_:)), keyEquivalent: "")
+    copy.target = self
+    copy.tag = index
+    menu.addItem(copy)
+
+    menu.addItem(.separator())
+
+    let close = NSMenuItem(title: L("タブを閉じる"), action: #selector(closeTabMenuAction(_:)), keyEquivalent: "")
+    close.target = self
+    close.tag = index
+    menu.addItem(close)
+
+    let closeOthers = NSMenuItem(title: L("他のタブを閉じる"), action: #selector(closeOtherTabsAction(_:)), keyEquivalent: "")
+    closeOthers.target = self
+    closeOthers.tag = index
+    menu.addItem(closeOthers)
+    return menu
+  }
+  @objc private func duplicateTabAction(_ sender: NSMenuItem) {
+    duplicateTab(at: sender.tag)
+  }
+  @objc private func copyTabPathAction(_ sender: NSMenuItem) {
+    guard tabs.indices.contains(sender.tag) else { return }
+    NSPasteboard.general.clearContents()
+    let copied = NSPasteboard.general.setString(tabs[sender.tag].url.path, forType: .string)
+    owner?.status(copied ? L("フォルダパスをコピーしました") : L("フォルダパスをコピーできませんでした"))
+  }
+  @objc private func closeTabMenuAction(_ sender: NSMenuItem) {
+    closeTab(at: sender.tag)
+  }
+  @objc private func closeOtherTabsAction(_ sender: NSMenuItem) {
+    closeOtherTabs(keeping: sender.tag)
   }
   private func makeBackgroundMenu() -> NSMenu {
     let menu = NSMenu()
@@ -561,14 +608,50 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.minY), in: sender)
   }
   @objc func newTab() {
-    tabs.append(BrowserTab(url: url))
+    openInNewTab(url)
+  }
+  func openInNewTab(_ folder: URL) {
+    tabs.append(BrowserTab(url: folder.standardizedFileURL))
     tabIndex = tabs.count - 1
     changeTab()
+  }
+  func duplicateTab(at index: Int) {
+    guard tabs.indices.contains(index) else { return }
+    tabs.insert(BrowserTab(url: tabs[index].url), at: index + 1)
+    tabIndex = index + 1
+    changeTab()
+  }
+  func selectPreviousTab() {
+    guard tabs.count > 1 else { return }
+    tabIndex = (tabIndex - 1 + tabs.count) % tabs.count
+    changeTab()
+  }
+  func selectNextTab() {
+    guard tabs.count > 1 else { return }
+    tabIndex = (tabIndex + 1) % tabs.count
+    changeTab()
+  }
+  func closeOtherTabs(keeping index: Int) {
+    guard tabs.count > 1, tabs.indices.contains(index) else { return }
+    let kept = tabs[index]
+    let selectedWasKept = tabIndex == index
+    for (i, tab) in tabs.enumerated() where i != index {
+      closedTabs.append(tab.url)
+    }
+    tabs = [kept]
+    tabIndex = 0
+    if selectedWasKept {
+      rebuildTabs()
+      owner?.saveState()
+    } else {
+      changeTab()
+    }
   }
   @objc func closeTab() {
     closeTab(at: tabIndex)
   }
   @objc func closeTabButton(_ sender: NSButton) { closeTab(at: sender.tag) }
+  func closeTabAtIndex(_ index: Int) { closeTab(at: index) }
   private func closeTab(at index: Int) {
     guard tabs.count > 1, tabs.indices.contains(index) else { return }
     let selected = tabIndex == index
@@ -579,6 +662,26 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     if selected { changeTab() } else {
       rebuildTabs()
       owner?.saveState()
+    }
+  }
+  func setPendingSelection(_ urls: Set<URL>) {
+    let normalized = Set(urls.map { URL(fileURLWithPath: $0.standardizedFileURL.path) })
+    pendingSessionSelection = normalized.isEmpty ? nil : normalized
+  }
+  func selectByPrefix(_ prefix: String) {
+    guard !prefix.isEmpty,
+      let index = rows.firstIndex(where: {
+        $0.name.range(of: prefix, options: [.anchored, .caseInsensitive, .diacriticInsensitive, .widthInsensitive]) != nil
+      })
+    else { return }
+    if viewMode == .list {
+      table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
+      table.scrollRowToVisible(index)
+    } else {
+      let path = IndexPath(item: index, section: 0)
+      grid.selectionIndexPaths = [path]
+      grid.scrollToItems(at: [path], scrollPosition: .top)
+      gridSelectionChanged()
     }
   }
   func restoreTab() {
@@ -605,7 +708,18 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     owner?.saveState()
   }
   func navigate(_ folder: URL) {
-    tabs[tabIndex].navigate(folder.standardizedFileURL)
+    let target = URL(fileURLWithPath: folder.standardizedFileURL.path)
+    if target.path == url.standardizedFileURL.path {
+      setLocationMode(search.stringValue.isEmpty ? .breadcrumb : .search)
+      owner?.activate(self)
+      if pendingSessionSelection != nil {
+        applyFilter()
+      } else {
+        reload(background: true)
+      }
+      return
+    }
+    tabs[tabIndex].navigate(target)
     search.stringValue = ""
     setLocationMode(.breadcrumb)
     allEntries = []
@@ -626,7 +740,12 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     tabs[tabIndex].index += 1
     changeTab()
   }
-  @objc func up() { navigate(url.deletingLastPathComponent()) }
+  @objc func up() {
+    guard canGoUp else { return }
+    let leaving = URL(fileURLWithPath: url.standardizedFileURL.path)
+    setPendingSelection([leaving])
+    navigate(leaving.deletingLastPathComponent())
+  }
   func focusPath() {
     resetPathCompletion()
     owner?.activate(self)
@@ -1049,16 +1168,32 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     NSPasteboard.general.writeObjects(urls as [NSURL])
     owner?.status(L("%@項目をコピーしました", String(urls.count)))
   }
+  func tableView(_ tableView: NSTableView, typeSelectStringFor tableColumn: NSTableColumn?, row: Int) -> String? {
+    rows.indices.contains(row) ? rows[row].name : nil
+  }
   func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting?
   { rows[row].url as NSURL }
+  func shouldAcceptDrop(_ urls: [URL], into target: URL) -> Bool {
+    guard owner?.busy != true, !urls.isEmpty else { return false }
+    let destinationPath = target.standardizedFileURL.path
+    // Refuse drops where any source is the destination itself or every item already lives in destination.
+    let standardized = urls.map(\.standardizedFileURL)
+    if standardized.contains(where: { $0.path == destinationPath }) { return false }
+    if standardized.allSatisfy({ $0.deletingLastPathComponent().path == destinationPath }) { return false }
+    return true
+  }
   func tableView(
     _ tableView: NSTableView, validateDrop info: any NSDraggingInfo, proposedRow row: Int,
     proposedDropOperation dropOperation: NSTableView.DropOperation
   ) -> NSDragOperation {
-    guard owner?.busy == false else { return [] }
+    guard let urls = info.draggingPasteboard.readObjects(
+      forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty
+    else { return [] }
+    if dropOperation == .on, rows.indices.contains(row), rows[row].isDirectory {
+      return shouldAcceptDrop(urls, into: rows[row].url) ? .copy : []
+    }
     tableView.setDropRow(-1, dropOperation: .above)
-    return info.draggingPasteboard.canReadObject(
-      forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) ? .copy : []
+    return shouldAcceptDrop(urls, into: url) ? .copy : []
   }
   func tableView(
     _ tableView: NSTableView, acceptDrop info: any NSDraggingInfo, row: Int,
@@ -1068,8 +1203,12 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       let urls = info.draggingPasteboard.readObjects(
         forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty
     else { return false }
+    let destination =
+      (dropOperation == .on && rows.indices.contains(row) && rows[row].isDirectory)
+      ? rows[row].url : url
+    guard shouldAcceptDrop(urls, into: destination) else { return false }
     owner?.activate(self)
-    owner?.transfer(urls, to: url, moving: false)
+    owner?.transfer(urls, to: destination, moving: false)
     return true
   }
   func setDensity(_ requested: Double) {

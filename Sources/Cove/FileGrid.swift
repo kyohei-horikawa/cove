@@ -13,11 +13,14 @@ import CoveCore
   var canCopy: (() -> Bool)?
   var canPaste: (() -> Bool)?
   var canUndoFiles: (() -> Bool)?
-  var canAcceptDrop: (() -> Bool)?
+  var canAcceptDrop: (([URL]) -> Bool)?
+  var typeSelect: ((String) -> Void)?
   var trashFiles: (() -> Void)?
   var parent: (() -> Void)?
   var receiveFiles: (([URL]) -> Void)?
   var selectionChanged: (() -> Void)?
+  private var typeBuffer = ""
+  private var lastTypeTime: TimeInterval = 0
 
   override var acceptsFirstResponder: Bool { true }
   override func becomeFirstResponder() -> Bool {
@@ -63,7 +66,17 @@ import CoveCore
     case (51, .command): trashFiles?()
     case (126, .command): parent?()
     case (125, .command): openItem?()
-    default: super.keyDown(with: event)
+    default:
+      if mods.subtracting(.shift).isEmpty, let chars = event.characters, !chars.isEmpty,
+         chars != " ", !chars.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) || ($0.value >= 0xF700 && $0.value <= 0xF8FF) }) {
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - lastTypeTime > 0.7 { typeBuffer = "" }
+        lastTypeTime = now
+        typeBuffer += chars
+        typeSelect?(typeBuffer)
+        return
+      }
+      super.keyDown(with: event)
     }
   }
   func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
@@ -77,9 +90,10 @@ import CoveCore
   @objc func paste(_ sender: Any?) { pasteFiles?() }
   @objc func undo(_ sender: Any?) { undoFiles?() }
   override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-    guard canAcceptDrop?() ?? true else { return [] }
-    return sender.draggingPasteboard.canReadObject(
-      forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) ? .copy : []
+    guard let urls = sender.draggingPasteboard.readObjects(
+      forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+      !urls.isEmpty, canAcceptDrop?(urls) ?? true else { return [] }
+    return .copy
   }
   override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation { draggingEntered(sender) }
   override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool { !draggingEntered(sender).isEmpty }
