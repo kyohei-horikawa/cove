@@ -1,7 +1,7 @@
 import AppKit
 import CoveCore
 
-@MainActor final class FileGrid: NSCollectionView {
+@MainActor final class FileGrid: NSCollectionView, NSUserInterfaceValidations {
   var backgroundMenu: NSMenu?
   var activate: (() -> Void)?
   var preview: (() -> Void)?
@@ -9,6 +9,11 @@ import CoveCore
   var openItem: (() -> Void)?
   var copyFiles: (() -> Void)?
   var pasteFiles: (() -> Void)?
+  var undoFiles: (() -> Void)?
+  var canCopy: (() -> Bool)?
+  var canPaste: (() -> Bool)?
+  var canUndoFiles: (() -> Bool)?
+  var canAcceptDrop: (() -> Bool)?
   var trashFiles: (() -> Void)?
   var parent: (() -> Void)?
   var receiveFiles: (([URL]) -> Void)?
@@ -22,7 +27,11 @@ import CoveCore
   override func mouseDown(with event: NSEvent) {
     activate?()
     super.mouseDown(with: event)
-    if event.clickCount == 2 { openItem?() }
+    let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
+    if event.clickCount == 2, mods.isEmpty,
+       indexPathForItem(at: convert(event.locationInWindow, from: nil)) != nil {
+      openItem?()
+    }
   }
   override func menu(for event: NSEvent) -> NSMenu? {
     activate?()
@@ -38,8 +47,8 @@ import CoveCore
     return super.menu(for: event)
   }
   override func keyDown(with event: NSEvent) {
-    let command = event.modifierFlags.contains(.command)
-    if !command, selectionIndexPaths.isEmpty, [123, 124, 125, 126, 115, 119].contains(event.keyCode),
+    let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+    if mods.isEmpty, selectionIndexPaths.isEmpty, [123, 124, 125, 126, 115, 119].contains(event.keyCode),
        numberOfItems(inSection: 0) > 0 {
       let index = event.keyCode == 119 ? numberOfItems(inSection: 0) - 1 : 0
       let path = IndexPath(item: index, section: 0)
@@ -48,19 +57,28 @@ import CoveCore
       selectionChanged?()
       return
     }
-    switch (event.keyCode, command) {
-    case (49, false): preview?()
-    case (36, false): renameItem?()
-    case (51, true): trashFiles?()
-    case (126, true): parent?()
-    case (125, true): openItem?()
+    switch (event.keyCode, mods) {
+    case (49, []): preview?()
+    case (36, []), (76, []): renameItem?()
+    case (51, .command): trashFiles?()
+    case (126, .command): parent?()
+    case (125, .command): openItem?()
     default: super.keyDown(with: event)
     }
   }
+  func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+    if item.action == #selector(copy(_:)) { return canCopy?() ?? false }
+    if item.action == #selector(paste(_:)) { return canPaste?() ?? false }
+    if item.action == #selector(undo(_:)) { return canUndoFiles?() ?? false }
+    if item.action == #selector(NSResponder.selectAll(_:)) { return numberOfItems(inSection: 0) > 0 }
+    return true
+  }
   @objc func copy(_ sender: Any?) { copyFiles?() }
   @objc func paste(_ sender: Any?) { pasteFiles?() }
+  @objc func undo(_ sender: Any?) { undoFiles?() }
   override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-    sender.draggingPasteboard.canReadObject(
+    guard canAcceptDrop?() ?? true else { return [] }
+    return sender.draggingPasteboard.canReadObject(
       forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) ? .copy : []
   }
   override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation { draggingEntered(sender) }
@@ -92,6 +110,10 @@ import CoveCore
   override func mouseEntered(with event: NSEvent) { hovered = true }
   override func mouseExited(with event: NSEvent) { hovered = false }
   func clearHover() { hovered = false }
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    if window == nil { hovered = false }
+  }
   override func draw(_ dirtyRect: NSRect) {
     if hovered && !selected { drawHoverSurface(in: bounds.insetBy(dx: 4, dy: 4)) }
     if selected {

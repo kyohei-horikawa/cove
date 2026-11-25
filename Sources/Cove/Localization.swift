@@ -64,10 +64,12 @@ extension AppDelegate {
     StateStore.shared.state.language = raw
     StateStore.shared.save()
     let previous = browser!
+    previous.panes.forEach { $0.teardown() }
     previous.palette?.close()
     previous.historyWindow?.close()
     previous.window?.close()
-    browser = BrowserWindowController(initial: nil)
+    browser = BrowserWindowController(initial: nil, operations: previous.operations)
+    browser.canUndo = previous.canUndo
     browser.previousWorkspace = previous.previousWorkspace
     for (old, pane) in zip(previous.panes, browser.panes) {
       pane.restoreSession(from: old)

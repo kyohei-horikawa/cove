@@ -30,6 +30,9 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   private var pendingSessionSelection: Set<URL>?
   var fileView: NSView { viewMode == .list ? table : grid }
   var url: URL { tabs[tabIndex].url }
+  var canGoBack: Bool { tabs[tabIndex].index > 0 }
+  var canGoForward: Bool { tabs[tabIndex].index + 1 < tabs[tabIndex].history.count }
+  var canGoUp: Bool { url.standardizedFileURL.path != "/" }
   var selection: [FileEntry] {
     let indices = viewMode == .list ? Array(table.selectedRowIndexes) : grid.selectionIndexPaths.map(\.item).sorted()
     return indices.compactMap { rows.indices.contains($0) ? rows[$0] : nil }
@@ -195,7 +198,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     table.dataSource = self
     table.delegate = self
     table.target = self
-    table.doubleAction = #selector(openSelected)
+    table.doubleAction = #selector(tableDoubleClicked)
     table.setAccessibilityLabel(L("ファイル一覧 ペイン%@", String(number)))
     table.activate = { [weak self] in if let self { self.owner?.activate(self) } }
     table.preview = { [weak self] in self?.owner?.quickLook(nil) }
@@ -203,6 +206,10 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     table.openItem = { [weak self] in self?.openSelected() }
     table.copyFiles = { [weak self] in self?.copyToPasteboard() }
     table.pasteFiles = { [weak self] in self?.owner?.pasteFiles(nil) }
+    table.undoFiles = { [weak self] in self?.owner?.undoOperation(nil) }
+    table.canCopy = { [weak self] in !(self?.selection.isEmpty ?? true) }
+    table.canPaste = { [weak self] in self?.owner?.busy == false && self?.owner?.hasPasteboardFileURLs == true }
+    table.canUndoFiles = { [weak self] in self?.owner?.busy == false && self?.owner?.canUndo == true }
     table.trashFiles = { [weak self] in self?.owner?.trashSelectedImmediately(nil) }
     table.parent = { [weak self] in self?.up() }
     table.registerForDraggedTypes([.fileURL])
@@ -332,6 +339,11 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     grid.openItem = { [weak self] in self?.openSelected() }
     grid.copyFiles = { [weak self] in self?.copyToPasteboard() }
     grid.pasteFiles = { [weak self] in self?.owner?.pasteFiles(nil) }
+    grid.undoFiles = { [weak self] in self?.owner?.undoOperation(nil) }
+    grid.canCopy = { [weak self] in !(self?.selection.isEmpty ?? true) }
+    grid.canPaste = { [weak self] in self?.owner?.busy == false && self?.owner?.hasPasteboardFileURLs == true }
+    grid.canUndoFiles = { [weak self] in self?.owner?.busy == false && self?.owner?.canUndo == true }
+    grid.canAcceptDrop = { [weak self] in self?.owner?.busy == false }
     grid.trashFiles = { [weak self] in self?.owner?.trashSelectedImmediately(nil) }
     grid.parent = { [weak self] in self?.up() }
     grid.selectionChanged = { [weak self] in self?.gridSelectionChanged() }
@@ -558,7 +570,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   }
   @objc func closeTabButton(_ sender: NSButton) { closeTab(at: sender.tag) }
   private func closeTab(at index: Int) {
-    guard tabs.count > 1 else { return }
+    guard tabs.count > 1, tabs.indices.contains(index) else { return }
     let selected = tabIndex == index
     closedTabs.append(tabs[index].url)
     tabs.remove(at: index)
@@ -661,6 +673,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     view.window?.makeFirstResponder(fileView)
   }
   func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+    guard !textView.hasMarkedText() else { return false }
     if control === pathField,
       commandSelector == #selector(NSResponder.insertTab(_:)) || commandSelector == #selector(NSResponder.insertBacktab(_:)) {
       completePath(backwards: commandSelector == #selector(NSResponder.insertBacktab(_:)))
@@ -730,14 +743,35 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       kindFilterControl.selectItem(at: 0)
       if location.selection.contains(where: { $0.lastPathComponent.hasPrefix(".") }) { showHidden = true }
     }
-    pendingSessionSelection = Set(location.selection)
+    pendingSessionSelection = location.selection.isEmpty ? nil : Set(location.selection)
+    StateStore.shared.visit(location.folder)
+    owner?.sidebar.refresh()
     changeTab()
   }
   @objc func goPath() {
-    let path = NSString(string: pathField.stringValue).expandingTildeInPath
-    let target = path.hasPrefix("/") ? URL(fileURLWithPath: path) : url.appendingPathComponent(path)
-    navigate(target)
+    let raw = pathField.stringValue
+    guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+      cancelLocationEditing()
+      return
+    }
+    let path = NSString(string: raw).expandingTildeInPath
+    let target = (path.hasPrefix("/") ? URL(fileURLWithPath: path) : url.appendingPathComponent(path)).standardizedFileURL
+    setLocationMode(.breadcrumb)
     view.window?.makeFirstResponder(fileView)
+    let expectedTab = tabIndex
+    let expectedFolder = url
+    Task { [weak self] in
+      guard let self else { return }
+      if let locations = try? await service.openLocations(for: [target]), let first = locations.first, !first.selection.isEmpty {
+        guard tabIndex == expectedTab, url == expectedFolder else { return }
+        if first.selection.contains(where: { $0.lastPathComponent.hasPrefix(".") }) { showHidden = true }
+        pendingSessionSelection = Set(first.selection)
+        navigate(first.folder)
+      } else {
+        guard tabIndex == expectedTab, url == expectedFolder else { return }
+        navigate(target)
+      }
+    }
   }
   @objc func breadcrumbClicked() {
     if let path = breadcrumb.clickedPathItem?.url { navigate(path) }
@@ -844,6 +878,12 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     }
   }
   func controlTextDidBeginEditing(_ obj: Notification) { owner?.activate(self) }
+  func controlTextDidEndEditing(_ obj: Notification) {
+    if obj.object as? NSTextField === pathField, locationMode == .path {
+      pathField.stringValue = url.path
+      setLocationMode(search.stringValue.isEmpty ? .breadcrumb : .search)
+    }
+  }
   func controlTextDidChange(_ obj: Notification) {
     if obj.object as? NSTextField === pathField { resetPathCompletion() }
     if obj.object as? NSSearchField === search { applyFilter() }
@@ -989,6 +1029,10 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       (cell.imageView as? ThumbnailImageView)?.suspend()
     }
   }
+  @objc func tableDoubleClicked() {
+    guard table.clickedRow >= 0 else { return }
+    openSelected()
+  }
   @objc func openSelected() {
     if let first = selection.first, selection.count == 1, first.isDirectory {
       navigate(first.url)
@@ -1011,6 +1055,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     _ tableView: NSTableView, validateDrop info: any NSDraggingInfo, proposedRow row: Int,
     proposedDropOperation dropOperation: NSTableView.DropOperation
   ) -> NSDragOperation {
+    guard owner?.busy == false else { return [] }
     tableView.setDropRow(-1, dropOperation: .above)
     return info.draggingPasteboard.canReadObject(
       forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) ? .copy : []
@@ -1054,13 +1099,23 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       table.sortDescriptors = [NSSortDescriptor(key: key, ascending: saved.sortAscending ?? true)]
     } else { table.sortDescriptors = [] }
   }
+  func teardown() {
+    loadTask?.cancel()
+    searchTask?.cancel()
+    watchRefreshTask?.cancel()
+    monitorTask?.cancel()
+    pathCompletionTask?.cancel()
+    if isViewLoaded { suspendVisibleThumbnails() }
+  }
   func restoreSession(from old: PaneController) {
-    _ = view
     tabs = old.tabs
-    tabIndex = old.tabIndex
+    tabIndex = min(max(0, old.tabIndex), max(0, tabs.count - 1))
     closedTabs = old.closedTabs
+    guard old.isViewLoaded else { return }
+    _ = view
     search.stringValue = old.search.stringValue
-    pendingSessionSelection = Set(old.selection.map(\.url))
+    let oldSelection = Set(old.selection.map(\.url))
+    pendingSessionSelection = oldSelection.isEmpty ? nil : oldSelection
     setLocationMode(old.locationMode == .search ? .search : .breadcrumb)
     rebuildTabs()
     reload()
@@ -1071,8 +1126,9 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     searchTask?.cancel()
     filterRevision += 1
     allEntries = []; rows = []
-    tabs = saved.paths.map { BrowserTab(url: URL(fileURLWithPath: $0)) }
-    tabIndex = saved.selectedTab
+    let fallback = FileManager.default.homeDirectoryForCurrentUser
+    tabs = saved.paths.isEmpty ? [BrowserTab(url: fallback)] : saved.paths.map { BrowserTab(url: URL(fileURLWithPath: $0)) }
+    tabIndex = min(max(0, saved.selectedTab), tabs.count - 1)
     closedTabs = []
     showHidden = saved.showHidden
     viewMode = saved.viewMode.flatMap(BrowserViewMode.init(rawValue:)) ?? .list

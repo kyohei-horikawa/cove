@@ -16,6 +16,14 @@ import AppKit
   }
   override func mouseEntered(with event: NSEvent) { hovered = true }
   override func mouseExited(with event: NSEvent) { hovered = false }
+  override func prepareForReuse() {
+    super.prepareForReuse()
+    hovered = false
+  }
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    if window == nil { hovered = false }
+  }
   override func drawBackground(in dirtyRect: NSRect) {
     super.drawBackground(in: dirtyRect)
     if hovered && !isSelected { drawHoverSurface(in: bounds.insetBy(dx: 4, dy: 3)) }
@@ -34,6 +42,10 @@ import AppKit
   var openItem: (() -> Void)?
   var copyFiles: (() -> Void)?
   var pasteFiles: (() -> Void)?
+  var undoFiles: (() -> Void)?
+  var canCopy: (() -> Bool)?
+  var canPaste: (() -> Bool)?
+  var canUndoFiles: (() -> Bool)?
   var trashFiles: (() -> Void)?
   var parent: (() -> Void)?
   override func becomeFirstResponder() -> Bool {
@@ -57,29 +69,36 @@ import AppKit
     return super.menu(for: event)
   }
   override func keyDown(with event: NSEvent) {
-    let command = event.modifierFlags.contains(.command)
-    if event.keyCode == 49 && !command {
+    let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+    if event.keyCode == 49 && mods.isEmpty {
       preview?()
       return
     }
-    if event.keyCode == 36 && !command {
+    if (event.keyCode == 36 || event.keyCode == 76) && mods.isEmpty {
       renameItem?()
       return
     }
-    if event.keyCode == 51 && command {
+    if event.keyCode == 51 && mods == .command {
       trashFiles?()
       return
     }
-    if event.keyCode == 126 && command {
+    if event.keyCode == 126 && mods == .command {
       parent?()
       return
     }
-    if event.keyCode == 125 && command {
+    if event.keyCode == 125 && mods == .command {
       openItem?()
       return
     }
     super.keyDown(with: event)
   }
+  override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+    if item.action == #selector(copy(_:)) { return canCopy?() ?? false }
+    if item.action == #selector(paste(_:)) { return canPaste?() ?? false }
+    if item.action == #selector(undo(_:)) { return canUndoFiles?() ?? false }
+    return super.validateUserInterfaceItem(item)
+  }
   @objc func copy(_ sender: Any?) { copyFiles?() }
   @objc func paste(_ sender: Any?) { pasteFiles?() }
+  @objc func undo(_ sender: Any?) { undoFiles?() }
 }

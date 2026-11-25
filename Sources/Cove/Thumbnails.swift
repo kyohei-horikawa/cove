@@ -8,11 +8,15 @@ struct ThumbnailKey: Hashable {
   let modified: Date?
   let bytes: Int64
   let pixels: Int
+  let isDirectory: Bool
+  let isSymbolicLink: Bool
   init(_ entry: FileEntry, pixels: Int) {
     path = entry.url.path
     modified = entry.modified
     bytes = entry.size
     self.pixels = pixels
+    isDirectory = entry.isDirectory
+    isSymbolicLink = entry.isSymbolicLink
   }
 }
 
@@ -52,7 +56,7 @@ struct ThumbnailRequest {
 
   static func supports(_ entry: FileEntry) -> Bool {
     guard !entry.isDirectory, !entry.isSymbolicLink else { return false }
-    return ["arw", "cr2", "cr3", "dng", "raf", "nef"].contains(entry.fileExtension)
+    return FileKindFilter.rawExtensions.contains(entry.fileExtension)
       || UTType(filenameExtension: entry.fileExtension)?.conforms(to: .image) == true
   }
 
@@ -119,6 +123,7 @@ struct ThumbnailRequest {
         let image = rendered.image.map { NSImage(cgImage: $0, size: .zero) }
         let imageCost = rendered.image.map { $0.bytesPerRow * $0.height } ?? 0
         tick += 1
+        if let old = cache.removeValue(forKey: key) { cost -= old.cost }
         cache[key] = Cached(image: image, cost: imageCost, accessed: tick)
         cost += imageCost
         while cost > 64 * 1024 * 1024 || cache.count > 256 {

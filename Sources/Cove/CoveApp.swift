@@ -121,7 +121,12 @@ import Carbon
     trashShortcut.allowsKeyEquivalentWhenHidden = true
     file.addItem(trashShortcut)
     let edit = menu(L("編集"))
-    add(edit, L("ファイル操作を取り消す"), #selector(BrowserWindowController.undoOperation(_:)), "z")
+    let undoItem = NSMenuItem(
+      title: L("ファイル操作を取り消す"), action: #selector(BrowserWindowController.undo(_:)),
+      keyEquivalent: "z")
+    undoItem.keyEquivalentModifierMask = .command
+    undoItem.target = nil
+    edit.addItem(undoItem)
     edit.addItem(.separator())
     for (title, selector, key) in [
       (L("カット"), #selector(NSText.cut(_:)), "x"), (L("コピー"), #selector(NSText.copy(_:)), "c"),

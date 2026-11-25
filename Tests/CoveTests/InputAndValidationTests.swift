@@ -1,0 +1,77 @@
+import AppKit
+import CoveCore
+import Foundation
+import Testing
+@testable import Cove
+
+@Test @MainActor func responderUndoAndFileViewValidationWorkCleanly() throws {
+  // NSWindow handles undo: for NSTextField's field editor, while FileTable/FileGrid handle file undo:
+  // as first responders before NSWindow so Cmd-Z edits text in text fields and undoes file ops in file views.
+  let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 200),
+    styleMask: [.titled], backing: .buffered, defer: false)
+  let field = NSTextField(frame: NSRect(x: 10, y: 10, width: 200, height: 24))
+  window.contentView?.addSubview(field)
+  window.makeFirstResponder(field)
+  #expect(window.firstResponder is NSTextView)
+  #expect(window.responds(to: #selector(FileTable.undo(_:))))
+
+  let table = FileTable()
+  table.canCopy = { false }
+  table.canPaste = { true }
+  table.canUndoFiles = { false }
+  let copyItem = NSMenuItem(title: "Copy", action: #selector(FileTable.copy(_:)), keyEquivalent: "c")
+  let pasteItem = NSMenuItem(title: "Paste", action: #selector(FileTable.paste(_:)), keyEquivalent: "v")
+  let undoItem = NSMenuItem(title: "Undo", action: #selector(FileTable.undo(_:)), keyEquivalent: "z")
+  #expect(!table.validateUserInterfaceItem(copyItem))
+  #expect(table.validateUserInterfaceItem(pasteItem))
+  #expect(!table.validateUserInterfaceItem(undoItem))
+  table.canUndoFiles = { true }
+  #expect(table.validateUserInterfaceItem(undoItem))
+
+  let grid = FileGrid()
+  grid.canCopy = { true }
+  grid.canPaste = { false }
+  grid.canUndoFiles = { true }
+  #expect(grid.validateUserInterfaceItem(copyItem))
+  #expect(!grid.validateUserInterfaceItem(pasteItem))
+  #expect(grid.validateUserInterfaceItem(undoItem))
+}
+
+@Test @MainActor func unloadedPaneRestoreSessionKeepsViewLazyAndNavigationFlagsAccurate() {
+  let saved = SavedPane(paths: ["/"], selectedTab: 0, showHidden: false)
+  let oldPane = PaneController(number: 3, saved: saved, initial: URL(fileURLWithPath: "/"))
+  oldPane.closedTabs = [URL(fileURLWithPath: "/tmp")]
+  #expect(!oldPane.isViewLoaded)
+  #expect(!oldPane.canGoUp)
+  #expect(!oldPane.canGoBack)
+  #expect(!oldPane.canGoForward)
+
+  let newPane = PaneController(number: 3, saved: saved, initial: URL(fileURLWithPath: "/tmp"))
+  newPane.restoreSession(from: oldPane)
+  #expect(!newPane.isViewLoaded)
+  #expect(newPane.url.path == "/")
+  #expect(newPane.closedTabs == [URL(fileURLWithPath: "/tmp")])
+}
+
+@Test @MainActor func thumbnailPipelineSupportsAllRawExtensionsAndKeyDistinguishesKind() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent("cove-thumb-raw-\(UUID().uuidString)", isDirectory: true)
+  try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+  defer { try? FileManager.default.removeItem(at: root) }
+
+  for ext in ["arw", "orf", "rw2", "pef", "iiq"] {
+    let url = root.appendingPathComponent("sample.\(ext)")
+    try Data().write(to: url)
+    let entry = try FileEntry(url: url)
+    #expect(ThumbnailPipeline.supports(entry))
+  }
+
+  let fileURL = root.appendingPathComponent("same")
+  try Data().write(to: fileURL)
+  let fileEntry = try FileEntry(url: fileURL)
+  let fileKey = ThumbnailKey(fileEntry, pixels: 96)
+  try FileManager.default.removeItem(at: fileURL)
+  try FileManager.default.createDirectory(at: fileURL, withIntermediateDirectories: false)
+  let dirEntry = try FileEntry(url: URL(fileURLWithPath: fileURL.path))
+  let dirKey = ThumbnailKey(dirEntry, pixels: 96)
+  #expect(fileKey != dirKey)
+}

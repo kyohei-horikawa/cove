@@ -71,8 +71,9 @@ struct SavedState: Codable {
     } catch { NSLog("Cove state: %@", errorText(error)) }
   }
   func visit(_ url: URL) {
-    state.recent.removeAll { $0 == url.path }
-    state.recent.insert(url.path, at: 0)
+    let path = url.standardizedFileURL.path
+    state.recent.removeAll { $0 == path }
+    state.recent.insert(path, at: 0)
     state.recent = Array(state.recent.prefix(10))
   }
 }

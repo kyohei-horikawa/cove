@@ -26,21 +26,22 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   var statusDismissTask: Task<Void, Never>?
   let operationSpinner = NSProgressIndicator()
   var busy = false
+  var canUndo = false
   var externalOpenQueue: [ExternalOpenRequest] = []
   var externalOpening = false
   var favoriteValidationCount = 0
   var operationTask: Task<Void, Never>?
   var previewURLs: [URL] = []
-  var volumeObservers: [NSObjectProtocol] = []
+  nonisolated(unsafe) var volumeObservers: [NSObjectProtocol] = []
   var historyWindow: NSWindow?
   var restoringWorkspace = false
   private var initializing = true
   var previousWorkspace: WorkspaceSnapshot?
   var workspaceMenu: NSMenu?
   var palette: CommandPalette?
-  init(initial: URL?) {
+  init(initial: URL?, operations: FileOperations? = nil) {
     let store = StateStore.shared
-    operations = FileOperations(
+    self.operations = operations ?? FileOperations(
       journalURL: store.directory.appendingPathComponent("operations.jsonl"))
     let initialLayout = store.state.paneLayout ?? (store.state.dualPane ? (store.state.splitVertical == false ? .rows : .columns) : .single)
     layout = initialLayout
@@ -179,6 +180,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     initializing = false
   }
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+  deinit {
+    for observer in volumeObservers {
+      NSWorkspace.shared.notificationCenter.removeObserver(observer)
+    }
+  }
   func activate(_ pane: PaneController) {
     if let i = panes.firstIndex(where: { $0 === pane }) { activeIndex = i }
     for p in panes { p.setActive(p === pane) }
@@ -186,16 +192,20 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     window?.title =
       "Cove — " + (pane.url.lastPathComponent.isEmpty ? "/" : pane.url.lastPathComponent)
     inspectorModel.update(pane.selection)
+    syncQuickLook(for: pane.selection)
     updateToolbar()
   }
   func selectionChanged(_ pane: PaneController) {
     guard pane === activePane else { return }
     updateToolbar()
     inspectorModel.update(pane.selection)
+    syncQuickLook(for: pane.selection)
+  }
+  private func syncQuickLook(for entries: [FileEntry]) {
     if QLPreviewPanel.sharedPreviewPanelExists(), let panel = QLPreviewPanel.shared(),
       panel.isVisible, panel.currentController as? BrowserWindowController === self
     {
-      previewURLs = pane.selection.map(\.url)
+      previewURLs = entries.map(\.url)
       panel.reloadData()
     }
   }
@@ -291,6 +301,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
         showError(error)
       }
       busy = false
+      canUndo = await operations.canUndo
       updateToolbar()
       operationSpinner.stopAnimation(nil)
       operationSpinner.isHidden = true
@@ -357,9 +368,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     let ops = operations
     runOperation(L("ゴミ箱へ移動")) { for url in urls { try await ops.trash(url) } }
   }
+  @objc func undo(_ sender: Any?) { undoOperation(sender) }
   @objc func undoOperation(_ sender: Any?) {
     let ops = operations
-    runOperation(L("直前の安全な操作を取り消す")) { _ = try await ops.undo() }
+    runOperation(L("直前の安全な操作を取り消す")) { _ = try await ops.undoWithOutcome() }
   }
   @objc func duplicateSelected(_ sender: Any?) {
     let urls = activePane.selection.map(\.url)
@@ -367,13 +379,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     let ops = operations
     runOperation(L("複製して検証中")) {
       for source in urls {
-        let stem = source.deletingPathExtension().lastPathComponent
-        let ext = source.pathExtension
-        let name = stem + " copy" + (ext.isEmpty ? "" : "." + ext)
-        try await ops.copy(
-          source, to: source.deletingLastPathComponent().appendingPathComponent(name))
+        _ = try await ops.duplicate(source)
       }
     }
+  }
+  var hasPasteboardFileURLs: Bool {
+    NSPasteboard.general.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
   }
   @objc func copyFiles(_ sender: Any?) { activePane.copyToPasteboard() }
   @objc func copyPaths(_ sender: Any?) {
@@ -554,7 +565,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     saveState()
   }
   @objc func addFavorite(_ sender: Any?) {
-    let path = activePane.url.path
+    let path = activePane.url.standardizedFileURL.path
     let store = StateStore.shared
     if store.state.favorites.contains(path) {
       store.state.favorites.removeAll { $0 == path }
@@ -656,12 +667,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     }
   }
   @objc func quickLook(_ sender: Any?) {
-    previewURLs = activePane.selection.map(\.url)
-    guard !previewURLs.isEmpty, let panel = QLPreviewPanel.shared() else { return }
-    if panel.isVisible {
+    if QLPreviewPanel.sharedPreviewPanelExists(), let panel = QLPreviewPanel.shared(), panel.isVisible {
       panel.orderOut(nil)
       return
     }
+    previewURLs = activePane.selection.map(\.url)
+    guard !previewURLs.isEmpty, let panel = QLPreviewPanel.shared() else { return }
     panel.updateController()
     panel.makeKeyAndOrderFront(nil)
   }
@@ -681,9 +692,29 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   }
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
     let a = item.action
+    let editingText = window?.firstResponder is NSTextView
     if a == #selector(selectPane(_:)) {
       item.state = item.tag == activeIndex ? .on : .off
       return layout.visibleIndices.contains(item.tag)
+    }
+    if a == #selector(switchPane(_:)) { return dualPane }
+    if a == #selector(back(_:)) { return activePane.canGoBack }
+    if a == #selector(forward(_:)) { return activePane.canGoForward }
+    if a == #selector(parentFolder(_:)) { return !editingText && activePane.canGoUp }
+    if a == #selector(openSelected(_:)) { return !editingText && !activePane.selection.isEmpty }
+    if a == #selector(quickLook(_:)) {
+      let panelOpen = QLPreviewPanel.sharedPreviewPanelExists() && QLPreviewPanel.shared()?.isVisible == true
+      return !editingText && (!activePane.selection.isEmpty || panelOpen)
+    }
+    if a == #selector(restoreTab(_:)) { return !activePane.closedTabs.isEmpty }
+    if a == #selector(chooseFavoriteFolders(_:)) { return window?.attachedSheet == nil }
+    if a == #selector(addFavorite(_:)) {
+      item.state = StateStore.shared.state.favorites.contains(activePane.url.standardizedFileURL.path) ? .on : .off
+      return true
+    }
+    if a == #selector(undo(_:)) || a == #selector(undoOperation(_:)) { return !busy && canUndo }
+    if a == #selector(pasteFiles(_:)) || a == #selector(pasteAndMove(_:)) {
+      return !busy && hasPasteboardFileURLs
     }
     if a == #selector(trashSelectedImmediately(_:)) {
       return !busy && !activePane.selection.isEmpty && window?.firstResponder === activePane.fileView
@@ -703,6 +734,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
         item.state = StateStore.shared.state.appearance == names[item.tag]?.rawValue ? .on : .off
       }
     }
+    if a == #selector(showDateColumns(_:)) {
+      let modifiedShown = activePane.table.tableColumn(withIdentifier: .init("modified"))?.isHidden == false
+      let createdShown = activePane.table.tableColumn(withIdentifier: .init("created"))?.isHidden == false
+      item.state = activePane.viewMode == .list && modifiedShown && createdShown ? .on : .off
+    }
     if a == #selector(toggleColumn(_:)) {
       guard let id = item.representedObject as? String,
             let column = activePane.table.tableColumn(withIdentifier: .init(id)) else { return false }
@@ -716,6 +752,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     }
     if a == #selector(toggleHidden(_:)) { item.state = activePane.showHidden ? .on : .off }
     if a == #selector(togglePanes(_:)) { item.state = dualPane ? .on : .off; return !busy }
+    if a == #selector(toggleSidebar(_:)) { item.state = rootSplit.splitViewItems[0].isCollapsed ? .off : .on }
     if a == #selector(toggleInspector(_:)) { item.state = inspectorItem.isCollapsed ? .off : .on }
     let mutations: [Selector] = [
       #selector(newFolder(_:)), #selector(renameSelected(_:)), #selector(trashSelected(_:)),
@@ -757,7 +794,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       let selected: Bool
       switch id {
       case "sidebar": selected = !rootSplit.splitViewItems[0].isCollapsed
-      case "favorite": selected = StateStore.shared.state.favorites.contains(activePane.url.path)
+      case "favorite": selected = StateStore.shared.state.favorites.contains(activePane.url.standardizedFileURL.path)
       case "panes": selected = layout.hasColumns
       case "rows": selected = layout.hasRows
       case "inspector": selected = !inspectorItem.isCollapsed
