@@ -48,7 +48,7 @@ import UniformTypeIdentifiers
         loading = false
       } catch {
         guard !Task.isCancelled else { return }
-        self.error = error.localizedDescription
+        self.error = errorText(error)
         loading = false
       }
     }
@@ -63,7 +63,7 @@ struct InspectorView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       HStack {
-        Text("情報").font(.headline)
+        Text(L("情報")).font(.headline)
         Spacer()
         Image(systemName: "info.circle").foregroundStyle(.secondary)
       }.padding(16)
@@ -79,7 +79,7 @@ struct InspectorView: View {
                 } else {
                   VStack(spacing: 8) {
                     Image(systemName: "photo").font(.system(size: 28)).foregroundStyle(.tertiary)
-                    Text(model.previewLoading ? "プレビューを読み込み中" : "プレビューなし")
+                    Text(model.previewLoading ? L("プレビューを読み込み中") : L("プレビューなし"))
                       .font(.system(size: 11)).foregroundStyle(.secondary)
                   }
                 }
@@ -89,33 +89,33 @@ struct InspectorView: View {
               Image(nsImage: NSWorkspace.shared.icon(forFile: entry.url.path)).resizable()
                 .scaledToFit().frame(width: 48, height: 48)
               VStack(alignment: .leading, spacing: 4) {
-                Text(model.selectionCount > 1 ? "\(model.selectionCount)項目を選択" : entry.name)
+                Text(model.selectionCount > 1 ? L("%@項目を選択", String(model.selectionCount)) : entry.name)
                   .font(.system(size: 14, weight: .semibold))
                   .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 if model.selectionCount == 1 {
-                  Text(entry.kind).font(.system(size: 11)).foregroundStyle(.secondary)
+                  Text(L(entry.kind)).font(.system(size: 11)).foregroundStyle(.secondary)
                 }
               }
             }.padding(.top, model.showsPhotoMetadata ? 0 : 16)
             Divider()
             if !entry.isDirectory {
-              field("容量", ByteCountFormatter.string(fromByteCount: entry.size, countStyle: .file))
+              field(L("容量"), ByteCountFormatter.string(fromByteCount: entry.size, countStyle: .file))
             }
             if let modified = entry.modified {
-              field("更新日時", modified.formatted(date: .numeric, time: .shortened))
+              field(L("更新日時"), modified.formatted(date: .numeric, time: .shortened))
             }
             if let created = entry.created {
-              field("作成日時", created.formatted(date: .numeric, time: .shortened))
+              field(L("作成日時"), created.formatted(date: .numeric, time: .shortened))
             }
-            field("場所", entry.url.deletingLastPathComponent().path)
+            field(L("場所"), entry.url.deletingLastPathComponent().path)
             if model.showsPhotoMetadata {
               Divider()
-              Text("撮影情報").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+              Text(L("撮影情報")).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
               if model.loading { ProgressView().controlSize(.small) }
               if let error = model.error { Text(error).foregroundStyle(.red) }
-              ForEach(model.metadata?.fields ?? []) { field($0.label, $0.value) }
+              ForEach(model.metadata?.fields ?? []) { field(L($0.label), L($0.value)) }
               if let m = model.metadata, m.captureDate != nil {
-                Menu("撮影日時をコピー") {
+                Menu(L("撮影日時をコピー")) {
                   Button("YYMMDD") { if let s = m.formattedCaptureDate("yyMMdd") { copy(s) } }
                   Button("YYYY-MM-DD") {
                     if let s = m.formattedCaptureDate("yyyy-MM-dd") { copy(s) }
@@ -134,7 +134,7 @@ struct InspectorView: View {
         VStack(spacing: 12) {
           Image(systemName: "doc.text.magnifyingglass").font(.system(size: 32)).foregroundStyle(
             .tertiary)
-          Text("項目を選択").foregroundStyle(.secondary)
+          Text(L("項目を選択")).foregroundStyle(.secondary)
         }.frame(maxWidth: .infinity)
         Spacer()
       }
@@ -148,6 +148,6 @@ struct InspectorView: View {
       Text(value).font(.system(size: 12)).textSelection(.enabled).fixedSize(
         horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
-    }.contextMenu { Button("コピー") { copy(value) } }.frame(maxWidth: .infinity, alignment: .leading)
+    }.contextMenu { Button(L("コピー")) { copy(value) } }.frame(maxWidth: .infinity, alignment: .leading)
   }
 }

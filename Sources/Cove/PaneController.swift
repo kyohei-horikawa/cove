@@ -27,6 +27,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   var kindFilter: FileKindFilter
   private var initialDisplay: SavedPane?
   var restoringSelection = false
+  private var pendingSessionSelection: Set<URL>?
   var fileView: NSView { viewMode == .list ? table : grid }
   var url: URL { tabs[tabIndex].url }
   var selection: [FileEntry] {
@@ -51,7 +52,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   let pathField = NSTextField()
   let search = NSSearchField()
   let breadcrumb = NSPathControl()
-  let footer = NSTextField(labelWithString: "読み込み中…")
+  let footer = NSTextField(labelWithString: L("読み込み中…"))
   let emptyLabel = NSTextField(labelWithString: "")
   let activity = NSProgressIndicator()
   let tabBar = NSStackView()
@@ -100,36 +101,36 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     tabScroll.autohidesScrollers = true
     tabScroll.borderType = .noBorder
     tabScroll.documentView = tabBar
-    paneLabel.stringValue = "ペイン \(number)"
+    paneLabel.stringValue = L("ペイン %@", String(number))
     paneLabel.font = .systemFont(ofSize: 11, weight: .medium)
     paneLabel.setContentHuggingPriority(.required, for: .horizontal)
-    let addTab = symbolButton("plus", "新規タブ ⌘T", target: self, action: #selector(newTab))
-    let tabMenu = symbolButton("chevron.down", "タブの一覧", target: self, action: #selector(showTabMenu(_:)))
+    let addTab = symbolButton("plus", L("新規タブ ⌘T"), target: self, action: #selector(newTab))
+    let tabMenu = symbolButton("chevron.down", L("タブの一覧"), target: self, action: #selector(showTabMenu(_:)))
     viewModeControl.segmentCount = 2
     viewModeControl.trackingMode = .selectOne
     viewModeControl.controlSize = .small
-    viewModeControl.setImage(NSImage(systemSymbolName: "list.bullet", accessibilityDescription: "リスト表示"), forSegment: 0)
-    viewModeControl.setImage(NSImage(systemSymbolName: "square.grid.2x2", accessibilityDescription: "タイル表示"), forSegment: 1)
-    viewModeControl.setToolTip("リスト表示 ⌥⌘1", forSegment: 0)
-    viewModeControl.setToolTip("タイル表示 ⌥⌘2", forSegment: 1)
-    viewModeControl.setAccessibilityLabel("表示形式 ペイン\(number)")
+    viewModeControl.setImage(NSImage(systemSymbolName: "list.bullet", accessibilityDescription: L("リスト表示")), forSegment: 0)
+    viewModeControl.setImage(NSImage(systemSymbolName: "square.grid.2x2", accessibilityDescription: L("タイル表示")), forSegment: 1)
+    viewModeControl.setToolTip(L("リスト表示 ⌥⌘1"), forSegment: 0)
+    viewModeControl.setToolTip(L("タイル表示 ⌥⌘2"), forSegment: 1)
+    viewModeControl.setAccessibilityLabel(L("表示形式 ペイン%@", String(number)))
     viewModeControl.target = self
     viewModeControl.action = #selector(changeViewMode(_:))
     viewModeControl.selectedSegment = viewMode == .list ? 0 : 1
     let tabsRow = horizontal([paneLabel, tabScroll, viewModeControl, addTab, tabMenu], spacing: 8)
     tabsRow.translatesAutoresizingMaskIntoConstraints = false
-    backButton = symbolButton("chevron.left", "戻る ⌘[", target: self, action: #selector(back))
-    forwardButton = symbolButton("chevron.right", "進む ⌘]", target: self, action: #selector(forward))
-    pathField.placeholderString = "フォルダパスを入力 ⌘L"
+    backButton = symbolButton("chevron.left", L("戻る ⌘["), target: self, action: #selector(back))
+    forwardButton = symbolButton("chevron.right", L("進む ⌘]"), target: self, action: #selector(forward))
+    pathField.placeholderString = L("フォルダパスを入力 ⌘L")
     pathField.font = .systemFont(ofSize: 12)
     pathField.delegate = self
     pathField.target = self
     pathField.action = #selector(goPath)
-    pathField.setAccessibilityLabel("フォルダパス ペイン\(number)")
-    search.placeholderString = "このフォルダを検索"
+    pathField.setAccessibilityLabel(L("フォルダパス ペイン%@", String(number)))
+    search.placeholderString = L("このフォルダを検索")
     search.delegate = self
     search.sendsSearchStringImmediately = true
-    search.setAccessibilityLabel("名前検索 ペイン\(number)")
+    search.setAccessibilityLabel(L("名前検索 ペイン%@", String(number)))
     breadcrumb.pathStyle = .standard
     breadcrumb.clipsToBounds = true
     location.clipsToBounds = true
@@ -138,7 +139,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     breadcrumb.target = self
     breadcrumb.action = #selector(breadcrumbClicked)
     breadcrumb.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-    breadcrumb.setAccessibilityLabel("フォルダの場所 ペイン\(number)")
+    breadcrumb.setAccessibilityLabel(L("フォルダの場所 ペイン%@", String(number)))
     for editor in [breadcrumb, pathField, search] {
       editor.translatesAutoresizingMaskIntoConstraints = false
       location.addSubview(editor)
@@ -151,10 +152,10 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     pathField.isHidden = true
     search.isHidden = true
     location.setContentHuggingPriority(.init(1), for: .horizontal)
-    searchButton = symbolButton("magnifyingglass", "このフォルダを検索 ⌘F", target: self, action: #selector(toggleSearch))
-    copyPathButton = symbolButton("doc.on.doc", "現在のフォルダパスをコピー", target: self, action: #selector(copyFolderPath))
+    searchButton = symbolButton("magnifyingglass", L("このフォルダを検索 ⌘F"), target: self, action: #selector(toggleSearch))
+    copyPathButton = symbolButton("doc.on.doc", L("現在のフォルダパスをコピー"), target: self, action: #selector(copyFolderPath))
     copyPathButton.symbolConfiguration = .init(pointSize: 13, weight: .regular)
-    copyPathButton.setAccessibilityLabel("フォルダパスをコピー ペイン\(number)")
+    copyPathButton.setAccessibilityLabel(L("フォルダパスをコピー ペイン%@", String(number)))
     let nav = horizontal([backButton, forwardButton, location, copyPathButton, searchButton], spacing: 4)
     nav.translatesAutoresizingMaskIntoConstraints = false
     header.addSubview(tabsRow)
@@ -189,7 +190,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     table.delegate = self
     table.target = self
     table.doubleAction = #selector(openSelected)
-    table.setAccessibilityLabel("ファイル一覧 ペイン\(number)")
+    table.setAccessibilityLabel(L("ファイル一覧 ペイン%@", String(number)))
     table.activate = { [weak self] in if let self { self.owner?.activate(self) } }
     table.preview = { [weak self] in self?.owner?.quickLook(nil) }
     table.renameItem = { [weak self] in self?.owner?.renameSelected(nil) }
@@ -212,13 +213,13 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     activity.style = .spinning
     activity.controlSize = .small
     activity.isDisplayedWhenStopped = false
-    for kind in FileKindFilter.allCases { kindFilterControl.addItem(withTitle: kind.title) }
+    for kind in FileKindFilter.allCases { kindFilterControl.addItem(withTitle: L(kind.title)) }
     // These are always-available choices, not commands requiring column validation.
     kindFilterControl.menu?.autoenablesItems = false
     kindFilterControl.selectItem(at: FileKindFilter.allCases.firstIndex(of: kindFilter) ?? 0)
     kindFilterControl.controlSize = .small
-    kindFilterControl.setAccessibilityLabel("種類で絞り込み ペイン\(number)")
-    kindFilterControl.toolTip = "ファイルの種類で絞り込み"
+    kindFilterControl.setAccessibilityLabel(L("種類で絞り込み ペイン%@", String(number)))
+    kindFilterControl.toolTip = L("ファイルの種類で絞り込み")
     kindFilterControl.target = self
     kindFilterControl.action = #selector(changeKindFilter(_:))
     kindFilterControl.widthAnchor.constraint(equalToConstant: 100).isActive = true
@@ -283,7 +284,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     grid.dataSource = self
     grid.delegate = self
     grid.register(FileTile.self, forItemWithIdentifier: FileTile.identifier)
-    grid.setAccessibilityLabel("ファイルのタイル ペイン\(number)")
+    grid.setAccessibilityLabel(L("ファイルのタイル ペイン%@", String(number)))
     grid.activate = { [weak self] in if let self { self.owner?.activate(self) } }
     grid.preview = { [weak self] in self?.owner?.quickLook(nil) }
     grid.renameItem = { [weak self] in self?.owner?.renameSelected(nil) }
@@ -404,15 +405,15 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   func makeContextMenu() -> NSMenu {
     let menu = NSMenu()
     let items: [(String, Selector)] = [
-      ("開く", #selector(BrowserWindowController.openSelected(_:))),
-      ("このアプリケーションで開く…", #selector(BrowserWindowController.openWith(_:))),
+      (L("開く"), #selector(BrowserWindowController.openSelected(_:))),
+      (L("このアプリケーションで開く…"), #selector(BrowserWindowController.openWith(_:))),
       ("Quick Look", #selector(BrowserWindowController.quickLook(_:))),
-      ("絶対パスをコピー", #selector(BrowserWindowController.copyPaths(_:))),
-      ("コピー", #selector(BrowserWindowController.copyFiles(_:))),
-      ("対向ペインへコピー", #selector(BrowserWindowController.copyToOther(_:))),
-      ("複製", #selector(BrowserWindowController.duplicateSelected(_:))),
-      ("名前を変更…", #selector(BrowserWindowController.renameSelected(_:))),
-      ("ゴミ箱に入れる…", #selector(BrowserWindowController.trashSelected(_:))),
+      (L("絶対パスをコピー"), #selector(BrowserWindowController.copyPaths(_:))),
+      (L("コピー"), #selector(BrowserWindowController.copyFiles(_:))),
+      (L("対向ペインへコピー"), #selector(BrowserWindowController.copyToOther(_:))),
+      (L("複製"), #selector(BrowserWindowController.duplicateSelected(_:))),
+      (L("名前を変更…"), #selector(BrowserWindowController.renameSelected(_:))),
+      (L("ゴミ箱に入れる…"), #selector(BrowserWindowController.trashSelected(_:))),
     ]
     for (title, action) in items {
       let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
@@ -426,7 +427,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     header.active = active
     paneLabel.font = .systemFont(ofSize: 11, weight: active ? .semibold : .regular)
     paneLabel.textColor = active ? .controlAccentColor : .secondaryLabelColor
-    paneLabel.setAccessibilityValue(active ? "アクティブ" : "非アクティブ")
+    paneLabel.setAccessibilityValue(active ? L("アクティブ") : L("非アクティブ"))
     for tab in tabBar.arrangedSubviews.compactMap({ $0 as? BrowserTabView }) {
       tab.paneActive = active
     }
@@ -555,7 +556,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     search.isHidden = mode != .search
     searchButton?.image = NSImage(systemSymbolName: mode == .search ? "xmark" : "magnifyingglass",
                                   accessibilityDescription: nil)
-    let help = mode == .search ? "検索を閉じる Esc" : "このフォルダを検索 ⌘F"
+    let help = mode == .search ? L("検索を閉じる Esc") : L("このフォルダを検索 ⌘F")
     searchButton?.toolTip = help
     searchButton?.setAccessibilityLabel(help)
     searchButton?.contentTintColor = mode == .search ? .controlAccentColor : .secondaryLabelColor
@@ -599,7 +600,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     owner?.activate(self)
     NSPasteboard.general.clearContents()
     let copied = NSPasteboard.general.setString(url.path, forType: .string)
-    owner?.status(copied ? "フォルダパスをコピーしました" : "フォルダパスをコピーできませんでした")
+    owner?.status(copied ? L("フォルダパスをコピーしました") : L("フォルダパスをコピーできませんでした"))
   }
   @objc func refresh() { reload() }
   private func scheduleWatchRefresh() {
@@ -636,8 +637,8 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     let previous = allEntries
     pathField.stringValue = folder.path
     breadcrumb.url = folder
-    breadcrumb.toolTip = folder.path + "\n⌘Lでパスを編集"
-    copyPathButton.toolTip = "現在のフォルダパスをコピー\n" + folder.path
+    breadcrumb.toolTip = folder.path + L("\n⌘Lでパスを編集")
+    copyPathButton.toolTip = L("現在のフォルダパスをコピー\n") + folder.path
     backButton.isEnabled = tabs[tabIndex].index > 0
     forwardButton.isEnabled = tabs[tabIndex].index + 1 < tabs[tabIndex].history.count
     listingLoading = true
@@ -645,7 +646,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     if !quiet {
       activity.startAnimation(nil)
       emptyLabel.isHidden = true
-      footer.stringValue = "読み込み中…"
+      footer.stringValue = L("読み込み中…")
     }
     monitorTask?.cancel()
     let monitor = monitor
@@ -659,7 +660,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
         }
       } catch {
         guard !Task.isCancelled else { return }
-        self?.owner?.status("監視: \(error.localizedDescription)")
+        self?.owner?.status(L("監視: %@", errorText(error)))
       }
     }
     loadTask = Task { [weak self] in
@@ -687,10 +688,10 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
         allEntries = []
         rows = []
         reloadFileViews()
-        emptyLabel.stringValue = "このフォルダを読み込めません"
+        emptyLabel.stringValue = L("このフォルダを読み込めません")
         emptyLabel.isHidden = false
-        footer.stringValue = error.localizedDescription
-        footer.toolTip = error.localizedDescription
+        footer.stringValue = errorText(error)
+        footer.toolTip = errorText(error)
       }
     }
   }
@@ -705,7 +706,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     let entries = allEntries
     let query = search.stringValue
     let kind = kindFilter
-    let selected = Set(selection.map(\.url))
+    let selected = pendingSessionSelection ?? Set(selection.map(\.url))
     let sortKey = table.sortDescriptors.first?.key
     let ascending = table.sortDescriptors.first?.ascending ?? true
     searchTask = Task { [weak self] in
@@ -720,25 +721,26 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
         }
         guard !Task.isCancelled && token == filterRevision else { return }
         rows = sorted
+        pendingSessionSelection = nil
         reloadFileViews(preserving: selected)
-        emptyLabel.stringValue = query.isEmpty && kind == .all ? "このフォルダは空です" : "一致する項目がありません"
+        emptyLabel.stringValue = query.isEmpty && kind == .all ? L("このフォルダは空です") : L("一致する項目がありません")
         emptyLabel.isHidden = !rows.isEmpty
         updateFooter()
         owner?.selectionChanged(self)
-      } catch { if !Task.isCancelled { footer.stringValue = error.localizedDescription } }
+      } catch { if !Task.isCancelled { footer.stringValue = errorText(error) } }
     }
   }
   func updateFooter() {
-    if listingLoading && !backgroundRefreshing { footer.stringValue = "読み込み中…"; return }
+    if listingLoading && !backgroundRefreshing { footer.stringValue = L("読み込み中…"); return }
     let items = selection
     let bytes = items.reduce(Int64(0)) { $0 + ($1.isDirectory ? 0 : $1.size) }
     footer.stringValue =
-      "\(rows.count.formatted())項目"
+      L("%@項目", rows.count.formatted())
       + (items.isEmpty
         ? ""
-        : " ・ \(items.count)選択 ・ \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))")
-      + (showHidden ? " ・ 隠し項目表示" : "")
-      + (kindFilter == .all ? "" : " ・ \(kindFilter.title)")
+        : L(" ・ %@選択 ・ %@", String(items.count), ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)))
+      + (showHidden ? L(" ・ 隠し項目表示") : "")
+      + (kindFilter == .all ? "" : " · " + L(kindFilter.title))
     footer.toolTip = footer.stringValue
   }
   func tableView(
@@ -762,14 +764,14 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     case "size":
       cell.textField?.stringValue =
         e.isDirectory ? "—" : ByteCountFormatter.string(fromByteCount: e.size, countStyle: .file)
-    case "kind": cell.textField?.stringValue = e.kind
+    case "kind": cell.textField?.stringValue = L(e.kind)
     case "created":
       cell.textField?.stringValue = e.created.map { Self.dateFormatter.string(from: $0) } ?? "—"
     default:
       cell.textField?.stringValue = e.modified.map { Self.dateFormatter.string(from: $0) } ?? "—"
     }
     if id.rawValue == "created" || id.rawValue == "modified" {
-      cell.toolTip = "\(id.rawValue == "created" ? "作成日時" : "更新日時"): \(cell.textField?.stringValue ?? "—")\n\(e.url.path)"
+      cell.toolTip = "\(id.rawValue == "created" ? L("作成日時") : L("更新日時")): \(cell.textField?.stringValue ?? "—")\n\(e.url.path)"
     } else { cell.toolTip = e.url.path }
     return cell
   }
@@ -839,7 +841,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     guard !urls.isEmpty else { return }
     NSPasteboard.general.clearContents()
     NSPasteboard.general.writeObjects(urls as [NSURL])
-    owner?.status("\(urls.count)項目をコピーしました")
+    owner?.status(L("%@項目をコピーしました", String(urls.count)))
   }
   func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting?
   { rows[row].url as NSURL }
@@ -889,6 +891,16 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     if let key = saved.sortKey, BrowserColumn(rawValue: key) != nil {
       table.sortDescriptors = [NSSortDescriptor(key: key, ascending: saved.sortAscending ?? true)]
     } else { table.sortDescriptors = [] }
+  }
+  func restoreSession(from old: PaneController) {
+    tabs = old.tabs
+    tabIndex = old.tabIndex
+    closedTabs = old.closedTabs
+    search.stringValue = old.search.stringValue
+    pendingSessionSelection = Set(old.selection.map(\.url))
+    setLocationMode(old.locationMode == .search ? .search : .breadcrumb)
+    rebuildTabs()
+    reload()
   }
   func applySaved(_ saved: SavedPane) {
     loadViewIfNeeded()

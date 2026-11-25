@@ -10,7 +10,7 @@ extension BrowserWindowController: NSMenuDelegate {
   func restoreWorkspace(_ snapshot: WorkspaceSnapshot) {
     guard !busy else { NSSound.beep(); return }
     do { try snapshot.validate() } catch { showError(error); return }
-    previousWorkspace = captureWorkspace(name: "直前の配置")
+    previousWorkspace = captureWorkspace(name: L("直前の配置"))
     restoringWorkspace = true
     for (pane, saved) in zip(panes, snapshot.panes) { pane.applySaved(saved) }
     dualPane = snapshot.dualPane
@@ -23,10 +23,10 @@ extension BrowserWindowController: NSMenuDelegate {
     window?.makeFirstResponder(activePane.fileView)
     restoringWorkspace = false
     saveState()
-    status("ワークスペース「\(snapshot.name)」を開きました")
+    status(L("ワークスペース「%@」を開きました", snapshot.name))
   }
   @objc func saveWorkspace(_ sender: Any?) {
-    guard !busy, let input = prompt("現在の状態をワークスペースに保存", value: "写真整理") else { return }
+    guard !busy, let input = prompt(L("現在の状態をワークスペースに保存"), value: L("写真整理")) else { return }
     let name = input.trimmingCharacters(in: .whitespacesAndNewlines)
     do {
       let snapshot = captureWorkspace(name: name)
@@ -36,7 +36,7 @@ extension BrowserWindowController: NSMenuDelegate {
       }
       StateStore.shared.state.workspaces = (StateStore.shared.state.workspaces ?? []) + [snapshot]
       saveState()
-      status("ワークスペース「\(name)」を保存しました")
+      status(L("ワークスペース「%@」を保存しました", name))
     } catch { showError(error) }
   }
   private func workspace(for sender: NSMenuItem) -> WorkspaceSnapshot? {
@@ -51,7 +51,7 @@ extension BrowserWindowController: NSMenuDelegate {
   }
   @objc func renameWorkspace(_ sender: NSMenuItem) {
     guard !busy, var saved = workspace(for: sender),
-          let input = prompt("ワークスペース名を変更", value: saved.name) else { return }
+          let input = prompt(L("ワークスペース名を変更"), value: saved.name) else { return }
     saved.name = input.trimmingCharacters(in: .whitespacesAndNewlines)
     do {
       try saved.validate()
@@ -61,16 +61,16 @@ extension BrowserWindowController: NSMenuDelegate {
       if let i = StateStore.shared.state.workspaces?.firstIndex(where: { $0.id == saved.id }) {
         StateStore.shared.state.workspaces?[i] = saved
         saveState()
-        status("ワークスペース名を「\(saved.name)」に変更しました")
+        status(L("ワークスペース名を「%@」に変更しました", saved.name))
       }
     } catch { showError(error) }
   }
   @objc func deleteWorkspace(_ sender: NSMenuItem) {
     guard !busy, let saved = workspace(for: sender),
-          confirm("「\(saved.name)」の保存設定を削除しますか？", "フォルダとファイルは変更されません。", button: "保存設定を削除") else { return }
+          confirm(L("「%@」の保存設定を削除しますか？", saved.name), L("フォルダとファイルは変更されません。"), button: L("保存設定を削除")) else { return }
     StateStore.shared.state.workspaces?.removeAll { $0.id == saved.id }
     saveState()
-    status("ワークスペースの保存設定を削除しました")
+    status(L("ワークスペースの保存設定を削除しました"))
   }
   func menuNeedsUpdate(_ menu: NSMenu) {
     guard menu === workspaceMenu else { return }
@@ -82,18 +82,18 @@ extension BrowserWindowController: NSMenuDelegate {
       item.representedObject = id?.uuidString
       (targetMenu ?? menu).addItem(item)
     }
-    add("現在の状態を保存…", #selector(saveWorkspace(_:)), key: "s")
-    add("直前の配置に戻す", #selector(restorePreviousWorkspace(_:)))
+    add(L("現在の状態を保存…"), #selector(saveWorkspace(_:)), key: "s")
+    add(L("直前の配置に戻す"), #selector(restorePreviousWorkspace(_:)))
     menu.addItem(.separator())
     let saved = StateStore.shared.state.workspaces ?? []
     if saved.isEmpty {
-      let empty = NSMenuItem(title: "保存したワークスペースはありません", action: nil, keyEquivalent: "")
+      let empty = NSMenuItem(title: L("保存したワークスペースはありません"), action: nil, keyEquivalent: "")
       menu.addItem(empty)
     }
     for snapshot in saved { add(snapshot.name, #selector(openWorkspace(_:)), id: snapshot.id) }
     if !saved.isEmpty {
       menu.addItem(.separator())
-      for (title, action) in [("名前を変更", #selector(renameWorkspace(_:))), ("保存設定を削除", #selector(deleteWorkspace(_:)))] {
+      for (title, action) in [(L("名前を変更"), #selector(renameWorkspace(_:))), (L("保存設定を削除"), #selector(deleteWorkspace(_:)))] {
         let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
         let sub = NSMenu(title: title)
         item.submenu = sub

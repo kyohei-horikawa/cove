@@ -4,13 +4,13 @@ import CoveCore
 enum BrowserViewMode: String { case list, tiles }
 enum BrowserColumn: String, CaseIterable {
   case name, size, kind, modified, created
-  var title: String {
+  @MainActor var title: String {
     switch self {
-    case .name: "名前"
-    case .size: "容量"
-    case .kind: "種類"
-    case .modified: "更新日時"
-    case .created: "作成日時"
+    case .name: L("名前")
+    case .size: L("容量")
+    case .kind: L("種類")
+    case .modified: L("更新日時")
+    case .created: L("作成日時")
     }
   }
   var width: CGFloat {
@@ -35,6 +35,7 @@ struct SavedState: Codable {
   var splitVertical: Bool?
   var sidebarVisible: Bool?
   var activePane: Int?
+  var language: String?
 }
 @MainActor final class StateStore {
   static let shared = StateStore()
@@ -63,7 +64,7 @@ struct SavedState: Codable {
     do {
       try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
       try JSONEncoder().encode(state).write(to: stateURL, options: .atomic)
-    } catch { NSLog("Cove state: %@", error.localizedDescription) }
+    } catch { NSLog("Cove state: %@", errorText(error)) }
   }
   func visit(_ url: URL) {
     state.recent.removeAll { $0 == url.path }
@@ -74,7 +75,7 @@ struct SavedState: Codable {
 @MainActor func symbolButton(_ symbol: String, _ help: String, target: AnyObject, action: Selector)
   -> NSButton
 {
-  let button = NSButton(
+  let button = HoverButton(
     image: NSImage(systemSymbolName: symbol, accessibilityDescription: help) ?? NSImage(),
     target: target, action: action)
   button.bezelStyle = .texturedRounded

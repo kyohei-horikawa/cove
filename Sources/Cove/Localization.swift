@@ -1,0 +1,75 @@
+import AppKit
+import CoveCore
+
+enum AppLanguage: String, CaseIterable {
+  case system, japanese = "ja", english = "en"
+  func resolved(preferred: [String] = Locale.preferredLanguages) -> String {
+    switch self {
+    case .japanese: "ja"
+    case .english: "en"
+    case .system: preferred.first?.hasPrefix("ja") == true ? "ja" : "en"
+    }
+  }
+}
+
+enum LocalizedText {
+  // The explicit app resource path also works after moving the distributable app.
+  static let resources: Bundle = {
+    if let url = Bundle.main.resourceURL?.appendingPathComponent("Cove_Cove.bundle"),
+       let bundle = Bundle(url: url) { return bundle }
+    return .module
+  }()
+  static func text(_ key: String, language: String, arguments: [String] = []) -> String {
+    let bundle = resources.url(forResource: language, withExtension: "lproj").flatMap(Bundle.init(url:))
+    let format = bundle?.localizedString(forKey: key, value: key, table: nil) ?? key
+    guard !arguments.isEmpty else { return format }
+    return String(format: format, locale: Locale(identifier: language), arguments: arguments)
+  }
+}
+
+@MainActor func L(_ key: String, _ arguments: String...) -> String {
+  let language = AppLanguage(rawValue: StateStore.shared.state.language ?? "system") ?? .system
+  return LocalizedText.text(key, language: language.resolved(), arguments: arguments)
+}
+
+@MainActor func errorText(_ error: any Error) -> String {
+  if let error = error as? CoveError {
+    switch error {
+    case .invalidName: return L("名前には空文字・/・:・改行・.・..を使用できません。")
+    case .collision(let path): return L("同名の項目が存在します。上書きしません: %@", path)
+    case .changed(let path): return L("操作後に項目が変更されたため、安全に続行できません: %@", path)
+    case .noUndo: return L("取り消せる操作がありません。")
+    case .verificationFailed: return L("コピーの整合性検証に失敗しました。移動元は保持されています。")
+    case .unsupported(let message), .io(let message): return L(message)
+    }
+  }
+  if let error = error as? WorkspaceError { return L(error.localizedDescription) }
+  return error.localizedDescription
+}
+
+extension AppDelegate {
+  func validateMenuItem(_ item: NSMenuItem) -> Bool {
+    guard item.action == #selector(setLanguage(_:)) else { return true }
+    return !browser.busy && browser.favoriteValidationCount == 0 && browser.window?.attachedSheet == nil
+  }
+  @objc func setLanguage(_ sender: NSMenuItem) {
+    guard let raw = sender.representedObject as? String,
+          AppLanguage(rawValue: raw) != nil, !browser.busy,
+          browser.favoriteValidationCount == 0, browser.window?.attachedSheet == nil else { return }
+    browser.saveState()
+    StateStore.shared.state.language = raw
+    StateStore.shared.save()
+    let previous = browser!
+    previous.palette?.close()
+    previous.historyWindow?.close()
+    previous.window?.close()
+    browser = BrowserWindowController(initial: nil)
+    browser.previousWorkspace = previous.previousWorkspace
+    for (old, pane) in zip(previous.panes, browser.panes) {
+      pane.restoreSession(from: old)
+    }
+    makeMenu()
+    browser.showWindow(nil)
+    browser.window?.makeFirstResponder(browser.activePane.fileView)
+  }
+}

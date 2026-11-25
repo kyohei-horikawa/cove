@@ -141,7 +141,7 @@ import CoveCore
     detailHeight.constant = density < 30 ? 13 : density > 30 ? 16 : 14
     self.entry = entry
     name.stringValue = entry.name
-    detail.stringValue = entry.isDirectory ? "フォルダ" : ByteCountFormatter.string(fromByteCount: entry.size, countStyle: .file)
+    detail.stringValue = entry.isDirectory ? L("フォルダ") : ByteCountFormatter.string(fromByteCount: entry.size, countStyle: .file)
     view.toolTip = entry.url.path
     view.setAccessibilityLabel(entry.name)
     thumbnail.configure(entry, pixels: 512, automaticallyLoad: false)

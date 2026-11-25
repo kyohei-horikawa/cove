@@ -25,7 +25,7 @@ import CoveCore
 {
   private let search = NSSearchField()
   private let table = PaletteTable()
-  private let empty = NSTextField(labelWithString: "一致する項目がありません")
+  private let empty = NSTextField(labelWithString: L("一致する項目がありません"))
   private let count = NSTextField(labelWithString: "")
   private let entries: [PaletteEntry]
   private var matches: [PaletteEntry] = []
@@ -43,12 +43,12 @@ import CoveCore
     panel.delegate = self
     let content = NSView()
     panel.contentView = content
-    search.placeholderString = allowPaths ? "名前・操作・フォルダパスを入力" : "操作名を入力"
+    search.placeholderString = allowPaths ? L("名前・操作・フォルダパスを入力") : L("操作名を入力")
     search.controlSize = .large
     search.font = .systemFont(ofSize: 15)
     search.sendsSearchStringImmediately = true
     search.delegate = self
-    search.setAccessibilityLabel(title + "の検索")
+    search.setAccessibilityLabel(title + L("の検索"))
     let scroll = NSScrollView()
     scroll.hasVerticalScroller = true
     scroll.autohidesScrollers = true
@@ -60,11 +60,11 @@ import CoveCore
     table.addTableColumn(NSTableColumn(identifier: .init("result")))
     table.dataSource = self; table.delegate = self
     table.target = self; table.doubleAction = #selector(executeSelected)
-    table.setAccessibilityLabel("候補")
+    table.setAccessibilityLabel(L("候補"))
     table.execute = { [weak self] in self?.executeSelected() }
     table.dismiss = { [weak self] in self?.close() }
     scroll.documentView = table
-    let hint = NSTextField(labelWithString: "↑↓ 選択    ↩ 実行    esc 閉じる")
+    let hint = NSTextField(labelWithString: L("↑↓ 選択    ↩ 実行    esc 閉じる"))
     for text in [hint, count, empty] {
       text.font = .systemFont(ofSize: 11)
       text.textColor = .secondaryLabelColor
@@ -117,14 +117,14 @@ import CoveCore
     }
     if allowPaths, query.hasPrefix("/") || query.hasPrefix("~/") {
       let url = URL(fileURLWithPath: NSString(string: query).expandingTildeInPath).standardizedFileURL
-      matches.insert(PaletteEntry(title: "このパスを開く", detail: url.path, symbol: "folder",
+      matches.insert(PaletteEntry(title: L("このパスを開く"), detail: url.path, symbol: "folder",
         run: { [openPath] in openPath(url) }), at: 0)
     }
     table.reloadData()
     table.selectRowIndexes(matches.isEmpty ? [] : IndexSet(integer: 0), byExtendingSelection: false)
     if !matches.isEmpty { table.scrollRowToVisible(0) }
     empty.isHidden = !matches.isEmpty
-    count.stringValue = "\(matches.count)件"
+    count.stringValue = L("%@件", String(matches.count))
   }
   func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
     guard !textView.hasMarkedText() else { return false }
@@ -186,61 +186,61 @@ extension BrowserWindowController {
     var entries: [PaletteEntry] = []
     if !locationsOnly {
       let commands: [(String, String, String, String, Selector)] = [
-        ("表示を拡大", "⌘+", "plus.magnifyingglass", "zoom size larger", #selector(increaseDisplaySize(_:))),
-        ("表示を縮小", "⌘−", "minus.magnifyingglass", "zoom size smaller", #selector(decreaseDisplaySize(_:))),
-        ("標準の表示サイズ", "⌘0", "1.magnifyingglass", "zoom size reset", #selector(resetDisplaySize(_:))),
-        ("作成日時・更新日時の列を表示", "日時の列で並べ替え可能", "calendar", "date created modified creation 日付 作成日 更新日", #selector(showDateColumns(_:))),
-        ("タイル表示", "⌥⌘2", "square.grid.2x2", "tiles grid thumbnail サムネイル", #selector(showTiles(_:))),
-        ("リスト表示", "⌥⌘1", "list.bullet", "list table", #selector(showList(_:))),
-        ("このフォルダを検索", "⌘F", "magnifyingglass", "search filter 名前", #selector(focusSearch(_:))),
-        ("2ペインを切り替え", "⌘2", "rectangle.split.2x1", "dual pane", #selector(togglePanes(_:))),
-        ("分割方向を切り替え", "左右／上下", "rectangle.split.1x2", "split orientation", #selector(toggleOrientation(_:))),
-        ("情報パネルを切り替え", "⌥⌘I", "sidebar.right", "inspector preview exif", #selector(toggleInspector(_:))),
-        ("サイドバーを切り替え", "⌥⌘S", "sidebar.left", "sidebar", #selector(toggleSidebar(_:))),
-        ("隠しファイルを切り替え", "⇧⌘.", "eye", "hidden", #selector(toggleHidden(_:))),
-        ("再読み込み", "⌘R", "arrow.clockwise", "refresh reload", #selector(refresh(_:))),
-        ("親フォルダ", "⌘↑", "arrow.up", "parent up", #selector(parentFolder(_:))),
-        ("新規タブ", "⌘T", "plus.square", "new tab", #selector(newTab(_:))),
-        ("閉じたタブを復元", "⇧⌘T", "arrow.uturn.backward", "restore tab", #selector(restoreTab(_:))),
-        ("お気に入りを切り替え", "⇧⌘D", "star", "favorite bookmark", #selector(addFavorite(_:))),
-        ("お気に入りフォルダを追加…", "フォルダを選択", "folder.badge.plus", "favorite add folder", #selector(chooseFavoriteFolders(_:))),
-        ("現在の状態をワークスペースに保存…", "⇧⌘S", "rectangle.3.group", "workspace save", #selector(saveWorkspace(_:))),
-        ("直前の配置に戻す", "ワークスペース切替を戻す", "arrow.uturn.backward", "workspace undo", #selector(restorePreviousWorkspace(_:))),
-        ("フォルダ統計…", "⇧⌘I", "chart.bar", "statistics size 容量", #selector(showStatistics(_:))),
-        ("操作履歴…", "⇧⌘H", "clock", "history log", #selector(showHistory(_:))),
+        (L("表示を拡大"), "⌘+", "plus.magnifyingglass", "zoom size larger", #selector(increaseDisplaySize(_:))),
+        (L("表示を縮小"), "⌘−", "minus.magnifyingglass", "zoom size smaller", #selector(decreaseDisplaySize(_:))),
+        (L("標準の表示サイズ"), "⌘0", "1.magnifyingglass", "zoom size reset", #selector(resetDisplaySize(_:))),
+        (L("作成日時・更新日時の列を表示"), L("日時の列で並べ替え可能"), "calendar", "date created modified creation 日付 作成日 更新日", #selector(showDateColumns(_:))),
+        (L("タイル表示"), "⌥⌘2", "square.grid.2x2", "tiles grid thumbnail サムネイル", #selector(showTiles(_:))),
+        (L("リスト表示"), "⌥⌘1", "list.bullet", "list table", #selector(showList(_:))),
+        (L("このフォルダを検索"), "⌘F", "magnifyingglass", "search filter 名前", #selector(focusSearch(_:))),
+        (L("2ペインを切り替え"), "⌘2", "rectangle.split.2x1", "dual pane", #selector(togglePanes(_:))),
+        (L("分割方向を切り替え"), L("左右／上下"), "rectangle.split.1x2", "split orientation", #selector(toggleOrientation(_:))),
+        (L("情報パネルを切り替え"), "⌥⌘I", "sidebar.right", "inspector preview exif", #selector(toggleInspector(_:))),
+        (L("サイドバーを切り替え"), "⌥⌘S", "sidebar.left", "sidebar", #selector(toggleSidebar(_:))),
+        (L("隠しファイルを切り替え"), "⇧⌘.", "eye", "hidden", #selector(toggleHidden(_:))),
+        (L("再読み込み"), "⌘R", "arrow.clockwise", "refresh reload", #selector(refresh(_:))),
+        (L("親フォルダ"), "⌘↑", "arrow.up", "parent up", #selector(parentFolder(_:))),
+        (L("新規タブ"), "⌘T", "plus.square", "new tab", #selector(newTab(_:))),
+        (L("閉じたタブを復元"), "⇧⌘T", "arrow.uturn.backward", "restore tab", #selector(restoreTab(_:))),
+        (L("お気に入りを切り替え"), "⇧⌘D", "star", "favorite bookmark", #selector(addFavorite(_:))),
+        (L("お気に入りフォルダを追加…"), L("フォルダを選択"), "folder.badge.plus", "favorite add folder", #selector(chooseFavoriteFolders(_:))),
+        (L("現在の状態をワークスペースに保存…"), "⇧⌘S", "rectangle.3.group", "workspace save", #selector(saveWorkspace(_:))),
+        (L("直前の配置に戻す"), L("ワークスペース切替を戻す"), "arrow.uturn.backward", "workspace undo", #selector(restorePreviousWorkspace(_:))),
+        (L("フォルダ統計…"), "⇧⌘I", "chart.bar", "statistics size 容量", #selector(showStatistics(_:))),
+        (L("操作履歴…"), "⇧⌘H", "clock", "history log", #selector(showHistory(_:))),
         ("Quick Look", "Space", "eye", "preview プレビュー", #selector(quickLook(_:))),
-        ("絶対パスをコピー", "⌥⌘C", "doc.on.clipboard", "copy path", #selector(copyPaths(_:))),
-        ("対向ペインへコピー", "F5", "doc.on.doc", "copy transfer", #selector(copyToOther(_:))),
-        ("新規フォルダ…", "⇧⌘N", "folder.badge.plus", "new folder", #selector(newFolder(_:))),
+        (L("絶対パスをコピー"), "⌥⌘C", "doc.on.clipboard", "copy path", #selector(copyPaths(_:))),
+        (L("対向ペインへコピー"), "F5", "doc.on.doc", "copy transfer", #selector(copyToOther(_:))),
+        (L("新規フォルダ…"), "⇧⌘N", "folder.badge.plus", "new folder", #selector(newFolder(_:))),
       ]
       for (title, detail, symbol, keywords, selector) in commands {
         let item = NSMenuItem(title: title, action: selector, keyEquivalent: "")
         guard validateMenuItem(item) else { continue }
-        entries.append(PaletteEntry(title: title, detail: "操作 ・ " + detail, symbol: symbol, keywords: keywords,
+        entries.append(PaletteEntry(title: title, detail: L("操作 ・ ") + detail, symbol: symbol, keywords: keywords,
           run: { [weak self] in
             guard let self, self.validateMenuItem(item) else { NSSound.beep(); return }
             NSApp.sendAction(selector, to: self, from: item)
           }))
       }
-      for (title, tag) in [("表示密度：コンパクト", 24), ("表示密度：標準", 30), ("表示密度：ゆったり", 38)] {
-        entries.append(PaletteEntry(title: title, detail: "リスト行・タイルのサイズ", symbol: "rectangle.grid.1x2",
+      for (title, tag) in [(L("表示密度：コンパクト"), 24), (L("表示密度：標準"), 30), (L("表示密度：ゆったり"), 38)] {
+        entries.append(PaletteEntry(title: title, detail: L("リスト行・タイルのサイズ"), symbol: "rectangle.grid.1x2",
           keywords: "density size", run: { [weak self] in
             let item = NSMenuItem(); item.tag = tag; self?.setDensity(item)
           }))
       }
-      for (tag, title) in ["システムに合わせる", "ライト", "ダーク"].enumerated() {
-        entries.append(PaletteEntry(title: "外観：" + title, detail: "Coveの外観", symbol: "circle.lefthalf.filled",
+      for (tag, title) in [L("システムに合わせる"), L("ライト"), L("ダーク")].enumerated() {
+        entries.append(PaletteEntry(title: L("外観：") + title, detail: L("Coveの外観"), symbol: "circle.lefthalf.filled",
           keywords: "appearance theme " + ["system", "light", "dark"][tag], run: { [weak self] in
             let item = NSMenuItem(); item.tag = tag; self?.setAppearance(item)
           }))
       }
       for kind in FileKindFilter.allCases {
-        entries.append(PaletteEntry(title: kind == .all ? "種類フィルターを解除" : "\(kind.title)だけ表示",
-          detail: "種類フィルター ・ " + activePane.url.lastPathComponent, symbol: "line.3.horizontal.decrease.circle",
+        entries.append(PaletteEntry(title: kind == .all ? L("種類フィルターを解除") : L("%@だけ表示", L(kind.title)),
+          detail: L("種類フィルター ・ ") + activePane.url.lastPathComponent, symbol: "line.3.horizontal.decrease.circle",
           keywords: "filter " + kind.rawValue, run: { [weak self] in self?.activePane.setKindFilter(kind) }))
       }
       for workspace in StateStore.shared.state.workspaces ?? [] where !busy {
-        entries.append(PaletteEntry(title: workspace.name, detail: "ワークスペース ・ \(workspace.dualPane ? 2 : 1)ペイン",
+        entries.append(PaletteEntry(title: workspace.name, detail: L("ワークスペース ・ %@ペイン", workspace.dualPane ? "2" : "1"),
           symbol: "rectangle.3.group", keywords: "workspace", run: { [weak self] in self?.restoreWorkspace(workspace) }))
       }
     }
@@ -253,19 +253,19 @@ extension BrowserWindowController {
     }
     for path in StateStore.shared.state.favorites {
       let url = URL(fileURLWithPath: path)
-      location(url, title: url.lastPathComponent, symbol: "star", category: "お気に入り")
+      location(url, title: url.lastPathComponent, symbol: "star", category: L("お気に入り"))
     }
     for path in StateStore.shared.state.recent {
       let url = URL(fileURLWithPath: path)
-      location(url, title: url.lastPathComponent.isEmpty ? "/" : url.lastPathComponent, symbol: "clock", category: "最近のフォルダ")
+      location(url, title: url.lastPathComponent.isEmpty ? "/" : url.lastPathComponent, symbol: "clock", category: L("最近のフォルダ"))
     }
     for row in sidebar.rows {
-      if let url = row.url { location(url, title: row.title, symbol: row.symbol, category: "場所") }
+      if let url = row.url { location(url, title: row.title, symbol: row.symbol, category: L("場所")) }
     }
     for pane in panes {
-      for tab in pane.tabs { location(tab.url, title: tab.url.lastPathComponent, symbol: "folder", category: "開いているタブ") }
+      for tab in pane.tabs { location(tab.url, title: tab.url.lastPathComponent, symbol: "folder", category: L("開いているタブ")) }
     }
-    let controller = CommandPalette(title: locationsOnly ? "フォルダへ移動" : "コマンドと場所", entries: entries,
+    let controller = CommandPalette(title: locationsOnly ? L("フォルダへ移動") : L("コマンドと場所"), entries: entries,
       allowPaths: true, openPath: { [weak self] in self?.activePane.navigate($0) })
     palette = controller
     controller.present(relativeTo: window)

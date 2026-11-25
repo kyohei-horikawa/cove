@@ -32,7 +32,8 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     table.delegate = self
     table.target = self
     table.action = #selector(go)
-    table.setAccessibilityLabel("場所")
+    table.registerForDraggedTypes([.fileURL])
+    table.setAccessibilityLabel(L("場所"))
     scroll.documentView = table
     view.addSubview(scroll)
     NSLayoutConstraint.activate([
@@ -46,20 +47,20 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
   func refresh() {
     let home = FileManager.default.homeDirectoryForCurrentUser
     rows = [
-      Row(title: "よく使う項目", symbol: "", url: nil), Row(title: "ホーム", symbol: "house", url: home),
+      Row(title: L("よく使う項目"), symbol: "", url: nil), Row(title: L("ホーム"), symbol: "house", url: home),
     ]
     for (name, folder, symbol) in [
-      ("デスクトップ", "Desktop", "menubar.dock.rectangle"), ("書類", "Documents", "doc"),
-      ("ダウンロード", "Downloads", "arrow.down.circle"), ("ピクチャ", "Pictures", "photo.on.rectangle"),
+      (L("デスクトップ"), "Desktop", "menubar.dock.rectangle"), (L("書類"), "Documents", "doc"),
+      (L("ダウンロード"), "Downloads", "arrow.down.circle"), (L("ピクチャ"), "Pictures", "photo.on.rectangle"),
     ] {
       rows.append(Row(title: name, symbol: symbol, url: home.appendingPathComponent(folder)))
     }
-    rows.append(Row(title: "お気に入り", symbol: "", url: nil, offersFavoriteAddition: true))
+    rows.append(Row(title: L("お気に入り"), symbol: "", url: nil, offersFavoriteAddition: true))
     for path in StateStore.shared.state.favorites {
       let url = URL(fileURLWithPath: path)
       rows.append(Row(title: url.lastPathComponent.isEmpty ? "/" : url.lastPathComponent, symbol: "star", url: url))
     }
-    rows.append(Row(title: "場所", symbol: "", url: nil))
+    rows.append(Row(title: L("場所"), symbol: "", url: nil))
     for volume in FileManager.default.mountedVolumeURLs(
       includingResourceValuesForKeys: [.volumeNameKey, .volumeIsInternalKey],
       options: [.skipHiddenVolumes]) ?? []
@@ -72,7 +73,7 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
         ))
     }
     if !StateStore.shared.state.recent.isEmpty {
-      rows.append(Row(title: "最近のフォルダ", symbol: "", url: nil))
+      rows.append(Row(title: L("最近のフォルダ"), symbol: "", url: nil))
       for path in StateStore.shared.state.recent.prefix(6) {
         let url = URL(fileURLWithPath: path)
         rows.append(
@@ -101,7 +102,8 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
       text.font = .systemFont(ofSize: 11, weight: .semibold)
       text.textColor = .secondaryLabelColor
       if data.offersFavoriteAddition {
-        let add = symbolButton("plus", "お気に入りフォルダを追加", target: self, action: #selector(addFavoriteFolder))
+        text.toolTip = L("フォルダをここへドロップして追加")
+        let add = symbolButton("plus", L("お気に入りフォルダを追加"), target: self, action: #selector(addFavoriteFolder))
         add.bezelStyle = .inline
         add.showsBorderOnlyWhileMouseInside = true
         add.symbolConfiguration = .init(pointSize: 11, weight: .medium)
@@ -142,4 +144,35 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     if rows.indices.contains(i), let url = rows[i].url { owner?.activePane.navigate(url) }
   }
   @objc private func addFavoriteFolder() { owner?.chooseFavoriteFolders(nil) }
+
+  private var favoriteDropRows: ClosedRange<Int>? {
+    guard let first = rows.firstIndex(where: { $0.offersFavoriteAddition }) else { return nil }
+    let end = rows[(first + 1)...].firstIndex(where: { $0.url == nil }) ?? rows.count
+    return first...end
+  }
+  func tableView(_ tableView: NSTableView, validateDrop info: any NSDraggingInfo,
+                 proposedRow row: Int, proposedDropOperation operation: NSTableView.DropOperation) -> NSDragOperation {
+    guard let range = favoriteDropRows,
+          favoriteDropURLs(info.draggingPasteboard, sourceOperations: info.draggingSourceOperationMask,
+            row: row, operation: operation) != nil else { return [] }
+    tableView.setDropRow(range.upperBound, dropOperation: .above)
+    return .copy
+  }
+  func favoriteDropURLs(_ pasteboard: NSPasteboard, sourceOperations: NSDragOperation,
+                       row: Int, operation: NSTableView.DropOperation) -> [URL]? {
+    guard let range = favoriteDropRows, range.contains(row),
+          operation == .above || row < range.upperBound,
+          sourceOperations.contains(.copy),
+          let urls = pasteboard.readObjects(forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty else { return nil }
+    return urls
+  }
+  func tableView(_ tableView: NSTableView, acceptDrop info: any NSDraggingInfo,
+                 row: Int, dropOperation: NSTableView.DropOperation) -> Bool {
+    guard let owner,
+          let urls = favoriteDropURLs(info.draggingPasteboard, sourceOperations: info.draggingSourceOperationMask,
+            row: row, operation: dropOperation) else { return false }
+    owner.addFavoriteFolders(urls)
+    return true
+  }
 }

@@ -23,6 +23,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   var statusDismissTask: Task<Void, Never>?
   let operationSpinner = NSProgressIndicator()
   var busy = false
+  var favoriteValidationCount = 0
   var operationTask: Task<Void, Never>?
   var previewURLs: [URL] = []
   var volumeObservers: [NSObjectProtocol] = []
@@ -196,7 +197,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   func windowWillClose(_ notification: Notification) { saveState() }
   func windowShouldClose(_ sender: NSWindow) -> Bool {
     if busy {
-      status("ファイル操作完了後にウィンドウを閉じてください")
+      status(L("ファイル操作完了後にウィンドウを閉じてください"))
       NSSound.beep()
       return false
     }
@@ -222,8 +223,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   func showError(_ error: any Error) {
     let a = NSAlert()
     a.alertStyle = .warning
-    a.messageText = "操作を完了できません"
-    a.informativeText = error.localizedDescription
+    a.messageText = L("操作を完了できません")
+    a.informativeText = errorText(error)
     a.addButton(withTitle: "OK")
     a.runModal()
   }
@@ -233,14 +234,14 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     a.messageText = title
     a.informativeText = details
     a.addButton(withTitle: button)
-    a.addButton(withTitle: "キャンセル")
+    a.addButton(withTitle: L("キャンセル"))
     return a.runModal() == .alertFirstButtonReturn
   }
   func prompt(_ title: String, value: String = "") -> String? {
     let a = NSAlert()
     a.messageText = title
-    a.addButton(withTitle: "実行")
-    a.addButton(withTitle: "キャンセル")
+    a.addButton(withTitle: L("実行"))
+    a.addButton(withTitle: L("キャンセル"))
     let field = NSTextField(string: value)
     field.frame = NSRect(x: 0, y: 0, width: 320, height: 24)
     a.accessoryView = field
@@ -261,9 +262,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       guard let self else { return }
       do {
         try await work()
-        status("完了: " + label)
-      } catch is CancellationError { status("操作をキャンセルしました") } catch {
-        status("中断: " + error.localizedDescription)
+        status(L("完了: ") + label)
+      } catch is CancellationError { status(L("操作をキャンセルしました")) } catch {
+        status(L("中断: ") + errorText(error))
         showError(error)
       }
       busy = false
@@ -279,7 +280,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     panel.canChooseDirectories = true
     panel.canChooseFiles = false
     panel.directoryURL = activePane.url
-    panel.prompt = "開く"
+    panel.prompt = L("開く")
     if panel.runModal() == .OK, let url = panel.url { activePane.navigate(url) }
   }
   @objc func openSelected(_ sender: Any?) { activePane.openSelected() }
@@ -291,7 +292,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     panel.canChooseDirectories = false
     panel.allowedContentTypes = [.applicationBundle]
     panel.directoryURL = URL(fileURLWithPath: "/Applications")
-    panel.prompt = "このアプリで開く"
+    panel.prompt = L("このアプリで開く")
     if panel.runModal() == .OK, let app = panel.url {
       NSWorkspace.shared.open(urls, withApplicationAt: app, configuration: .init()) {
         [weak self] _, error in
@@ -300,45 +301,45 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     }
   }
   @objc func newFolder(_ sender: Any?) {
-    guard !busy, let name = prompt("新規フォルダ", value: "新しいフォルダ") else { return }
+    guard !busy, let name = prompt(L("新規フォルダ"), value: L("新しいフォルダ")) else { return }
     do { try FileOperations.validateName(name) } catch {
       showError(error)
       return
     }
     let dest = activePane.url.appendingPathComponent(name)
     let ops = operations
-    runOperation("フォルダを作成") { try await ops.createFolder(at: dest) }
+    runOperation(L("フォルダを作成")) { try await ops.createFolder(at: dest) }
   }
   @objc func renameSelected(_ sender: Any?) {
     guard !busy, let selected = activePane.selection.first, activePane.selection.count == 1,
-      let name = prompt("名前を変更", value: selected.name)
+      let name = prompt(L("名前を変更"), value: selected.name)
     else { return }
     do { try FileOperations.validateName(name) } catch {
       showError(error)
       return
     }
     let ops = operations
-    runOperation("名前を変更") { _ = try await ops.rename(selected.url, to: name) }
+    runOperation(L("名前を変更")) { _ = try await ops.rename(selected.url, to: name) }
   }
   @objc func trashSelected(_ sender: Any?) {
     let urls = activePane.selection.map(\.url)
     guard !busy, !urls.isEmpty,
       confirm(
-        "\(urls.count)項目をゴミ箱に入れますか？",
-        urls.prefix(5).map(\.lastPathComponent).joined(separator: "\n"), button: "ゴミ箱に入れる")
+        L("%@項目をゴミ箱に入れますか？", String(urls.count)),
+        urls.prefix(5).map(\.lastPathComponent).joined(separator: "\n"), button: L("ゴミ箱に入れる"))
     else { return }
     let ops = operations
-    runOperation("ゴミ箱へ移動") { for url in urls { try await ops.trash(url) } }
+    runOperation(L("ゴミ箱へ移動")) { for url in urls { try await ops.trash(url) } }
   }
   @objc func undoOperation(_ sender: Any?) {
     let ops = operations
-    runOperation("直前の安全な操作を取り消す") { _ = try await ops.undo() }
+    runOperation(L("直前の安全な操作を取り消す")) { _ = try await ops.undo() }
   }
   @objc func duplicateSelected(_ sender: Any?) {
     let urls = activePane.selection.map(\.url)
     guard !urls.isEmpty, !busy else { return }
     let ops = operations
-    runOperation("複製して検証中") {
+    runOperation(L("複製して検証中")) {
       for source in urls {
         let stem = source.deletingPathExtension().lastPathComponent
         let ext = source.pathExtension
@@ -354,7 +355,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     let text = selected.isEmpty ? activePane.url.path : selected.joined(separator: "\n")
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(text, forType: .string)
-    status("絶対パスをコピーしました")
+    status(L("絶対パスをコピーしました"))
   }
   @objc func pasteFiles(_ sender: Any?) {
     guard
@@ -382,13 +383,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     guard !busy, !sources.isEmpty else { return }
     if moving
       && !confirm(
-        "\(sources.count)ファイルを移動しますか？",
-        "保存先: \(destination.path)\nコピーを検証した後、移動元をゴミ箱へ入れます。フォルダの移動は未対応です。", button: "検証して移動")
+        L("%@ファイルを移動しますか？", String(sources.count)),
+        L("保存先: %@\nコピーを検証した後、移動元をゴミ箱へ入れます。フォルダの移動は未対応です。", destination.path), button: L("検証して移動"))
     {
       return
     }
     let ops = operations
-    runOperation(moving ? "移動と検証中" : "コピーと検証中") {
+    runOperation(moving ? L("移動と検証中") : L("コピーと検証中")) {
       for source in sources {
         let target = destination.appendingPathComponent(source.lastPathComponent)
         if moving {
@@ -468,7 +469,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     }
     activePane.table.sizeLastColumnToFit()
     saveState()
-    status("作成日時・更新日時の列を表示しました。列見出しのクリックで並べ替えできます")
+    status(L("作成日時・更新日時の列を表示しました。列見出しのクリックで並べ替えできます"))
   }
   @objc func increaseDisplaySize(_ sender: Any?) {
     guard let height = [24.0, 30.0, 38.0].first(where: { $0 > Double(activePane.table.rowHeight) }) else { return }
@@ -497,10 +498,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     let store = StateStore.shared
     if store.state.favorites.contains(path) {
       store.state.favorites.removeAll { $0 == path }
-      status("お気に入りから削除しました")
+      status(L("お気に入りから削除しました"))
     } else {
       store.state.favorites.append(path)
-      status("お気に入りへ追加しました")
+      status(L("お気に入りへ追加しました"))
     }
     store.save()
     sidebar.refresh()
@@ -509,8 +510,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   @objc func chooseFavoriteFolders(_ sender: Any?) {
     guard let window else { return }
     let panel = NSOpenPanel()
-    panel.title = "お気に入りに追加するフォルダを選択"
-    panel.prompt = "追加"
+    panel.title = L("お気に入りに追加するフォルダを選択")
+    panel.prompt = L("追加")
     panel.canChooseDirectories = true
     panel.canChooseFiles = false
     panel.allowsMultipleSelection = true
@@ -520,10 +521,19 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       self?.addFavoriteFolders(panel.urls)
     }
   }
-  private func addFavoriteFolders(_ urls: [URL]) {
+  func addFavoriteFolders(_ urls: [URL]) {
+    favoriteValidationCount += 1
+    Task { [weak self] in
+      let result = await Task.detached(priority: .utility) { FavoriteFolders.validate(urls) }.value
+      guard let self else { return }
+      defer { favoriteValidationCount -= 1 }
+      storeFavoriteFolders(result)
+    }
+  }
+  private func storeFavoriteFolders(_ result: FavoriteFolders) {
     let store = StateStore.shared
     var added = 0
-    for url in urls {
+    for url in result.urls {
       let path = url.standardizedFileURL.path
       if !store.state.favorites.contains(path) {
         store.state.favorites.append(path)
@@ -533,37 +543,41 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     store.save()
     sidebar.refresh()
     updateToolbar()
-    status(added == 0 ? "選んだフォルダはすでにお気に入りに登録されています" : "\(added)個のフォルダをお気に入りに追加しました")
+    let message = added > 0 ? L("%@個のフォルダをお気に入りに追加しました", String(added))
+      : result.urls.isEmpty ? L("フォルダのみ追加できます。リンクは追加できません。")
+      : L("選んだフォルダはすでにお気に入りに登録されています")
+    status(message + (result.rejectedCount > 0 ? " · " + L("%@件をスキップしました", String(result.rejectedCount)) : ""))
   }
   @objc func showStatistics(_ sender: Any?) {
     let folder = activePane.url
-    status("フォルダ容量を計算中…")
+    status(L("フォルダ容量を計算中…"))
     Task {
       do {
         let stats = try await DirectoryService().statistics(at: folder)
         let alert = NSAlert()
-        alert.messageText = folder.lastPathComponent + " の統計"
+        alert.messageText = folder.lastPathComponent + L(" の統計")
         alert.informativeText =
-          "\(stats.files.formatted())ファイル ・ \(stats.folders.formatted())フォルダ\n合計 \(ByteCountFormatter.string(fromByteCount: stats.bytes, countStyle: .file))\n"
+          L("%@ファイル ・ %@フォルダ\n合計 %@\n", stats.files.formatted(), stats.folders.formatted(), ByteCountFormatter.string(fromByteCount: stats.bytes, countStyle: .file))
           + stats.countsByExtension.sorted { $0.key < $1.key }.prefix(20).map {
             "\($0.key.uppercased()): \($0.value)"
           }.joined(separator: "\n")
-          + (stats.inaccessible.isEmpty ? "" : "\n読取不可: \(stats.inaccessible.count)件")
+          + (stats.inaccessible.isEmpty ? "" : L("\n読取不可: %@件", String(stats.inaccessible.count)))
         alert.runModal()
-        status("集計完了")
+        status(L("集計完了"))
       } catch { showError(error) }
     }
   }
   @objc func showHistory(_ sender: Any?) {
     let path = StateStore.shared.directory.appendingPathComponent("operations.jsonl")
+    let emptyHistory = L("操作履歴はまだありません。")
     Task {
       let text = await Task.detached {
-        (try? String(contentsOf: path, encoding: .utf8)) ?? "操作履歴はまだありません。"
+        (try? String(contentsOf: path, encoding: .utf8)) ?? emptyHistory
       }.value
       let win = NSWindow(
         contentRect: NSRect(x: 0, y: 0, width: 800, height: 480),
         styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-      win.title = "Cove — 操作履歴"
+      win.title = L("Cove — 操作履歴")
       win.isReleasedWhenClosed = false
       let scroll = NSScrollView()
       scroll.hasVerticalScroller = true
@@ -693,13 +707,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     willBeInsertedIntoToolbar flag: Bool
   ) -> NSToolbarItem? {
     let definitions: [String: (String, String, String, Selector, Bool)] = [
-      "sidebar": ("サイドバー", "sidebar.left", "サイドバー ⌥⌘S", #selector(toggleSidebar(_:)), true),
-      "folder": ("新規フォルダ", "folder.badge.plus", "新規フォルダ ⇧⌘N", #selector(newFolder(_:)), false),
-      "favorite": ("お気に入り", "star", "お気に入りに追加／解除 ⇧⌘D", #selector(addFavorite(_:)), true),
-      "transfer": ("対向ペインへコピー", "square.on.square", "対向ペインへコピー F5", #selector(copyToOther(_:)), false),
+      "sidebar": (L("サイドバー"), "sidebar.left", L("サイドバー ⌥⌘S"), #selector(toggleSidebar(_:)), true),
+      "folder": (L("新規フォルダ"), "folder.badge.plus", L("新規フォルダ ⇧⌘N"), #selector(newFolder(_:)), false),
+      "favorite": (L("お気に入り"), "star", L("お気に入りに追加／解除 ⇧⌘D"), #selector(addFavorite(_:)), true),
+      "transfer": (L("対向ペインへコピー"), "square.on.square", L("対向ペインへコピー F5"), #selector(copyToOther(_:)), false),
       "preview": ("Quick Look", "viewfinder", "Quick Look · Space", #selector(quickLook(_:)), false),
-      "panes": ("2ペイン", "rectangle.split.2x1", "1／2ペイン切替 ⌘2", #selector(togglePanes(_:)), true),
-      "inspector": ("情報パネル", "info.circle", "情報パネル ⌥⌘I", #selector(toggleInspector(_:)), true),
+      "panes": (L("2ペイン"), "rectangle.split.2x1", L("1／2ペイン切替 ⌘2"), #selector(togglePanes(_:)), true),
+      "inspector": (L("情報パネル"), "info.circle", L("情報パネル ⌥⌘I"), #selector(toggleInspector(_:)), true),
     ]
     guard let (label, symbol, help, action, toggles) = definitions[id.rawValue] else { return nil }
     let item = NSToolbarItem(itemIdentifier: id)

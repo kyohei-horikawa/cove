@@ -10,7 +10,7 @@ import AppKit
     withExtendedLifetime(delegate) {}
   }
 }
-@MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
+@MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   var browser: BrowserWindowController!
   func applicationDidFinishLaunching(_ notification: Notification) {
     if let name = StateStore.shared.state.appearance {
@@ -33,7 +33,7 @@ import AppKit
   }
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     if browser?.busy == true {
-      browser.status("ファイル操作完了後に終了してください")
+      browser.status(L("ファイル操作完了後に終了してください"))
       NSSound.beep()
       return .terminateCancel
     }
@@ -61,89 +61,101 @@ import AppKit
       menu.addItem(item)
     }
     let app = menu("Cove")
-    add(app, "Coveについて", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), target: NSApp)
+    add(app, L("Coveについて"), #selector(NSApplication.orderFrontStandardAboutPanel(_:)), target: NSApp)
     app.addItem(.separator())
-    add(app, "Coveを隠す", #selector(NSApplication.hide(_:)), "h", target: NSApp)
+    add(app, L("Coveを隠す"), #selector(NSApplication.hide(_:)), "h", target: NSApp)
     add(
-      app, "ほかを隠す", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option],
+      app, L("ほかを隠す"), #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option],
       target: NSApp)
     app.addItem(.separator())
-    add(app, "Coveを終了", #selector(NSApplication.terminate(_:)), "q", target: NSApp)
-    let file = menu("ファイル")
-    add(file, "フォルダを開く…", #selector(BrowserWindowController.openFolder(_:)), "o")
+    add(app, L("Coveを終了"), #selector(NSApplication.terminate(_:)), "q", target: NSApp)
+    let file = menu(L("ファイル"))
+    add(file, L("フォルダを開く…"), #selector(BrowserWindowController.openFolder(_:)), "o")
     add(
-      file, "開く", #selector(BrowserWindowController.openSelected(_:)),
+      file, L("開く"), #selector(BrowserWindowController.openSelected(_:)),
       String(UnicodeScalar(NSDownArrowFunctionKey)!), .command)
-    add(file, "新規フォルダ…", #selector(BrowserWindowController.newFolder(_:)), "n", [.command, .shift])
+    add(file, L("新規フォルダ…"), #selector(BrowserWindowController.newFolder(_:)), "n", [.command, .shift])
     file.addItem(.separator())
-    add(file, "新規タブ", #selector(BrowserWindowController.newTab(_:)), "t")
-    add(file, "タブを閉じる", #selector(BrowserWindowController.closeTab(_:)), "w")
+    add(file, L("新規タブ"), #selector(BrowserWindowController.newTab(_:)), "t")
+    add(file, L("タブを閉じる"), #selector(BrowserWindowController.closeTab(_:)), "w")
     add(
-      file, "閉じたタブを復元", #selector(BrowserWindowController.restoreTab(_:)), "t", [.command, .shift])
+      file, L("閉じたタブを復元"), #selector(BrowserWindowController.restoreTab(_:)), "t", [.command, .shift])
     file.addItem(.separator())
-    add(file, "複製", #selector(BrowserWindowController.duplicateSelected(_:)), "d")
-    add(file, "名前を変更…", #selector(BrowserWindowController.renameSelected(_:)))
+    add(file, L("複製"), #selector(BrowserWindowController.duplicateSelected(_:)), "d")
+    add(file, L("名前を変更…"), #selector(BrowserWindowController.renameSelected(_:)))
     add(
-      file, "ゴミ箱に入れる…", #selector(BrowserWindowController.trashSelected(_:)),
+      file, L("ゴミ箱に入れる…"), #selector(BrowserWindowController.trashSelected(_:)),
       String(UnicodeScalar(NSDeleteCharacter)!), .command)
-    let edit = menu("編集")
-    add(edit, "ファイル操作を取り消す", #selector(BrowserWindowController.undoOperation(_:)), "z")
+    let edit = menu(L("編集"))
+    add(edit, L("ファイル操作を取り消す"), #selector(BrowserWindowController.undoOperation(_:)), "z")
     edit.addItem(.separator())
     for (title, selector, key) in [
-      ("カット", #selector(NSText.cut(_:)), "x"), ("コピー", #selector(NSText.copy(_:)), "c"),
-      ("ペースト", #selector(NSText.paste(_:)), "v"), ("すべて選択", #selector(NSText.selectAll(_:)), "a"),
+      (L("カット"), #selector(NSText.cut(_:)), "x"), (L("コピー"), #selector(NSText.copy(_:)), "c"),
+      (L("ペースト"), #selector(NSText.paste(_:)), "v"), (L("すべて選択"), #selector(NSText.selectAll(_:)), "a"),
     ] {
       let item = NSMenuItem(title: title, action: selector, keyEquivalent: key)
       item.target = nil
       edit.addItem(item)
     }
     add(
-      edit, "絶対パスをコピー", #selector(BrowserWindowController.copyPaths(_:)), "c", [.command, .option])
+      edit, L("絶対パスをコピー"), #selector(BrowserWindowController.copyPaths(_:)), "c", [.command, .option])
     add(
-      edit, "コピーした項目を移動…", #selector(BrowserWindowController.pasteAndMove(_:)), "v",
+      edit, L("コピーした項目を移動…"), #selector(BrowserWindowController.pasteAndMove(_:)), "v",
       [.command, .option])
     edit.addItem(.separator())
     add(
-      edit, "対向ペインへコピー", #selector(BrowserWindowController.copyToOther(_:)),
+      edit, L("対向ペインへコピー"), #selector(BrowserWindowController.copyToOther(_:)),
       String(UnicodeScalar(NSF5FunctionKey)!), [])
     add(
-      edit, "対向ペインへ移動…", #selector(BrowserWindowController.moveToOther(_:)),
+      edit, L("対向ペインへ移動…"), #selector(BrowserWindowController.moveToOther(_:)),
       String(UnicodeScalar(NSF6FunctionKey)!), [])
-    let view = menu("表示")
-    add(view, "リスト表示", #selector(BrowserWindowController.showList(_:)), "1", [.command, .option])
-    add(view, "タイル表示", #selector(BrowserWindowController.showTiles(_:)), "2", [.command, .option])
+    let view = menu(L("表示"))
+    let languageItem = NSMenuItem(title: L("言語"), action: nil, keyEquivalent: "")
+    let languages = NSMenu(title: L("言語"))
+    for (language, title) in [(AppLanguage.system, L("システムに合わせる")), (.japanese, "日本語"), (.english, "English")] {
+      let item = NSMenuItem(title: title, action: #selector(setLanguage(_:)), keyEquivalent: "")
+      item.target = self
+      item.representedObject = language.rawValue
+      item.state = (StateStore.shared.state.language ?? "system") == language.rawValue ? .on : .off
+      languages.addItem(item)
+    }
+    languageItem.submenu = languages
+    view.addItem(languageItem)
+    view.addItem(.separator())
+    add(view, L("リスト表示"), #selector(BrowserWindowController.showList(_:)), "1", [.command, .option])
+    add(view, L("タイル表示"), #selector(BrowserWindowController.showTiles(_:)), "2", [.command, .option])
     view.addItem(.separator())
     add(view, "Quick Look", #selector(BrowserWindowController.quickLook(_:)), " ", [])
-    add(view, "再読み込み", #selector(BrowserWindowController.refresh(_:)), "r")
-    add(view, "このフォルダを検索", #selector(BrowserWindowController.focusSearch(_:)), "f")
+    add(view, L("再読み込み"), #selector(BrowserWindowController.refresh(_:)), "r")
+    add(view, L("このフォルダを検索"), #selector(BrowserWindowController.focusSearch(_:)), "f")
     add(
-      view, "隠しファイルを表示", #selector(BrowserWindowController.toggleHidden(_:)), ".",
+      view, L("隠しファイルを表示"), #selector(BrowserWindowController.toggleHidden(_:)), ".",
       [.command, .shift])
     view.addItem(.separator())
-    add(view, "2ペイン", #selector(BrowserWindowController.togglePanes(_:)), "2")
-    add(view, "分割方向を切り替え", #selector(BrowserWindowController.toggleOrientation(_:)))
+    add(view, L("2ペイン"), #selector(BrowserWindowController.togglePanes(_:)), "2")
+    add(view, L("分割方向を切り替え"), #selector(BrowserWindowController.toggleOrientation(_:)))
     add(
-      view, "サイドバー", #selector(BrowserWindowController.toggleSidebar(_:)), "s", [.command, .option])
+      view, L("サイドバー"), #selector(BrowserWindowController.toggleSidebar(_:)), "s", [.command, .option])
     add(
-      view, "情報パネル", #selector(BrowserWindowController.toggleInspector(_:)), "i",
+      view, L("情報パネル"), #selector(BrowserWindowController.toggleInspector(_:)), "i",
       [.command, .option])
     add(
-      view, "フォルダ統計…", #selector(BrowserWindowController.showStatistics(_:)), "i",
+      view, L("フォルダ統計…"), #selector(BrowserWindowController.showStatistics(_:)), "i",
       [.command, .shift])
-    add(view, "操作履歴…", #selector(BrowserWindowController.showHistory(_:)), "h", [.command, .shift])
-    let appearanceItem = NSMenuItem(title: "外観", action: nil, keyEquivalent: "")
-    let appearanceMenu = NSMenu(title: "外観")
+    add(view, L("操作履歴…"), #selector(BrowserWindowController.showHistory(_:)), "h", [.command, .shift])
+    let appearanceItem = NSMenuItem(title: L("外観"), action: nil, keyEquivalent: "")
+    let appearanceMenu = NSMenu(title: L("外観"))
     appearanceItem.submenu = appearanceMenu
     view.addItem(appearanceItem)
-    for (i, title) in ["システムに合わせる", "ライト", "ダーク"].enumerated() {
+    for (i, title) in [L("システムに合わせる"), L("ライト"), L("ダーク")].enumerated() {
       let item = NSMenuItem(title: title, action: #selector(BrowserWindowController.setAppearance(_:)), keyEquivalent: "")
       item.tag = i
       item.target = browser
       appearanceMenu.addItem(item)
     }
-    add(view, "作成日時・更新日時の列を表示", #selector(BrowserWindowController.showDateColumns(_:)))
-    let columnsItem = NSMenuItem(title: "カラム", action: nil, keyEquivalent: "")
-    let columns = NSMenu(title: "カラム")
+    add(view, L("作成日時・更新日時の列を表示"), #selector(BrowserWindowController.showDateColumns(_:)))
+    let columnsItem = NSMenuItem(title: L("カラム"), action: nil, keyEquivalent: "")
+    let columns = NSMenu(title: L("カラム"))
     columnsItem.submenu = columns
     view.addItem(columnsItem)
     for column in BrowserColumn.allCases {
@@ -154,50 +166,50 @@ import AppKit
       columns.addItem(item)
     }
     view.addItem(.separator())
-    add(view, "表示を拡大", #selector(BrowserWindowController.increaseDisplaySize(_:)), "+")
+    add(view, L("表示を拡大"), #selector(BrowserWindowController.increaseDisplaySize(_:)), "+")
     // Also accept Command-= on keyboards where + requires Shift.
-    let plusAlias = NSMenuItem(title: "表示を拡大", action: #selector(BrowserWindowController.increaseDisplaySize(_:)), keyEquivalent: "=")
+    let plusAlias = NSMenuItem(title: L("表示を拡大"), action: #selector(BrowserWindowController.increaseDisplaySize(_:)), keyEquivalent: "=")
     plusAlias.target = browser
     plusAlias.keyEquivalentModifierMask = .command
     plusAlias.isHidden = true
     plusAlias.allowsKeyEquivalentWhenHidden = true
     view.addItem(plusAlias)
-    add(view, "表示を縮小", #selector(BrowserWindowController.decreaseDisplaySize(_:)), "-")
-    add(view, "標準の表示サイズ", #selector(BrowserWindowController.resetDisplaySize(_:)), "0")
-    let densityItem = NSMenuItem(title: "表示密度", action: nil, keyEquivalent: "")
-    let density = NSMenu(title: "表示密度")
+    add(view, L("表示を縮小"), #selector(BrowserWindowController.decreaseDisplaySize(_:)), "-")
+    add(view, L("標準の表示サイズ"), #selector(BrowserWindowController.resetDisplaySize(_:)), "0")
+    let densityItem = NSMenuItem(title: L("表示密度"), action: nil, keyEquivalent: "")
+    let density = NSMenu(title: L("表示密度"))
     densityItem.submenu = density
     view.addItem(densityItem)
-    for (name, height) in [("コンパクト", 24), ("標準", 30), ("ゆったり", 38)] {
+    for (name, height) in [(L("コンパクト"), 24), (L("標準"), 30), (L("ゆったり"), 38)] {
       let item = NSMenuItem(
         title: name, action: #selector(BrowserWindowController.setDensity(_:)), keyEquivalent: "")
       item.tag = height
       item.target = browser
       density.addItem(item)
     }
-    let go = menu("移動")
-    add(go, "コマンドと場所…", #selector(BrowserWindowController.showCommandPalette(_:)), "p", [.command, .shift])
-    add(go, "フォルダへ移動…", #selector(BrowserWindowController.showLocationPalette(_:)), "p")
+    let go = menu(L("移動"))
+    add(go, L("コマンドと場所…"), #selector(BrowserWindowController.showCommandPalette(_:)), "p", [.command, .shift])
+    add(go, L("フォルダへ移動…"), #selector(BrowserWindowController.showLocationPalette(_:)), "p")
     go.addItem(.separator())
-    add(go, "パスを入力", #selector(BrowserWindowController.focusPath(_:)), "l")
-    add(go, "戻る", #selector(BrowserWindowController.back(_:)), "[")
-    add(go, "進む", #selector(BrowserWindowController.forward(_:)), "]")
+    add(go, L("パスを入力"), #selector(BrowserWindowController.focusPath(_:)), "l")
+    add(go, L("戻る"), #selector(BrowserWindowController.back(_:)), "[")
+    add(go, L("進む"), #selector(BrowserWindowController.forward(_:)), "]")
     add(
-      go, "親フォルダ", #selector(BrowserWindowController.parentFolder(_:)),
+      go, L("親フォルダ"), #selector(BrowserWindowController.parentFolder(_:)),
       String(UnicodeScalar(NSUpArrowFunctionKey)!), .command)
-    add(go, "ペインを切り替え", #selector(BrowserWindowController.switchPane(_:)), "\t", .control)
+    add(go, L("ペインを切り替え"), #selector(BrowserWindowController.switchPane(_:)), "\t", .control)
     add(
-      go, "お気に入りを切り替え", #selector(BrowserWindowController.addFavorite(_:)), "d", [.command, .shift])
-    add(go, "お気に入りにフォルダを追加…", #selector(BrowserWindowController.chooseFavoriteFolders(_:)))
-    let workspaces = menu("ワークスペース")
+      go, L("お気に入りを切り替え"), #selector(BrowserWindowController.addFavorite(_:)), "d", [.command, .shift])
+    add(go, L("お気に入りにフォルダを追加…"), #selector(BrowserWindowController.chooseFavoriteFolders(_:)))
+    let workspaces = menu(L("ワークスペース"))
     browser.workspaceMenu = workspaces
     workspaces.delegate = browser
     browser.menuNeedsUpdate(workspaces)
-    let window = menu("ウィンドウ")
+    let window = menu(L("ウィンドウ"))
     NSApp.windowsMenu = window
-    add(window, "最小化", #selector(NSWindow.performMiniaturize(_:)), "m", target: browser.window)
-    let help = menu("ヘルプ")
+    add(window, L("最小化"), #selector(NSWindow.performMiniaturize(_:)), "m", target: browser.window)
+    let help = menu(L("ヘルプ"))
     NSApp.helpMenu = help
-    add(help, "Coveについて", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), target: NSApp)
+    add(help, L("Coveについて"), #selector(NSApplication.orderFrontStandardAboutPanel(_:)), target: NSApp)
   }
 }

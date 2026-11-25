@@ -1,12 +1,44 @@
 import AppKit
 
+@MainActor func drawHoverSurface(in rect: NSRect) {
+  NSGraphicsContext.saveGraphicsState()
+  let shadow = NSShadow()
+  shadow.shadowColor = NSColor.black.withAlphaComponent(0.20)
+  shadow.shadowBlurRadius = 3
+  shadow.shadowOffset = NSSize(width: 0, height: -1)
+  shadow.set()
+  NSColor.controlBackgroundColor.setFill()
+  NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5).fill()
+  NSGraphicsContext.restoreGraphicsState()
+}
+
+/// Tracking leaves AppKit's press, disabled, and keyboard-focus behavior intact.
+@MainActor class HoverButton: NSButton {
+  private var hoverArea: NSTrackingArea?
+  private var hovered = false { didSet { needsDisplay = true } }
+  override func updateTrackingAreas() {
+    super.updateTrackingAreas()
+    if let hoverArea { removeTrackingArea(hoverArea) }
+    let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+    addTrackingArea(area)
+    hoverArea = area
+    hovered = window.map { bounds.contains(convert($0.mouseLocationOutsideOfEventStream, from: nil)) } ?? false
+  }
+  override func mouseEntered(with event: NSEvent) { hovered = true }
+  override func mouseExited(with event: NSEvent) { hovered = false }
+  override func draw(_ dirtyRect: NSRect) {
+    if hovered && isEnabled { drawHoverSurface(in: bounds.insetBy(dx: 3, dy: 3)) }
+    super.draw(dirtyRect)
+  }
+}
+
 /// Status feedback should not reserve a second bottom bar or intercept file clicks.
 @MainActor final class StatusNoticeView: NSVisualEffectView {
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
 /// Keep symbol size independent of the toolbar's automatic image scaling.
-@MainActor final class ToolbarIconButton: NSButton {
+@MainActor final class ToolbarIconButton: HoverButton {
   init(symbol: String, label: String, help: String, target: AnyObject, action: Selector,
        toggles: Bool) {
     super.init(frame: NSRect(x: 0, y: 0, width: 32, height: 28))
@@ -70,6 +102,8 @@ import AppKit
   let selectButton: NSButton
   private let selected: Bool
   var paneActive = false { didSet { needsDisplay = true } }
+  private var hoverArea: NSTrackingArea?
+  private var hovered = false { didSet { needsDisplay = true } }
 
   init(name: String, path: String, index: Int, selected: Bool, canClose: Bool,
        target: PaneController) {
@@ -85,13 +119,13 @@ import AppKit
     selectButton.lineBreakMode = .byTruncatingMiddle
     selectButton.toolTip = path
     selectButton.setAccessibilityLabel(name)
-    selectButton.setAccessibilityValue(selected ? "選択中" : "未選択")
+    selectButton.setAccessibilityValue(selected ? L("選択中") : L("未選択"))
     selectButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     selectButton.translatesAutoresizingMaskIntoConstraints = false
     addSubview(selectButton)
     var trailing: NSLayoutXAxisAnchor = trailingAnchor
     if canClose {
-      let close = symbolButton("xmark", "\(name)のタブを閉じる", target: target,
+      let close = symbolButton("xmark", L("%@のタブを閉じる", name), target: target,
                                action: #selector(PaneController.closeTabButton(_:)))
       close.tag = index
       close.bezelStyle = .inline
@@ -123,7 +157,19 @@ import AppKit
 
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+  override func updateTrackingAreas() {
+    super.updateTrackingAreas()
+    if let hoverArea { removeTrackingArea(hoverArea) }
+    let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+    addTrackingArea(area)
+    hoverArea = area
+    hovered = window.map { bounds.contains(convert($0.mouseLocationOutsideOfEventStream, from: nil)) } ?? false
+  }
+  override func mouseEntered(with event: NSEvent) { hovered = true }
+  override func mouseExited(with event: NSEvent) { hovered = false }
+
   override func draw(_ dirtyRect: NSRect) {
+    if hovered { drawHoverSurface(in: bounds.insetBy(dx: 3, dy: 3)) }
     guard selected else { return }
     (paneActive ? NSColor.controlAccentColor.withAlphaComponent(0.10) : NSColor.controlBackgroundColor)
       .setFill()

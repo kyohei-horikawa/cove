@@ -12,6 +12,7 @@ app_path="$PWD/build/Cove.app"
 mkdir -p "$app_path/Contents/MacOS" "$app_path/Contents/Resources"
 cp "$bin_path/Cove" "$app_path/Contents/MacOS/Cove"
 cp "$bin_path/cove-files" "$app_path/Contents/MacOS/cove-files"
+ditto "$bin_path/Cove_Cove.bundle" "$app_path/Contents/Resources/Cove_Cove.bundle"
 cat > "$app_path/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -27,6 +28,8 @@ cat > "$app_path/Contents/Info.plist" <<'PLIST'
 <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>CFBundleDevelopmentRegion</key><string>ja</string>
+<key>CFBundleLocalizations</key><array><string>ja</string><string>en</string></array>
 <key>NSHumanReadableCopyright</key><string>Cove — Personal file manager</string>
 </dict></plist>
 PLIST
