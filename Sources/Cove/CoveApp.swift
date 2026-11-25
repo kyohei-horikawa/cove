@@ -141,14 +141,15 @@ import AppKit
       item.target = browser
       appearanceMenu.addItem(item)
     }
+    add(view, "作成日時・更新日時の列を表示", #selector(BrowserWindowController.showDateColumns(_:)))
     let columnsItem = NSMenuItem(title: "カラム", action: nil, keyEquivalent: "")
     let columns = NSMenu(title: "カラム")
     columnsItem.submenu = columns
     view.addItem(columnsItem)
-    for (i, name) in ["名前", "容量", "種類", "更新日時"].enumerated() {
+    for column in BrowserColumn.allCases {
       let item = NSMenuItem(
-        title: name, action: #selector(BrowserWindowController.toggleColumn(_:)), keyEquivalent: "")
-      item.tag = i
+        title: column.title, action: #selector(BrowserWindowController.toggleColumn(_:)), keyEquivalent: "")
+      item.representedObject = column.rawValue
       item.target = browser
       columns.addItem(item)
     }

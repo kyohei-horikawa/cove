@@ -186,6 +186,7 @@ extension BrowserWindowController {
     var entries: [PaletteEntry] = []
     if !locationsOnly {
       let commands: [(String, String, String, String, Selector)] = [
+        ("作成日時・更新日時の列を表示", "日時の列で並べ替え可能", "calendar", "date created modified creation 日付 作成日 更新日", #selector(showDateColumns(_:))),
         ("タイル表示", "⌥⌘2", "square.grid.2x2", "tiles grid thumbnail サムネイル", #selector(showTiles(_:))),
         ("リスト表示", "⌥⌘1", "list.bullet", "list table", #selector(showList(_:))),
         ("このフォルダを検索", "⌘F", "magnifyingglass", "search filter 名前", #selector(focusSearch(_:))),

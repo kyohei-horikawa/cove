@@ -15,7 +15,7 @@ import CoveCore
 }
 @MainActor
 final class PaneController: NSViewController, NSTableViewDataSource, NSTableViewDelegate,
-  NSSearchFieldDelegate, NSTextFieldDelegate
+  NSSearchFieldDelegate, NSTextFieldDelegate, NSMenuItemValidation
 {
   weak var owner: BrowserWindowController?
   let number: Int
@@ -165,18 +165,17 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
     table.allowsColumnReordering = true
     table.allowsColumnResizing = true
-    let columns: [(String, String, CGFloat)] = [
-      ("name", "名前", 190), ("size", "容量", 85), ("kind", "種類", 75), ("modified", "更新日時", 135),
-    ]
-    for (id, title, width) in columns {
+    for column in BrowserColumn.allCases {
+      let id = column.rawValue
       let c = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))
-      c.title = title
-      c.width = width
-      c.minWidth = id == "name" ? 160 : 60
+      c.title = column.title
+      c.width = column.width
+      c.minWidth = column == .name ? 160 : (column == .modified || column == .created ? 125 : 60)
       c.sortDescriptorPrototype = NSSortDescriptor(key: id, ascending: true)
-      c.isHidden = ["kind", "modified"].contains(id)
+      c.isHidden = ![BrowserColumn.name, .size].contains(column)
       table.addTableColumn(c)
     }
+    table.headerView?.menu = makeColumnMenu()
     table.dataSource = self
     table.delegate = self
     table.target = self
@@ -363,6 +362,32 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       let tab = tabBar.arrangedSubviews[tabIndex]
       tab.scrollToVisible(tab.bounds)
     }
+  }
+  private func makeColumnMenu() -> NSMenu {
+    let menu = NSMenu()
+    for column in BrowserColumn.allCases {
+      let item = NSMenuItem(title: column.title, action: #selector(toggleHeaderColumn(_:)), keyEquivalent: "")
+      item.target = self
+      item.representedObject = column.rawValue
+      menu.addItem(item)
+    }
+    return menu
+  }
+  @objc private func toggleHeaderColumn(_ sender: NSMenuItem) {
+    owner?.activate(self)
+    if let id = sender.representedObject as? String { toggleColumn(id) }
+  }
+  func toggleColumn(_ id: String) {
+    guard id != "name", let column = table.tableColumn(withIdentifier: .init(id)) else { return }
+    column.isHidden.toggle()
+    table.sizeLastColumnToFit()
+    owner?.saveState()
+  }
+  func validateMenuItem(_ item: NSMenuItem) -> Bool {
+    guard let id = item.representedObject as? String,
+          let column = table.tableColumn(withIdentifier: .init(id)) else { return false }
+    item.state = column.isHidden ? .off : .on
+    return id != "name"
   }
   func makeContextMenu() -> NSMenu {
     let menu = NSMenu()
@@ -677,10 +702,14 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       cell.textField?.stringValue =
         e.isDirectory ? "—" : ByteCountFormatter.string(fromByteCount: e.size, countStyle: .file)
     case "kind": cell.textField?.stringValue = e.kind
+    case "created":
+      cell.textField?.stringValue = e.created.map { Self.dateFormatter.string(from: $0) } ?? "—"
     default:
       cell.textField?.stringValue = e.modified.map { Self.dateFormatter.string(from: $0) } ?? "—"
     }
-    cell.toolTip = e.url.path
+    if id.rawValue == "created" || id.rawValue == "modified" {
+      cell.toolTip = "\(id.rawValue == "created" ? "作成日時" : "更新日時"): \(cell.textField?.stringValue ?? "—")\n\(e.url.path)"
+    } else { cell.toolTip = e.url.path }
     return cell
   }
   static let dateFormatter: DateFormatter = {
@@ -783,7 +812,14 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   }
   private func restoreDisplay(_ saved: SavedPane) {
     setDensity(saved.rowHeight ?? 30)
-    if let key = saved.sortKey, ["name", "size", "kind", "modified"].contains(key) {
+    if let visible = saved.visibleColumns {
+      for column in table.tableColumns {
+        column.isHidden = column.identifier.rawValue != "name" && !visible.contains(column.identifier.rawValue)
+      }
+    } else {
+      for column in table.tableColumns { column.isHidden = !["name", "size"].contains(column.identifier.rawValue) }
+    }
+    if let key = saved.sortKey, BrowserColumn(rawValue: key) != nil {
       table.sortDescriptors = [NSSortDescriptor(key: key, ascending: saved.sortAscending ?? true)]
     } else { table.sortDescriptors = [] }
   }
@@ -816,7 +852,8 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   var saved: SavedPane {
     SavedPane(paths: tabs.map { $0.url.path }, selectedTab: tabIndex, showHidden: showHidden,
       viewMode: viewMode.rawValue, kindFilter: kindFilter.rawValue, rowHeight: Double(table.rowHeight),
-      sortKey: table.sortDescriptors.first?.key, sortAscending: table.sortDescriptors.first?.ascending)
+      sortKey: table.sortDescriptors.first?.key, sortAscending: table.sortDescriptors.first?.ascending,
+      visibleColumns: table.tableColumns.filter { !$0.isHidden }.map { $0.identifier.rawValue })
   }
 }
 

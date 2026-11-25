@@ -57,6 +57,7 @@ public actor DirectoryService: DirectoryListing, FileSearching {
               ? a.name.localizedStandardCompare(b.name)
               : a.size < b.size ? .orderedAscending : .orderedDescending
           case "modified": return (a.modified ?? .distantPast).compare(b.modified ?? .distantPast)
+          case "created": return (a.created ?? .distantPast).compare(b.created ?? .distantPast)
           case "kind": return a.kind.localizedStandardCompare(b.kind)
           default: return a.name.localizedStandardCompare(b.name)
           }

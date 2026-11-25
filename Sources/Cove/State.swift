@@ -2,6 +2,26 @@ import AppKit
 import CoveCore
 
 enum BrowserViewMode: String { case list, tiles }
+enum BrowserColumn: String, CaseIterable {
+  case name, size, kind, modified, created
+  var title: String {
+    switch self {
+    case .name: "名前"
+    case .size: "容量"
+    case .kind: "種類"
+    case .modified: "更新日時"
+    case .created: "作成日時"
+    }
+  }
+  var width: CGFloat {
+    switch self {
+    case .name: 190
+    case .size: 85
+    case .kind: 75
+    case .modified, .created: 140
+    }
+  }
+}
 
 typealias SavedPane = PaneSnapshot
 struct SavedState: Codable {

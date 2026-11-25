@@ -5,10 +5,11 @@ import Testing
 @Test func workspaceRoundTripAndLegacyPane() throws {
   let legacy = Data(#"{"paths":["/tmp"],"selectedTab":0,"showHidden":false}"#.utf8)
   let pane = try JSONDecoder().decode(PaneSnapshot.self, from: legacy)
-  #expect(pane.viewMode == nil && pane.kindFilter == nil && pane.rowHeight == nil)
+  #expect(pane.viewMode == nil && pane.kindFilter == nil && pane.rowHeight == nil && pane.visibleColumns == nil)
   var photo = pane
   photo.viewMode = "tiles"; photo.kindFilter = "raw"; photo.rowHeight = 38
-  photo.sortKey = "modified"; photo.sortAscending = false
+  photo.sortKey = "created"; photo.sortAscending = false
+  photo.visibleColumns = ["name", "modified", "created"]
   let workspace = WorkspaceSnapshot(name: "写真整理", panes: [photo, pane], dualPane: true,
     splitVertical: false, inspectorVisible: true, sidebarVisible: false, activePane: 1)
   try workspace.validate()

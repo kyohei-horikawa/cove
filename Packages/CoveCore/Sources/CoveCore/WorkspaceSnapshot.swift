@@ -10,12 +10,13 @@ public struct PaneSnapshot: Codable, Equatable, Sendable {
   public var rowHeight: Double?
   public var sortKey: String?
   public var sortAscending: Bool?
+  public var visibleColumns: [String]?
   public init(paths: [String], selectedTab: Int, showHidden: Bool, viewMode: String? = nil,
               kindFilter: String? = nil, rowHeight: Double? = nil, sortKey: String? = nil,
-              sortAscending: Bool? = nil) {
+              sortAscending: Bool? = nil, visibleColumns: [String]? = nil) {
     self.paths = paths; self.selectedTab = selectedTab; self.showHidden = showHidden
     self.viewMode = viewMode; self.kindFilter = kindFilter; self.rowHeight = rowHeight
-    self.sortKey = sortKey; self.sortAscending = sortAscending
+    self.sortKey = sortKey; self.sortAscending = sortAscending; self.visibleColumns = visibleColumns
   }
 }
 
@@ -45,7 +46,11 @@ public struct WorkspaceSnapshot: Codable, Equatable, Identifiable, Sendable {
             pane.viewMode.map({ ["list", "tiles"].contains($0) }) ?? true,
             pane.kindFilter.map({ FileKindFilter(rawValue: $0) != nil }) ?? true,
             pane.rowHeight.map({ [24.0, 30.0, 38.0].contains($0) }) ?? true,
-            pane.sortKey.map({ ["name", "size", "kind", "modified"].contains($0) }) ?? true else {
+            pane.sortKey.map({ ["name", "size", "kind", "modified", "created"].contains($0) }) ?? true,
+            pane.visibleColumns.map({ columns in
+              columns.contains("name") && Set(columns).count == columns.count
+                && columns.allSatisfy { ["name", "size", "kind", "modified", "created"].contains($0) }
+            }) ?? true else {
         throw WorkspaceError.invalidConfiguration
       }
     }

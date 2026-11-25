@@ -419,9 +419,17 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     saveState()
   }
   @objc func toggleColumn(_ sender: NSMenuItem) {
-    guard activePane.table.tableColumns.indices.contains(sender.tag), sender.tag > 0 else { return }
-    activePane.table.tableColumns[sender.tag].isHidden.toggle()
+    guard let id = sender.representedObject as? String else { return }
+    activePane.toggleColumn(id)
+  }
+  @objc func showDateColumns(_ sender: Any?) {
+    activePane.setViewMode(.list)
+    for id in ["modified", "created"] {
+      activePane.table.tableColumn(withIdentifier: .init(id))?.isHidden = false
+    }
     activePane.table.sizeLastColumnToFit()
+    saveState()
+    status("作成日時・更新日時の列を表示しました。列見出しのクリックで並べ替えできます")
   }
   @objc func setDensity(_ sender: NSMenuItem) {
     activePane.setDensity(Double(sender.tag))
@@ -527,9 +535,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
         item.state = StateStore.shared.state.appearance == names[item.tag]?.rawValue ? .on : .off
       }
     }
-    if a == #selector(toggleColumn(_:)), activePane.table.tableColumns.indices.contains(item.tag) {
-      item.state = activePane.table.tableColumns[item.tag].isHidden ? .off : .on
-      return item.tag > 0 && activePane.viewMode == .list
+    if a == #selector(toggleColumn(_:)) {
+      guard let id = item.representedObject as? String,
+            let column = activePane.table.tableColumn(withIdentifier: .init(id)) else { return false }
+      item.state = column.isHidden ? .off : .on
+      return id != "name" && activePane.viewMode == .list
     }
     if a == #selector(setDensity(_:)) {
       item.state = Int(activePane.table.rowHeight) == item.tag ? .on : .off
