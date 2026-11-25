@@ -27,6 +27,16 @@ public actor DirectoryService: DirectoryListing, FileSearching {
       return result
     }
   }
+  /// Keep snapshot comparison off the UI thread, including for large directories.
+  public func changedEntries(at folder: URL, includingHidden: Bool = false, previous: [FileEntry]) throws -> [FileEntry]? {
+    let current = try entries(at: folder, includingHidden: includingHidden)
+    guard current.count == previous.count else { return current }
+    for (new, old) in zip(current, previous) {
+      try Task.checkCancellation()
+      if new != old { return current }
+    }
+    return nil
+  }
   public func search(in entries: [FileEntry], query: String, regularExpression: Bool = false) throws
     -> [FileEntry]
   {

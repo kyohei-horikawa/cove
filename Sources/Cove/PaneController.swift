@@ -38,6 +38,11 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   var revision = 0
   var filterRevision = 0
   private var listingLoading = false
+  private var backgroundRefreshing = false
+  private var snapshotFolder: URL?
+  private var snapshotShowHidden = false
+  private var pendingWatchRefresh = false
+  private var watchRefreshTask: Task<Void, Never>?
   let table = FileTable()
   let grid = FileGrid()
   let contentScroll = NSScrollView()
@@ -584,22 +589,50 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     if let path = breadcrumb.clickedPathItem?.url { navigate(path) }
   }
   @objc func refresh() { reload() }
-  func reload() {
+  private func scheduleWatchRefresh() {
+    if listingLoading { pendingWatchRefresh = true; return }
+    guard watchRefreshTask == nil else { return }
+    watchRefreshTask = Task { [weak self] in
+      do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+      guard let self, !Task.isCancelled else { return }
+      watchRefreshTask = nil
+      reload(background: true)
+    }
+  }
+  private func finishWatchRefresh() {
+    listingLoading = false
+    backgroundRefreshing = false
+    activity.stopAnimation(nil)
+    if pendingWatchRefresh {
+      pendingWatchRefresh = false
+      scheduleWatchRefresh()
+    }
+  }
+  func reload(background: Bool = false) {
+    if background, listingLoading { pendingWatchRefresh = true; return }
+    watchRefreshTask?.cancel()
+    watchRefreshTask = nil
+    pendingWatchRefresh = false
     loadTask?.cancel()
-    searchTask?.cancel()
-    revision += 1
-    let token = revision
     let folder = url
     let hidden = showHidden
+    let quiet = background && snapshotFolder == folder && snapshotShowHidden == hidden
+    if !quiet { searchTask?.cancel() }
+    revision += 1
+    let token = revision
+    let previous = allEntries
     pathField.stringValue = folder.path
     breadcrumb.url = folder
     breadcrumb.toolTip = folder.path + "\n⌘Lでパスを編集"
     backButton.isEnabled = tabs[tabIndex].index > 0
     forwardButton.isEnabled = tabs[tabIndex].index + 1 < tabs[tabIndex].history.count
-    activity.startAnimation(nil)
     listingLoading = true
-    emptyLabel.isHidden = true
-    footer.stringValue = "読み込み中…"
+    backgroundRefreshing = quiet
+    if !quiet {
+      activity.startAnimation(nil)
+      emptyLabel.isHidden = true
+      footer.stringValue = "読み込み中…"
+    }
     monitorTask?.cancel()
     let monitor = monitor
     monitorTask = Task { [weak self] in
@@ -607,7 +640,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
         try await monitor.watch(folder) { [weak self] in
           Task { @MainActor [weak self] in
             guard let self, self.url == folder else { return }
-            self.reload()
+            self.scheduleWatchRefresh()
           }
         }
       } catch {
@@ -618,19 +651,28 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     loadTask = Task { [weak self] in
       guard let self else { return }
       do {
-        let entries = try await DirectoryService().entries(at: folder, includingHidden: hidden)
+        let service = DirectoryService()
+        let entries: [FileEntry]?
+        if quiet {
+          entries = try await service.changedEntries(at: folder, includingHidden: hidden, previous: previous)
+        } else {
+          entries = try await service.entries(at: folder, includingHidden: hidden)
+        }
         guard !Task.isCancelled && token == revision else { return }
-        allEntries = entries
-        listingLoading = false
-        activity.stopAnimation(nil)
-        applyFilter()
+        snapshotFolder = folder
+        snapshotShowHidden = hidden
+        finishWatchRefresh()
+        if let entries {
+          allEntries = entries
+          applyFilter()
+        } else { updateFooter() }
       } catch {
         guard !Task.isCancelled && token == revision else { return }
+        snapshotFolder = nil
+        finishWatchRefresh()
         allEntries = []
-        listingLoading = false
         rows = []
         reloadFileViews()
-        activity.stopAnimation(nil)
         emptyLabel.stringValue = "このフォルダを読み込めません"
         emptyLabel.isHidden = false
         footer.stringValue = error.localizedDescription
@@ -673,7 +715,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     }
   }
   func updateFooter() {
-    if listingLoading { footer.stringValue = "読み込み中…"; return }
+    if listingLoading && !backgroundRefreshing { footer.stringValue = "読み込み中…"; return }
     let items = selection
     let bytes = items.reduce(Int64(0)) { $0 + ($1.isDirectory ? 0 : $1.size) }
     footer.stringValue =

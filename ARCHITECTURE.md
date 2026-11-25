@@ -43,3 +43,9 @@ FileKindFilterは浅い一覧の拡張子による分類。DirectoryService acto
 表示サイズ: ⌘＋／⌘−／⌘0は既存の3段階密度へ接続し、ペイン別rowHeightの永続化を再利用する。再利用セルのフォントを描画時に密度から決め、タイルは画像領域・ラベルの高さも変更する。サイズ変更時はURLで選択を復元し、選択項目をスクロールで可視化する。ショートカットはメニューのkeyEquivalentで扱い、キーボード配列を考慮して⌘＝も拡大として受け付ける。
 
 ツールバー: SF Symbolsを16pt・regularに統一し、NSToolbarItemの自動拡大を避けて32×28ptのネイティブNSButtonへ配置する。押下・ホバー・キーボードフォーカスはAppKit、オン状態の薄い背景はセマンティック色で描画する。sidebar／favorite／panes／inspectorは実状態に同期し、preview／transferは選択と操作可否で無効化する。記号だけのボタンにも日本語ラベルとショートカット付きツールチップを付ける。
+
+
+## 浅い一覧と監視通知（2026-11-26）
+FSEventsは配下階層の通知を送るため、FileEventsのパス・フラグを解釈し、表示ディレクトリ自身と直下の子だけを通常の無効化対象にする。通知欠落・イベントID循環・監視root変更は再走査し、MustScanSubDirs付きの祖先通知も対象にする。CFTypesのイベント配列を読み、ユーティリティキューで判定してからMainActorへ通知する。[Apple公式のイベント処理仕様](https://developer.apple.com/library/archive/documentation/Darwin/Conceptual/FSEvents_ProgGuide/UsingtheFSEventsFramework/UsingtheFSEventsFramework.html)に従い、通知を変更履歴として扱わない。
+
+PaneControllerは監視通知を350msの窓にまとめ、一覧取得中の通知は1回の追従更新へまとめる。初回移動／手動更新と監視による更新を分け、自動更新中は前の件数・一覧を維持する。DirectoryService.changedEntriesがコアactor上で前回のFileEntry群と比較し、内容が同じならセルや情報パネルを再構築しない。実際に変更があれば最新の検索語・ソートとURL選択を保って反映する。フォルダ移動・手動更新は従来の読み込み表示と世代による失効を維持する。
