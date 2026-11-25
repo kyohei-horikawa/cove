@@ -58,3 +58,9 @@ macOS 14以降向けにビルドするが実機は27.2.1のみ。App Store sandb
 ⌘Deleteの確認省略はファイル一覧／タイルにキーボードフォーカスがあるときのみ。削除対象はゴミ箱へ移し、永久削除やゴミ箱を空にする操作は実装しない。Undoは起動中の操作履歴で、クラッシュや終了後の自動復旧ではない。
 
 ペイン左下と右クリックの端末起動はGhosttyを対象にする。Ghostty 1.4.0でフォルダの起動先を確認した。ウィンドウ／タブの開き方はGhosttyに任せる。別の端末アプリを選ぶ設定、Ghostty未インストールの実機、他バージョンは未検証。端末画面の直接確認には操作ツールの制限があり、起動したシェルの作業ディレクトリを読み取って検証した。
+
+Material Icon Theme素材: `material-icon-theme` v5.40.0（MIT License）の参照アイコン910種を128×128透過PNGへ事前変換し、マニフェスト・MITライセンス原文とともに`Sources/Cove/MaterialIcons/`へ同梱している（VS Code拡張本体は含まない）。一覧・タイル・情報パネルで使用し、ライト／ダーク外観に応じたライト専用アイコン切替に対応する。`.app`パッケージはmacOS標準アイコンを維持し、写真・RAWファイルは引き続き非同期サムネイルを優先表示する（読込中・取得不可時はMaterial Iconを表示）。サイドバーの標準場所・お気に入り・ボリュームはSF Symbolsのまま。画面収録権限の制約によりスクリーンショット自動撮影での外観目視は未実施。
+
+パス補完・Finder連携・CLIランチャー: パス入力（⌘L）のTab／Shift＋Tab補完は指定ディレクトリ直下の通常フォルダのみを非同期列挙し、symlinkを追跡しない。Finder連携について、実機（macOS 27.2.1）では`NSWorkspace.setDefaultApplication`だけでなく`LSSetDefaultRoleHandlerForContentType`も`public.folder`（`.all`/`.viewer`/`.editor`および`com.apple.finder`自身への指定を含む）に対して`paramErr (-50)`を返すことを確認した。そのため「Coveを標準ファイルブラウザにする」では非公開LaunchServices plistの直接書き換えを行わず、`LSRegisterURL`と`NSFileViewer`（「Finderで表示」系の標準ビューア）を設定・バックアップ復元し、`public.folder`を変更できなかった場合はその旨をステータス表示する。`cove` CLIおよび他アプリからの「Finderで表示」Apple Eventの実操作連携は追加確認が必要。
+
+Open With固定（サブメニュー＋拡張子別固定）: ピン留めアプリ一覧と拡張子ごとの固定アプリはCoveの`state.json`に保存し、macOS全体の既定アプリ（LaunchServices）は変更しない。おすすめアプリ一覧は拡張子から解決した`UTType`のみで取得し、symlink先を追跡しない。複数選択時は全項目が同一の非空拡張子を持つ通常ファイルの場合のみ拡張子固定メニューを表示する。登録済み`.app`が移動・削除されている場合は通知のうえmacOS既定アプリへフォールバックする。右クリックサブメニューやパネルのGUI実操作は未検証。

@@ -11,12 +11,21 @@ import UniformTypeIdentifiers
   @Published var error: String?
   @Published var preview: NSImage?
   @Published var previewLoading = false
+  @Published var fixedOpenWithAppName: String?
   private var previewRequest: ThumbnailRequest?
   private var task: Task<Void, Never>?
   private let service = MetadataService()
   var showsPhotoMetadata: Bool {
     guard selectionCount == 1, let entry, !entry.isDirectory, !entry.isSymbolicLink else { return false }
     return ThumbnailPipeline.supports(entry)
+  }
+  func refresh() {
+    guard selectionCount == 1, let entry, !entry.isDirectory,
+          let appPath = StateStore.shared.openWithPreferences.defaultApp(forExtension: entry.fileExtension) else {
+      fixedOpenWithAppName = nil
+      return
+    }
+    fixedOpenWithAppName = OpenWithHelper.appDisplayName(at: appPath)
   }
   func update(_ entries: [FileEntry]) {
     task?.cancel()
@@ -28,6 +37,7 @@ import UniformTypeIdentifiers
     error = nil
     selectionCount = entries.count
     entry = entries.first
+    refresh()
     guard let entry = entries.first, showsPhotoMetadata
     else {
       loading = false
@@ -56,6 +66,7 @@ import UniformTypeIdentifiers
 }
 struct InspectorView: View {
   @ObservedObject var model: InspectorModel
+  @Environment(\.colorScheme) private var colorScheme
   private func copy(_ value: String) {
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(value, forType: .string)
@@ -86,7 +97,7 @@ struct InspectorView: View {
               }.frame(height: 180).clipShape(RoundedRectangle(cornerRadius: 6)).padding(.top, 16)
             }
             HStack(alignment: .center, spacing: 12) {
-              Image(nsImage: NSWorkspace.shared.icon(forFile: entry.url.path)).resizable()
+              Image(nsImage: MaterialIconTheme.shared.icon(for: entry, isLight: colorScheme == .light)).resizable()
                 .scaledToFit().frame(width: 48, height: 48)
               VStack(alignment: .leading, spacing: 4) {
                 Text(model.selectionCount > 1 ? L("%@項目を選択", String(model.selectionCount)) : entry.name)
@@ -108,6 +119,9 @@ struct InspectorView: View {
               field(L("作成日時"), created.formatted(date: .numeric, time: .shortened))
             }
             field(L("場所"), entry.url.deletingLastPathComponent().path)
+            if let fixedApp = model.fixedOpenWithAppName {
+              field(L("開くアプリ"), fixedApp)
+            }
             if model.showsPhotoMetadata {
               Divider()
               Text(L("撮影情報")).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)

@@ -13,6 +13,9 @@ mkdir -p "$app_path/Contents/MacOS" "$app_path/Contents/Resources"
 cp "$bin_path/Cove" "$app_path/Contents/MacOS/Cove"
 cp "$bin_path/cove-files" "$app_path/Contents/MacOS/cove-files"
 ditto "$bin_path/Cove_Cove.bundle" "$app_path/Contents/Resources/Cove_Cove.bundle"
+cp THIRD_PARTY_LICENSES.md "$app_path/Contents/Resources/THIRD_PARTY_LICENSES.md"
+cp scripts/cove "$app_path/Contents/Resources/cove"
+chmod +x "$app_path/Contents/Resources/cove"
 cat > "$app_path/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -28,6 +31,12 @@ cat > "$app_path/Contents/Info.plist" <<'PLIST'
 <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>CFBundleDocumentTypes</key><array><dict>
+<key>CFBundleTypeName</key><string>Folders</string>
+<key>CFBundleTypeRole</key><string>Viewer</string>
+<key>LSHandlerRank</key><string>Alternate</string>
+<key>LSItemContentTypes</key><array><string>public.folder</string><string>public.directory</string></array>
+</dict></array>
 <key>CFBundleDevelopmentRegion</key><string>ja</string>
 <key>CFBundleLocalizations</key><array><string>ja</string><string>en</string></array>
 <key>NSHumanReadableCopyright</key><string>Cove — Personal file manager</string>

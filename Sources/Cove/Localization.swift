@@ -49,6 +49,10 @@ enum LocalizedText {
 
 extension AppDelegate {
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
+    if item.action == #selector(toggleDefaultFileBrowser(_:)) {
+      item.state = DefaultFileBrowser.isEnabled ? .on : .off
+      return !changingDefaultBrowser && browser?.busy != true
+    }
     guard item.action == #selector(setLanguage(_:)) else { return true }
     return !browser.busy && browser.favoriteValidationCount == 0 && browser.window?.attachedSheet == nil
   }

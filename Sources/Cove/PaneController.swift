@@ -71,6 +71,9 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   private var monitorTask: Task<Void, Never>?
   private var loadTask: Task<Void, Never>?
   private var searchTask: Task<Void, Never>?
+  private var pathCompletionTask: Task<Void, Never>?
+  private var pathCompletions: (values: [String], index: Int, lastValue: String)?
+  private lazy var openWithMenuDelegate = OpenWithMenuDelegate(pane: self)
   private let service = DirectoryService()
   private var backButton: NSButton!
   private var forwardButton: NSButton!
@@ -123,6 +126,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     backButton = symbolButton("chevron.left", L("戻る ⌘["), target: self, action: #selector(back))
     forwardButton = symbolButton("chevron.right", L("進む ⌘]"), target: self, action: #selector(forward))
     pathField.placeholderString = L("フォルダパスを入力 ⌘L")
+    pathField.toolTip = L("Tabで補完、Shift＋Tabで前の候補")
     pathField.font = .systemFont(ofSize: 12)
     pathField.delegate = self
     pathField.target = self
@@ -473,9 +477,17 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   }
   func makeContextMenu() -> NSMenu {
     let menu = NSMenu()
+    let openItem = NSMenuItem(title: L("開く"), action: #selector(BrowserWindowController.openSelected(_:)), keyEquivalent: "")
+    openItem.target = owner
+    menu.addItem(openItem)
+
+    let openWithItem = NSMenuItem(title: L("このアプリケーションで開く"), action: nil, keyEquivalent: "")
+    let openWithMenu = NSMenu(title: L("このアプリケーションで開く"))
+    openWithMenu.delegate = openWithMenuDelegate
+    openWithItem.submenu = openWithMenu
+    menu.addItem(openWithItem)
+
     let items: [(String, Selector)] = [
-      (L("開く"), #selector(BrowserWindowController.openSelected(_:))),
-      (L("このアプリケーションで開く…"), #selector(BrowserWindowController.openWith(_:))),
       ("Quick Look", #selector(BrowserWindowController.quickLook(_:))),
       (L("絶対パスをコピー"), #selector(BrowserWindowController.copyPaths(_:))),
       (L("コピー"), #selector(BrowserWindowController.copyFiles(_:))),
@@ -604,6 +616,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   }
   @objc func up() { navigate(url.deletingLastPathComponent()) }
   func focusPath() {
+    resetPathCompletion()
     owner?.activate(self)
     pathField.stringValue = url.path
     setLocationMode(.path)
@@ -624,6 +637,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     if locationMode != .breadcrumb { cancelLocationEditing() }
   }
   private func setLocationMode(_ mode: LocationMode) {
+    if mode != .path { resetPathCompletion() }
     locationMode = mode
     breadcrumb.isHidden = mode != .breadcrumb
     pathField.isHidden = mode != .path
@@ -647,6 +661,11 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     view.window?.makeFirstResponder(fileView)
   }
   func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+    if control === pathField,
+      commandSelector == #selector(NSResponder.insertTab(_:)) || commandSelector == #selector(NSResponder.insertBacktab(_:)) {
+      completePath(backwards: commandSelector == #selector(NSResponder.insertBacktab(_:)))
+      return true
+    }
     if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
       cancelLocationEditing()
       return true
@@ -660,6 +679,59 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       return true
     }
     return false
+  }
+  private func resetPathCompletion() {
+    pathCompletionTask?.cancel()
+    pathCompletionTask = nil
+    pathCompletions = nil
+  }
+  private func completePath(backwards: Bool) {
+    let input = pathField.stringValue
+    if var session = pathCompletions, session.lastValue == input, session.values.count > 1 {
+      session.index = session.index < 0 ? (backwards ? session.values.count - 1 : 0)
+        : (session.index + (backwards ? session.values.count - 1 : 1)) % session.values.count
+      session.lastValue = session.values[session.index]
+      pathCompletions = session
+      applyPathCompletion(session.lastValue)
+      return
+    }
+    pathCompletionTask?.cancel()
+    let folder = url
+    pathCompletionTask = Task { [weak self] in
+      guard let self else { return }
+      do {
+        let values = try await service.completePath(input, relativeTo: folder)
+        guard !Task.isCancelled, locationMode == .path, pathField.stringValue == input, url == folder else { return }
+        guard let first = values.first else { NSSound.beep(); return }
+        let common = values.dropFirst().reduce(first) { $0.commonPrefix(with: $1) }
+        let useCommon = !backwards && values.count > 1 && common.count > input.count
+        let index = useCommon ? -1 : backwards ? values.count - 1 : 0
+        let value = useCommon ? common : values[index]
+        pathCompletions = (values, index, value)
+        applyPathCompletion(value)
+      } catch {
+        if !Task.isCancelled { owner?.status(errorText(error)) }
+      }
+    }
+  }
+  private func applyPathCompletion(_ value: String) {
+    pathField.stringValue = value
+    if let editor = pathField.currentEditor() as? NSTextView {
+      editor.string = value
+      editor.setSelectedRange(NSRange(location: (value as NSString).length, length: 0))
+    }
+  }
+  func openLocation(_ location: OpenLocation) {
+    _ = view
+    if let index = tabs.firstIndex(where: { $0.url.standardizedFileURL.path == location.folder.path }) { tabIndex = index }
+    else { tabs.append(BrowserTab(url: location.folder)); tabIndex = tabs.count - 1 }
+    if !location.selection.isEmpty {
+      kindFilter = .all
+      kindFilterControl.selectItem(at: 0)
+      if location.selection.contains(where: { $0.lastPathComponent.hasPrefix(".") }) { showHidden = true }
+    }
+    pendingSessionSelection = Set(location.selection)
+    changeTab()
   }
   @objc func goPath() {
     let path = NSString(string: pathField.stringValue).expandingTildeInPath
@@ -711,7 +783,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     revision += 1
     let token = revision
     let previous = allEntries
-    pathField.stringValue = folder.path
+    if locationMode != .path { pathField.stringValue = folder.path }
     breadcrumb.url = folder
     breadcrumb.toolTip = folder.path + L("\n⌘Lでパスを編集")
     copyPathButton.toolTip = L("現在のフォルダパスをコピー\n") + folder.path
@@ -773,6 +845,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   }
   func controlTextDidBeginEditing(_ obj: Notification) { owner?.activate(self) }
   func controlTextDidChange(_ obj: Notification) {
+    if obj.object as? NSTextField === pathField { resetPathCompletion() }
     if obj.object as? NSSearchField === search { applyFilter() }
   }
   func applyFilter() {
@@ -797,8 +870,13 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
         }
         guard !Task.isCancelled && token == filterRevision else { return }
         rows = sorted
+        let reveal = pendingSessionSelection != nil
         pendingSessionSelection = nil
         reloadFileViews(preserving: selected)
+        if reveal, let index = rows.firstIndex(where: { selected.contains($0.url) }) {
+          if viewMode == .list { table.scrollRowToVisible(index) }
+          else { grid.scrollToItems(at: [IndexPath(item: index, section: 0)], scrollPosition: .top) }
+        }
         emptyLabel.stringValue = query.isEmpty && kind == .all ? L("このフォルダは空です") : L("一致する項目がありません")
         emptyLabel.isHidden = !rows.isEmpty
         updateFooter()
@@ -914,6 +992,8 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   @objc func openSelected() {
     if let first = selection.first, selection.count == 1, first.isDirectory {
       navigate(first.url)
+    } else if let owner {
+      owner.openEntries(selection)
     } else {
       for entry in selection { NSWorkspace.shared.open(entry.url) }
     }

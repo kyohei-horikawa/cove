@@ -161,3 +161,13 @@ Control＋1／2／3／4を実際に押し、フォーカスがそれぞれFile L
 当初のmacOS Terminal実装ではボタン／背景／フォルダ項目の3経路で起動したシェルのcwdを確認。その後のユーザー指定により実装と文言をGhosttyへ変更した。インストール済みGhostty 1.4.0のbundle identifierとフォルダ型の受け入れをInfo.plistで確認し、ボタンで親フォルダ、フォルダ項目のOpen in Ghosttyでchild folder、空フォルダの背景メニューでcreated-by-footerが開くことを、Ghosttyの子シェルのcwdでそれぞれ確認した。最初の親フォルダのシェルは後の再確認時には終了済みだったため、同時に3件存在することを条件にした検証スクリプトのassertは失敗した。各経路の起動先は個別の観測で確認済み。
 
 Terminal画面への操作ツールアクセスは拒否されたため、別のUI自動化は使わず、ps／lsofの読み取りで作業ディレクトリを確認。検証用に開いた端末セッションと一時フォルダは残しており、既存の端末を終了させていない。Coveの検証用タブは閉じ、ユーザーが作業中に変更した最新のdevelopped・タイル表示・1ペイン構成・情報パネルを維持した。ユーザーの写真を検証用に作成／移動／削除していない。
+
+## Material Icon組み込み・パス補完・Finder連携・CLI（2026-11-26）
+`swift build`、コアテスト25件（`PathOpeningTests`含む）、GUIテスト9件（`MaterialIconThemeTests` 4件・`FileViewerEventsTests`含む）、`./scripts/build-app.sh`によるrelease版`build/Cove.app`生成に成功。
+
+- **Material Icon Theme v5.40.0（MIT）**: 参照される全910種（ダーク＋ライト専用50種）のSVGを128×128 RGBA PNGへ変換（合計2.96 MiB、エラー0件・欠損0件）し、`Sources/Cove/MaterialIcons/`にマニフェスト・`LICENSE`と同梱、`THIRD_PARTY_LICENSES.md`と「Coveについて」パネルに著作権・MIT表示を追加。配布用`build/Cove.app/Contents/Resources/Cove_Cove.bundle`からの実ロードおよび合成PNGによる写真サムネイル差し替え維持を自動テストと検証スクリプトで確認した。
+- **Finder連携（標準ファイルブラウザ）**: 実機（macOS 27.2.1）で`LSRegisterURL`の成功（`rc=0`）および`NSFileViewer`の設定（`dev.kyohei.cove`）と元状態（`nil`）への復元を確認。一方、`LSSetDefaultRoleHandlerForContentType`は`public.folder`に対して`.viewer`/`.editor`/`.all`および`com.apple.finder`指定のいずれも`-50 (paramErr)`を返すことを確認したため、`DefaultFileBrowser`は`public.folder`変更をベストエフォートとし`NSFileViewer`を確実に設定・復元して結果を正確に通知するよう修正した。
+- **CLIランチャーと独立起動**: 専用一時ディレクトリで`scripts/install-cli.sh`の新規リンク作成・再実行時の冪等性・既存ファイル非上書き保護と`cove --help`を確認。独立`--state-directory`と専用一時サンプルフォルダを指定して`build/Cove.app`がウィンドウ1枚で正常起動・終了することを確認した。`screencapture`は画面収録権限の制約で失敗したため実画面撮影は未実施、また他アプリからの「Finderで表示」実操作は未検証。ユーザーのライブ設定・写真は変更していない。
+
+## Open With固定（2026-11-26）
+`swift build`、コアテスト25件、GUIテスト12件（`OpenWithTests` 3件・日英`LocalizationTests`含む）、`./scripts/build-app.sh`による`build/Cove.app`再ビルドに成功。`OpenWithPreferences`の正規化・重複排除・ピン留め／解除・拡張子別バッチ起動・欠損アプリ時のフォールバック・旧`state.json`後方互換・壊れたsymlinkに対するおすすめアプリ取得安全性を自動テストで確認した。最新`build/Cove.app`を再起動してプロセス更新を確認。右クリックサブメニューと`NSOpenPanel`チェックボックスのGUI実操作は未検証。

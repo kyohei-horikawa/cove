@@ -1,0 +1,16 @@
+#!/bin/zsh
+set -euo pipefail
+if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
+  print 'Usage: cove [folder-or-file ...]'
+  print 'Open folders in Cove; files are revealed in their parent folder. Default: current directory.'
+  exit 0
+fi
+if [[ "${1:-}" == "--" ]]; then shift; fi
+if (( $# == 0 )); then set -- .; fi
+launcher_path="${0:A}"
+app_path="${launcher_path:h:h:h}"
+if [[ ! -d "$app_path/Contents/MacOS" ]]; then
+  print -u2 'Run scripts/install-cli.sh after building Cove.app.'
+  exit 1
+fi
+exec /usr/bin/open -a "$app_path" -- "$@"

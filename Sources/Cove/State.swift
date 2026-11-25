@@ -37,6 +37,9 @@ struct SavedState: Codable {
   var activePane: Int?
   var language: String?
   var paneLayout: PaneLayout?
+  var fileBrowserBackup: FileBrowserBackup?
+  var pinnedOpenWithApps: [String]?
+  var defaultAppsByExtension: [String: String]?
 }
 @MainActor final class StateStore {
   static let shared = StateStore()

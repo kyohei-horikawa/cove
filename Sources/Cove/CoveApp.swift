@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 
 @main @MainActor enum CoveApp {
   static func main() {
@@ -12,6 +13,25 @@ import AppKit
 }
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   var browser: BrowserWindowController!
+  private var pendingOpens: [ExternalOpenRequest] = []
+  var changingDefaultBrowser = false
+  func applicationWillFinishLaunching(_ notification: Notification) {
+    for eventID in [kAEMakeObjectsVisible, kAERevealSelection] {
+      NSAppleEventManager.shared().setEventHandler(self, andSelector: #selector(revealEvent(_:reply:)),
+        forEventClass: AEEventClass(kAEMiscStandards), andEventID: AEEventID(eventID))
+    }
+  }
+  func application(_ application: NSApplication, open urls: [URL]) {
+    receiveOpen(ExternalOpenRequest(urls: urls))
+  }
+  private func receiveOpen(_ request: ExternalOpenRequest) {
+    if let browser { browser.enqueueExternalOpen(request) }
+    else { pendingOpens.append(request) }
+  }
+  @objc private func revealEvent(_ event: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
+    guard let descriptor = event.paramDescriptor(forKeyword: keyDirectObject) else { return }
+    receiveOpen(ExternalOpenRequest(urls: FileViewerEvents.urls(from: descriptor), revealing: true))
+  }
   func applicationDidFinishLaunching(_ notification: Notification) {
     if let name = StateStore.shared.state.appearance {
       NSApp.appearance = NSAppearance(named: NSAppearance.Name(name))
@@ -20,11 +40,14 @@ import AppKit
     let initial: URL? = args.firstIndex(of: "--folder").flatMap {
       args.indices.contains($0 + 1) ? URL(fileURLWithPath: args[$0 + 1]) : nil
     }
-    browser = BrowserWindowController(initial: initial)
+    browser = BrowserWindowController(initial: nil)
     makeMenu()
     browser.showWindow(nil)
     NSApp.activate(ignoringOtherApps: true)
     browser.window?.makeFirstResponder(browser.activePane.fileView)
+    if let initial { pendingOpens.append(ExternalOpenRequest(urls: [initial])) }
+    for request in pendingOpens { browser.enqueueExternalOpen(request) }
+    pendingOpens = []
   }
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
   {
@@ -32,6 +55,10 @@ import AppKit
     return true
   }
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    if changingDefaultBrowser {
+      browser?.status(L("標準ファイルブラウザの設定完了後に終了してください"))
+      return .terminateCancel
+    }
     if browser?.busy == true {
       browser.status(L("ファイル操作完了後に終了してください"))
       NSSound.beep()
@@ -61,7 +88,8 @@ import AppKit
       menu.addItem(item)
     }
     let app = menu("Cove")
-    add(app, L("Coveについて"), #selector(NSApplication.orderFrontStandardAboutPanel(_:)), target: NSApp)
+    add(app, L("Coveについて"), #selector(showAbout(_:)), target: self)
+    add(app, L("Coveを標準ファイルブラウザにする"), #selector(toggleDefaultFileBrowser(_:)), target: self)
     app.addItem(.separator())
     add(app, L("Coveを隠す"), #selector(NSApplication.hide(_:)), "h", target: NSApp)
     add(
@@ -227,6 +255,20 @@ import AppKit
     add(window, L("最小化"), #selector(NSWindow.performMiniaturize(_:)), "m", target: browser.window)
     let help = menu(L("ヘルプ"))
     NSApp.helpMenu = help
-    add(help, L("Coveについて"), #selector(NSApplication.orderFrontStandardAboutPanel(_:)), target: NSApp)
+    add(help, L("Coveについて"), #selector(showAbout(_:)), target: self)
+  }
+  @objc func showAbout(_ sender: Any?) {
+    let style = NSMutableParagraphStyle()
+    style.alignment = .center
+    let text = """
+    Icons: Material Icon Theme v5.40.0 (MIT License)
+    Copyright (c) 2025 Material Extensions
+    """
+    let credits = NSAttributedString(string: text, attributes: [
+      .font: NSFont.systemFont(ofSize: 11),
+      .foregroundColor: NSColor.secondaryLabelColor,
+      .paragraphStyle: style,
+    ])
+    NSApp.orderFrontStandardAboutPanel(options: [.credits: credits])
   }
 }

@@ -140,6 +140,7 @@ struct ThumbnailRequest {
   private var key: ThumbnailKey?
   private var request: ThumbnailRequest?
   private var finished = false
+  private var showingPhotoThumbnail = false
   private var requestsEnabled = true
   private var pixels = 96
 
@@ -151,7 +152,8 @@ struct ThumbnailRequest {
       self.pixels = pixels
       key = next
       finished = false
-      image = NSWorkspace.shared.icon(forFile: entry.url.path)
+      showingPhotoThumbnail = false
+      image = MaterialIconTheme.shared.icon(for: entry, appearance: effectiveAppearance)
       toolTip = entry.name
     }
     requestsEnabled = automaticallyLoad
@@ -165,12 +167,24 @@ struct ThumbnailRequest {
     request = nil
   }
 
+  override func viewDidChangeEffectiveAppearance() {
+    super.viewDidChangeEffectiveAppearance()
+    if !showingPhotoThumbnail, let entry {
+      image = MaterialIconTheme.shared.icon(for: entry, appearance: effectiveAppearance)
+    }
+  }
+
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
     if window == nil {
       ThumbnailPipeline.shared.cancel(request)
       request = nil
-    } else { startIfVisible() }
+    } else {
+      if !showingPhotoThumbnail, let entry {
+        image = MaterialIconTheme.shared.icon(for: entry, appearance: effectiveAppearance)
+      }
+      startIfVisible()
+    }
   }
 
   private func startIfVisible() {
@@ -180,7 +194,10 @@ struct ThumbnailRequest {
       guard let self, self.key == expected else { return }
       self.finished = true
       self.request = nil
-      if let image { self.image = image }
+      if let image {
+        self.showingPhotoThumbnail = true
+        self.image = image
+      }
     }
   }
 }

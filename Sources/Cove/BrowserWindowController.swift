@@ -26,6 +26,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   var statusDismissTask: Task<Void, Never>?
   let operationSpinner = NSProgressIndicator()
   var busy = false
+  var externalOpenQueue: [ExternalOpenRequest] = []
+  var externalOpening = false
   var favoriteValidationCount = 0
   var operationTask: Task<Void, Never>?
   var previewURLs: [URL] = []
@@ -294,6 +296,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       operationSpinner.isHidden = true
       scheduleStatusDismiss()
       panes.forEach { $0.reload() }
+      processExternalOpens()
     }
   }
   @objc func openFolder(_ sender: Any?) {
@@ -305,22 +308,6 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     if panel.runModal() == .OK, let url = panel.url { activePane.navigate(url) }
   }
   @objc func openSelected(_ sender: Any?) { activePane.openSelected() }
-  @objc func openWith(_ sender: Any?) {
-    let urls = activePane.selection.map(\.url)
-    guard !urls.isEmpty else { return }
-    let panel = NSOpenPanel()
-    panel.canChooseFiles = true
-    panel.canChooseDirectories = false
-    panel.allowedContentTypes = [.applicationBundle]
-    panel.directoryURL = URL(fileURLWithPath: "/Applications")
-    panel.prompt = L("このアプリで開く")
-    if panel.runModal() == .OK, let app = panel.url {
-      NSWorkspace.shared.open(urls, withApplicationAt: app, configuration: .init()) {
-        [weak self] _, error in
-        if let error { Task { @MainActor [weak self] in self?.showError(error) } }
-      }
-    }
-  }
   @objc func newFolder(_ sender: Any?) {
     guard !busy, let name = prompt(L("新規フォルダ"), value: L("新しいフォルダ")) else { return }
     do { try FileOperations.validateName(name) } catch {
@@ -744,6 +731,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       return dualPane && !activePane.selection.isEmpty
     }
     if a == #selector(renameSelected(_:)) { return activePane.selection.count == 1 }
+    if a == #selector(openSelectedWithApp(_:)) {
+      guard !activePane.selection.isEmpty, let path = item.representedObject as? String else { return false }
+      return OpenWithHelper.appExists(at: path)
+    }
     let selectionActions: [Selector] = [
       #selector(trashSelected(_:)), #selector(duplicateSelected(_:)), #selector(openSelected(_:)),
       #selector(openWith(_:)), #selector(quickLook(_:)), #selector(copyFiles(_:)),
