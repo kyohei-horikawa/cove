@@ -164,6 +164,9 @@ import AppKit
       density.addItem(item)
     }
     let go = menu("移動")
+    add(go, "コマンドと場所…", #selector(BrowserWindowController.showCommandPalette(_:)), "p", [.command, .shift])
+    add(go, "フォルダへ移動…", #selector(BrowserWindowController.showLocationPalette(_:)), "p")
+    go.addItem(.separator())
     add(go, "パスを入力", #selector(BrowserWindowController.focusPath(_:)), "l")
     add(go, "戻る", #selector(BrowserWindowController.back(_:)), "[")
     add(go, "進む", #selector(BrowserWindowController.forward(_:)), "]")

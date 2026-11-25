@@ -11,15 +11,17 @@ extension BrowserWindowController: NSMenuDelegate {
     guard !busy else { NSSound.beep(); return }
     do { try snapshot.validate() } catch { showError(error); return }
     previousWorkspace = captureWorkspace(name: "直前の配置")
+    restoringWorkspace = true
     for (pane, saved) in zip(panes, snapshot.panes) { pane.applySaved(saved) }
     dualPane = snapshot.dualPane
-    paneSplit.splitView.isVertical = snapshot.splitVertical
+    setSplitOrientation(vertical: snapshot.splitVertical)
     paneSplit.splitViewItems[1].isCollapsed = !dualPane
-    rootSplit.splitViewItems[1].minimumThickness = dualPane ? 650 : 330
+    rootSplit.splitViewItems[1].minimumThickness = dualPane && snapshot.splitVertical ? 650 : 330
     rootSplit.splitViewItems[0].isCollapsed = !snapshot.sidebarVisible
     inspectorItem.isCollapsed = !snapshot.inspectorVisible
     activate(panes[snapshot.activePane])
     window?.makeFirstResponder(activePane.fileView)
+    restoringWorkspace = false
     saveState()
     status("ワークスペース「\(snapshot.name)」を開きました")
   }
@@ -59,6 +61,7 @@ extension BrowserWindowController: NSMenuDelegate {
       if let i = StateStore.shared.state.workspaces?.firstIndex(where: { $0.id == saved.id }) {
         StateStore.shared.state.workspaces?[i] = saved
         saveState()
+        status("ワークスペース名を「\(saved.name)」に変更しました")
       }
     } catch { showError(error) }
   }

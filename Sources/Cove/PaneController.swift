@@ -311,12 +311,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     owner?.activate(self)
     guard mode != viewMode else { return }
     let selected = Set(selection.map(\.url))
-    table.enumerateAvailableRowViews { row, _ in
-      for cell in row.subviews.compactMap({ $0 as? NSTableCellView }) {
-        (cell.imageView as? ThumbnailImageView)?.suspend()
-      }
-    }
-    for item in grid.visibleItems() { (item as? FileTile)?.thumbnail.suspend() }
+    suspendVisibleThumbnails()
     viewMode = mode
     viewModeControl.selectedSegment = mode == .list ? 0 : 1
     contentScroll.hasHorizontalScroller = mode == .list
@@ -333,6 +328,14 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     updateFooter()
     owner?.selectionChanged(self)
     owner?.saveState()
+  }
+  private func suspendVisibleThumbnails() {
+    table.enumerateAvailableRowViews { row, _ in
+      for cell in row.subviews.compactMap({ $0 as? NSTableCellView }) {
+        (cell.imageView as? ThumbnailImageView)?.suspend()
+      }
+    }
+    for item in grid.visibleItems() { (item as? FileTile)?.thumbnail.suspend() }
   }
   func reloadFileViews(preserving selected: Set<URL> = []) {
     restoringSelection = true
@@ -786,6 +789,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   }
   func applySaved(_ saved: SavedPane) {
     loadViewIfNeeded()
+    suspendVisibleThumbnails()
     searchTask?.cancel()
     filterRevision += 1
     allEntries = []; rows = []

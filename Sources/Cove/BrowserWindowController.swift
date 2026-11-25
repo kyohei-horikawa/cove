@@ -25,8 +25,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   var previewURLs: [URL] = []
   var volumeObservers: [NSObjectProtocol] = []
   var historyWindow: NSWindow?
+  var restoringWorkspace = false
   var previousWorkspace: WorkspaceSnapshot?
   var workspaceMenu: NSMenu?
+  var palette: CommandPalette?
   init(initial: URL?) {
     let store = StateStore.shared
     operations = FileOperations(
@@ -65,12 +67,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     paneSplit.splitView.autosaveName = "CovePaneSplit"
     for pane in panes {
       let item = NSSplitViewItem(viewController: pane)
-      item.minimumThickness = 320
+      item.minimumThickness = paneSplit.splitView.isVertical ? 320 : 180
       paneSplit.addSplitViewItem(item)
     }
     paneSplit.splitViewItems[1].isCollapsed = !dualPane
     let center = NSSplitViewItem(viewController: paneSplit)
-    center.minimumThickness = dualPane ? 650 : 330
+    center.minimumThickness = dualPane && paneSplit.splitView.isVertical ? 650 : 330
     center.holdingPriority = .defaultLow
     rootSplit.addSplitViewItem(center)
     let inspector = NSHostingController(rootView: InspectorView(model: inspectorModel))
@@ -113,6 +115,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     window.toolbar = toolbar
     window.toolbarStyle = .unifiedCompact
     if !window.setFrameUsingName("CoveMainWindow") { window.center() }
+    // AppKit can restore a collapsed split after reading its autosaved frame.
+    // The explicit Cove pane setting takes precedence over that older geometry.
+    window.contentView?.layoutSubtreeIfNeeded()
+    paneSplit.splitViewItems[1].isCollapsed = !dualPane
+    rootSplit.splitViewItems[0].isCollapsed = !(store.state.sidebarVisible ?? true)
+    inspectorItem.isCollapsed = !store.state.inspectorVisible
     activate(panes[dualPane && store.state.activePane == 1 ? 1 : 0])
     for name in [
       NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification,
@@ -153,6 +161,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     saveState()
   }
   func saveState() {
+    guard panes.count == 2, inspectorItem != nil, !restoringWorkspace else { return }
     let store = StateStore.shared
     store.state.panes = panes.map(\.saved)
     store.state.dualPane = dualPane
@@ -387,14 +396,24 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   @objc func togglePanes(_ sender: Any?) {
     dualPane.toggle()
     paneSplit.splitViewItems[1].isCollapsed = !dualPane
-    rootSplit.splitViewItems[1].minimumThickness = dualPane ? 650 : 330
+    rootSplit.splitViewItems[1].minimumThickness = dualPane && paneSplit.splitView.isVertical ? 650 : 330
     if !dualPane {
       activate(panes[0])
       window?.makeFirstResponder(panes[0].fileView)
     }
     saveState()
   }
-  @objc func toggleOrientation(_ sender: Any?) { paneSplit.splitView.isVertical.toggle(); saveState() }
+  func setSplitOrientation(vertical: Bool) {
+    // Width constraints must not become height constraints during the axis change.
+    for item in paneSplit.splitViewItems { item.minimumThickness = 0 }
+    paneSplit.splitView.isVertical = vertical
+    for item in paneSplit.splitViewItems { item.minimumThickness = vertical ? 320 : 180 }
+    rootSplit.splitViewItems[1].minimumThickness = dualPane && vertical ? 650 : 330
+  }
+  @objc func toggleOrientation(_ sender: Any?) {
+    setSplitOrientation(vertical: !paneSplit.splitView.isVertical)
+    saveState()
+  }
   @objc func toggleInspector(_ sender: Any?) {
     inspectorItem.isCollapsed.toggle()
     saveState()

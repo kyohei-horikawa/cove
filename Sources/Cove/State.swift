@@ -22,7 +22,13 @@ struct SavedState: Codable {
   let stateURL: URL
   var state: SavedState
   init() {
-    directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    // Keep development UI checks separate from the user's live tabs and workspaces.
+    let args = CommandLine.arguments
+    let isolated = args.firstIndex(of: "--state-directory").flatMap { index -> URL? in
+      guard args.indices.contains(index + 1), args[index + 1].hasPrefix("/") else { return nil }
+      return URL(fileURLWithPath: args[index + 1], isDirectory: true)
+    }
+    directory = isolated ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
       .appendingPathComponent("Cove")
     stateURL = directory.appendingPathComponent("state.json")
     if let data = try? Data(contentsOf: stateURL),

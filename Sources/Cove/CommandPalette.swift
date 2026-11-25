@@ -1,0 +1,268 @@
+import AppKit
+import CoveCore
+
+@MainActor struct PaletteEntry {
+  var title: String
+  var detail: String
+  var symbol: String
+  var keywords: String = ""
+  var run: () -> Void
+}
+
+@MainActor private final class PaletteTable: NSTableView {
+  var execute: (() -> Void)?
+  var dismiss: (() -> Void)?
+  override func keyDown(with event: NSEvent) {
+    if event.keyCode == 36 { execute?() }
+    else if event.keyCode == 53 { dismiss?() }
+    else { super.keyDown(with: event) }
+  }
+}
+
+/// Searches a small in-memory catalog, without indexing or reading files.
+@MainActor final class CommandPalette: NSWindowController, NSSearchFieldDelegate,
+  NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate
+{
+  private let search = NSSearchField()
+  private let table = PaletteTable()
+  private let empty = NSTextField(labelWithString: "一致する項目がありません")
+  private let count = NSTextField(labelWithString: "")
+  private let entries: [PaletteEntry]
+  private var matches: [PaletteEntry] = []
+  private let allowPaths: Bool
+  private let openPath: (URL) -> Void
+  init(title: String, entries: [PaletteEntry], allowPaths: Bool, openPath: @escaping (URL) -> Void) {
+    self.entries = entries; self.allowPaths = allowPaths; self.openPath = openPath
+    let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 620, height: 460),
+      styleMask: [.titled, .closable], backing: .buffered, defer: false)
+    panel.title = title
+    panel.isReleasedWhenClosed = false
+    panel.isFloatingPanel = true
+    panel.level = .floating
+    super.init(window: panel)
+    panel.delegate = self
+    let content = NSView()
+    panel.contentView = content
+    search.placeholderString = allowPaths ? "名前・操作・フォルダパスを入力" : "操作名を入力"
+    search.controlSize = .large
+    search.font = .systemFont(ofSize: 15)
+    search.sendsSearchStringImmediately = true
+    search.delegate = self
+    search.setAccessibilityLabel(title + "の検索")
+    let scroll = NSScrollView()
+    scroll.hasVerticalScroller = true
+    scroll.autohidesScrollers = true
+    scroll.borderType = .noBorder
+    table.headerView = nil
+    table.style = .inset
+    table.rowHeight = 50
+    table.intercellSpacing = NSSize(width: 0, height: 2)
+    table.addTableColumn(NSTableColumn(identifier: .init("result")))
+    table.dataSource = self; table.delegate = self
+    table.target = self; table.doubleAction = #selector(executeSelected)
+    table.setAccessibilityLabel("候補")
+    table.execute = { [weak self] in self?.executeSelected() }
+    table.dismiss = { [weak self] in self?.close() }
+    scroll.documentView = table
+    let hint = NSTextField(labelWithString: "↑↓ 選択    ↩ 実行    esc 閉じる")
+    for text in [hint, count, empty] {
+      text.font = .systemFont(ofSize: 11)
+      text.textColor = .secondaryLabelColor
+    }
+    count.alignment = .right
+    for child in [search, scroll, hint, count, empty] {
+      child.translatesAutoresizingMaskIntoConstraints = false
+      content.addSubview(child)
+    }
+    NSLayoutConstraint.activate([
+      search.topAnchor.constraint(equalTo: content.topAnchor, constant: 16),
+      search.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+      search.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
+      search.heightAnchor.constraint(equalToConstant: 34),
+      scroll.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 12),
+      scroll.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 8),
+      scroll.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -8),
+      scroll.bottomAnchor.constraint(equalTo: hint.topAnchor, constant: -10),
+      hint.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 18),
+      hint.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -12),
+      count.centerYAnchor.constraint(equalTo: hint.centerYAnchor),
+      count.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -18),
+      empty.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
+      empty.centerYAnchor.constraint(equalTo: scroll.centerYAnchor),
+    ])
+    filter()
+  }
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+  func present(relativeTo parent: NSWindow?) {
+    if let parent, let window {
+      let screen = parent.screen?.visibleFrame ?? parent.frame
+      window.setFrameOrigin(NSPoint(
+        x: max(screen.minX + 12, min(parent.frame.midX - window.frame.width / 2, screen.maxX - window.frame.width - 12)),
+        y: max(screen.minY + 12, min(parent.frame.maxY - window.frame.height - 90, screen.maxY - window.frame.height - 12))))
+      parent.addChildWindow(window, ordered: .above)
+    } else { window?.center() }
+    showWindow(nil)
+    window?.makeKeyAndOrderFront(nil)
+    window?.makeFirstResponder(search)
+  }
+  func windowDidResignKey(_ notification: Notification) { close() }
+  override func cancelOperation(_ sender: Any?) { close() }
+  func controlTextDidChange(_ obj: Notification) { filter() }
+  private func filter() {
+    let query = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    let tokens = query.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+    matches = entries.filter { entry in
+      let haystack = entry.title + " " + entry.detail + " " + entry.keywords
+      return tokens.allSatisfy { haystack.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]) != nil }
+    }
+    if allowPaths, query.hasPrefix("/") || query.hasPrefix("~/") {
+      let url = URL(fileURLWithPath: NSString(string: query).expandingTildeInPath).standardizedFileURL
+      matches.insert(PaletteEntry(title: "このパスを開く", detail: url.path, symbol: "folder",
+        run: { [openPath] in openPath(url) }), at: 0)
+    }
+    table.reloadData()
+    table.selectRowIndexes(matches.isEmpty ? [] : IndexSet(integer: 0), byExtendingSelection: false)
+    if !matches.isEmpty { table.scrollRowToVisible(0) }
+    empty.isHidden = !matches.isEmpty
+    count.stringValue = "\(matches.count)件"
+  }
+  func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+    guard !textView.hasMarkedText() else { return false }
+    if selector == #selector(NSResponder.cancelOperation(_:)) { close(); return true }
+    if selector == #selector(NSResponder.insertNewline(_:)) { executeSelected(); return true }
+    if selector == #selector(NSResponder.moveDown(_:)) || selector == #selector(NSResponder.moveUp(_:)) {
+      guard !matches.isEmpty else { return true }
+      let step = selector == #selector(NSResponder.moveDown(_:)) ? 1 : -1
+      let row = min(max(0, table.selectedRow + step), matches.count - 1)
+      table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+      table.scrollRowToVisible(row)
+      return true
+    }
+    return false
+  }
+  @objc private func executeSelected() {
+    guard matches.indices.contains(table.selectedRow) else { NSSound.beep(); return }
+    let entry = matches[table.selectedRow]
+    close()
+    DispatchQueue.main.async { entry.run() }
+  }
+  func numberOfRows(in tableView: NSTableView) -> Int { matches.count }
+  func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+    guard matches.indices.contains(row) else { return nil }
+    let entry = matches[row]
+    let cell = NSTableCellView()
+    let icon = NSImageView(image: NSImage(systemSymbolName: entry.symbol, accessibilityDescription: nil) ?? NSImage())
+    icon.contentTintColor = .secondaryLabelColor
+    let title = NSTextField(labelWithString: entry.title)
+    title.font = .systemFont(ofSize: 13, weight: .medium)
+    let detail = NSTextField(labelWithString: entry.detail)
+    detail.font = .systemFont(ofSize: 11); detail.textColor = .secondaryLabelColor
+    detail.lineBreakMode = .byTruncatingMiddle; title.lineBreakMode = .byTruncatingTail
+    let labels = NSStackView(views: [title, detail])
+    labels.orientation = .vertical; labels.alignment = .leading; labels.spacing = 3
+    for child in [icon, labels] { child.translatesAutoresizingMaskIntoConstraints = false; cell.addSubview(child) }
+    NSLayoutConstraint.activate([
+      icon.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 12),
+      icon.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+      icon.widthAnchor.constraint(equalToConstant: 20), icon.heightAnchor.constraint(equalToConstant: 20),
+      labels.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 12),
+      labels.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+      labels.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -12),
+      title.widthAnchor.constraint(lessThanOrEqualTo: labels.widthAnchor),
+      detail.widthAnchor.constraint(lessThanOrEqualTo: labels.widthAnchor),
+    ])
+    cell.textField = title; cell.imageView = icon
+    cell.toolTip = entry.detail
+    cell.setAccessibilityLabel(entry.title + ", " + entry.detail)
+    return cell
+  }
+}
+
+extension BrowserWindowController {
+  @objc func showCommandPalette(_ sender: Any?) { presentPalette(locationsOnly: false) }
+  @objc func showLocationPalette(_ sender: Any?) { presentPalette(locationsOnly: true) }
+  private func presentPalette(locationsOnly: Bool) {
+    palette?.close()
+    var entries: [PaletteEntry] = []
+    if !locationsOnly {
+      let commands: [(String, String, String, String, Selector)] = [
+        ("タイル表示", "⌥⌘2", "square.grid.2x2", "tiles grid thumbnail サムネイル", #selector(showTiles(_:))),
+        ("リスト表示", "⌥⌘1", "list.bullet", "list table", #selector(showList(_:))),
+        ("このフォルダを検索", "⌘F", "magnifyingglass", "search filter 名前", #selector(focusSearch(_:))),
+        ("2ペインを切り替え", "⌘2", "rectangle.split.2x1", "dual pane", #selector(togglePanes(_:))),
+        ("分割方向を切り替え", "左右／上下", "rectangle.split.1x2", "split orientation", #selector(toggleOrientation(_:))),
+        ("情報パネルを切り替え", "⌥⌘I", "sidebar.right", "inspector preview exif", #selector(toggleInspector(_:))),
+        ("サイドバーを切り替え", "⌥⌘S", "sidebar.left", "sidebar", #selector(toggleSidebar(_:))),
+        ("隠しファイルを切り替え", "⇧⌘.", "eye", "hidden", #selector(toggleHidden(_:))),
+        ("再読み込み", "⌘R", "arrow.clockwise", "refresh reload", #selector(refresh(_:))),
+        ("親フォルダ", "⌘↑", "arrow.up", "parent up", #selector(parentFolder(_:))),
+        ("新規タブ", "⌘T", "plus.square", "new tab", #selector(newTab(_:))),
+        ("閉じたタブを復元", "⇧⌘T", "arrow.uturn.backward", "restore tab", #selector(restoreTab(_:))),
+        ("お気に入りを切り替え", "⇧⌘D", "star", "favorite bookmark", #selector(addFavorite(_:))),
+        ("現在の状態をワークスペースに保存…", "⇧⌘S", "rectangle.3.group", "workspace save", #selector(saveWorkspace(_:))),
+        ("直前の配置に戻す", "ワークスペース切替を戻す", "arrow.uturn.backward", "workspace undo", #selector(restorePreviousWorkspace(_:))),
+        ("フォルダ統計…", "⇧⌘I", "chart.bar", "statistics size 容量", #selector(showStatistics(_:))),
+        ("操作履歴…", "⇧⌘H", "clock", "history log", #selector(showHistory(_:))),
+        ("Quick Look", "Space", "eye", "preview プレビュー", #selector(quickLook(_:))),
+        ("絶対パスをコピー", "⌥⌘C", "doc.on.clipboard", "copy path", #selector(copyPaths(_:))),
+        ("対向ペインへコピー", "F5", "doc.on.doc", "copy transfer", #selector(copyToOther(_:))),
+        ("新規フォルダ…", "⇧⌘N", "folder.badge.plus", "new folder", #selector(newFolder(_:))),
+      ]
+      for (title, detail, symbol, keywords, selector) in commands {
+        let item = NSMenuItem(title: title, action: selector, keyEquivalent: "")
+        guard validateMenuItem(item) else { continue }
+        entries.append(PaletteEntry(title: title, detail: "操作 ・ " + detail, symbol: symbol, keywords: keywords,
+          run: { [weak self] in
+            guard let self, self.validateMenuItem(item) else { NSSound.beep(); return }
+            NSApp.sendAction(selector, to: self, from: item)
+          }))
+      }
+      for (title, tag) in [("表示密度：コンパクト", 24), ("表示密度：標準", 30), ("表示密度：ゆったり", 38)] {
+        entries.append(PaletteEntry(title: title, detail: "リスト行・タイルのサイズ", symbol: "rectangle.grid.1x2",
+          keywords: "density size", run: { [weak self] in
+            let item = NSMenuItem(); item.tag = tag; self?.setDensity(item)
+          }))
+      }
+      for (tag, title) in ["システムに合わせる", "ライト", "ダーク"].enumerated() {
+        entries.append(PaletteEntry(title: "外観：" + title, detail: "Coveの外観", symbol: "circle.lefthalf.filled",
+          keywords: "appearance theme " + ["system", "light", "dark"][tag], run: { [weak self] in
+            let item = NSMenuItem(); item.tag = tag; self?.setAppearance(item)
+          }))
+      }
+      for kind in FileKindFilter.allCases {
+        entries.append(PaletteEntry(title: kind == .all ? "種類フィルターを解除" : "\(kind.title)だけ表示",
+          detail: "種類フィルター ・ " + activePane.url.lastPathComponent, symbol: "line.3.horizontal.decrease.circle",
+          keywords: "filter " + kind.rawValue, run: { [weak self] in self?.activePane.setKindFilter(kind) }))
+      }
+      for workspace in StateStore.shared.state.workspaces ?? [] where !busy {
+        entries.append(PaletteEntry(title: workspace.name, detail: "ワークスペース ・ \(workspace.dualPane ? 2 : 1)ペイン",
+          symbol: "rectangle.3.group", keywords: "workspace", run: { [weak self] in self?.restoreWorkspace(workspace) }))
+      }
+    }
+    var paths = Set<String>()
+    func location(_ url: URL, title: String, symbol: String, category: String, keywords: String = "") {
+      let url = url.standardizedFileURL
+      guard paths.insert(url.path).inserted else { return }
+      entries.append(PaletteEntry(title: title, detail: category + " ・ " + url.path, symbol: symbol,
+        keywords: keywords, run: { [weak self] in self?.activePane.navigate(url) }))
+    }
+    for path in StateStore.shared.state.favorites {
+      let url = URL(fileURLWithPath: path)
+      location(url, title: url.lastPathComponent, symbol: "star", category: "お気に入り")
+    }
+    for path in StateStore.shared.state.recent {
+      let url = URL(fileURLWithPath: path)
+      location(url, title: url.lastPathComponent.isEmpty ? "/" : url.lastPathComponent, symbol: "clock", category: "最近のフォルダ")
+    }
+    for row in sidebar.rows {
+      if let url = row.url { location(url, title: row.title, symbol: row.symbol, category: "場所") }
+    }
+    for pane in panes {
+      for tab in pane.tabs { location(tab.url, title: tab.url.lastPathComponent, symbol: "folder", category: "開いているタブ") }
+    }
+    let controller = CommandPalette(title: locationsOnly ? "フォルダへ移動" : "コマンドと場所", entries: entries,
+      allowPaths: true, openPath: { [weak self] in self?.activePane.navigate($0) })
+    palette = controller
+    controller.present(relativeTo: window)
+  }
+}

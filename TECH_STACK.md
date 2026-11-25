@@ -41,3 +41,20 @@ Electron: macOS専用でWebランタイムを抱える必要がない。Rust/C/C
 
 ## タイル／サムネイル追加時の確認
 NSCollectionViewのwillDisplay／didEndDisplayingで可視画像要求を管理。処理は全体で2件まで、選択画像を優先。メモリ64MiB／256件、ディスク256MiB／2048件のLRUを導入。リスト／タイル／情報パネルが同じ経路を利用する。Sony α1 II実物ARW（58,654,720 bytes）から342×512 PNG（140,169 bytes）を取得し、元ファイルのSHA-256とmtimeが不変であることを確認。QuickLookThumbnailing／ExifTool／SQLiteは追加していない。計測条件はdocs/BENCHMARKS.mdを参照。
+
+
+## 類似製品の比較と採用判断（2026-11-25〜26）
+
+公式の機能紹介・マニュアルを比較した。各製品を購入・インストールして性能を比較した意味ではない。Coveで既存機能と組み合わせやすく、写真の内容を変更せず使えるものから選んだ。
+
+| 製品・公式資料 | 参考になった機能 | Coveでの判断 |
+|---|---|---|
+| [ForkLift](https://www.binarynights.com/manual) | 2ペイン、検索・フィルター、保存プリセット | 名前検索に種類フィルターを追加。転送プリセットは後続 |
+| [QSpace](https://qspace.awehunt.com/en-us/guide/workspace.html) | レイアウト・フォルダ・表示設定を保存するワークスペース | 名前付きワークスペースとして採用。Coveは現在1/2ペイン |
+| [Path Finder](https://cocoatech.io/features/) | Drop Stack、フォルダ比較、モジュール、バッチ改名 | 一時的なファイル置き場は候補。コピーキューとの整理が必要で今回は保留 |
+| [Bloom](https://bloomapp.club/user-guide) | ワークスペース、種類などのフィルター、情報パネル | フィルターをペイン単位に配置。既存情報パネルと併用 |
+| [Fileside](https://www.fileside.app/) | 保存した配置、場所パレット、お気に入り・最近への移動 | ⌘Pの場所パレットに採用。多数ペインは保留 |
+| [Marta](https://marta.sh/docs/core/actions/) | ⇧⌘PのActionsパネル、文字入力で操作を選ぶ | ⇧⌘Pのコマンドと場所パレットに採用。既存操作を呼ぶ |
+| [Nimble Commander](https://magnumbytes.com/) | キーボード中心の操作、名前のフィルター、クイックリスト | 矢印・Return・Escとキーワード検索で操作を統一 |
+
+Cove独自の実装範囲: ワークスペースはフォルダの内容を変更せず、設定スナップショットだけをJSONへ保存する。切替前の配置も起動中に1件保持する。種類分類はDirectoryService actorで名前検索と合成し、一覧の既存結果を再利用する。パレットはNSPanel + NSTableViewを用い、候補は既存状態から作る。ディスク全体の新規走査や外部サービスは追加していない。複数条件のEXIF検索、Drop Stack、バッチ改名、転送キューは、プレビュー・衝突検査・進捗と復旧設計を含めて今後検討する。
