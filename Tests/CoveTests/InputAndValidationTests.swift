@@ -128,3 +128,13 @@ import Testing
   #expect(pane.tabs[0].url.path == "/usr")
   #expect(pane.closedTabs.map(\.path) == ["/tmp", "/var"])
 }
+
+@Test @MainActor func nextAvailableFolderNameAvoidsCaseInsensitiveCollisions() {
+  #expect(BrowserWindowController.nextAvailableFolderName(base: "New Folder", existingNames: []) == "New Folder")
+  #expect(
+    BrowserWindowController.nextAvailableFolderName(
+      base: "New Folder", existingNames: ["new folder", "New Folder 2"]) == "New Folder 3")
+  #expect(
+    BrowserWindowController.nextAvailableFolderName(
+      base: "新しいフォルダ", existingNames: ["新しいフォルダ"]) == "新しいフォルダ 2")
+}

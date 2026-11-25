@@ -30,10 +30,13 @@ import Testing
   let a = folder.appendingPathComponent("a.txt"), b = folder.appendingPathComponent(".hidden")
   try Data().write(to: a); try Data().write(to: b)
   let service = DirectoryService()
-  #expect(try await service.openLocations(for: [folder]) == [OpenLocation(folder: folder)])
-  #expect(try await service.openLocations(for: [folder], revealing: true) == [OpenLocation(folder: root, selection: [folder])])
-  #expect(try await service.openLocations(for: [a, b, a]) == [OpenLocation(folder: folder, selection: [a, b])])
-  #expect(try await service.openLocations(for: [folder, a]) == [OpenLocation(folder: folder, selection: [a])])
+  let folderNoSlash = URL(fileURLWithPath: folder.path)
+  #expect(try await service.openLocations(for: [folder]) == [OpenLocation(folder: folderNoSlash)])
+  #expect(try await service.openLocations(for: [folder], revealing: true) == [OpenLocation(folder: URL(fileURLWithPath: root.path), selection: [folderNoSlash])])
+  #expect(try await service.openLocations(for: [a, b, a]) == [OpenLocation(folder: folderNoSlash, selection: [a, b])])
+  // Folder URL without isDirectory flag must still merge cleanly with a file in the same folder.
+  #expect(try await service.openLocations(for: [folderNoSlash, a]) == [OpenLocation(folder: folderNoSlash, selection: [a])])
+  #expect(try await service.openLocations(for: [folder, a]) == [OpenLocation(folder: folderNoSlash, selection: [a])])
   await #expect(throws: (any Error).self) { try await service.openLocations(for: [URL(string: "https://example.com/")!]) }
   await #expect(throws: (any Error).self) { try await service.openLocations(for: [folder.appendingPathComponent("missing")]) }
 }

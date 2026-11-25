@@ -15,13 +15,13 @@ extension DirectoryService {
     for original in urls {
       try Task.checkCancellation()
       guard original.isFileURL else { throw CoveError.unsupported("ローカルのパスを指定してください。") }
-      let url = original.standardizedFileURL
+      let url = URL(fileURLWithPath: original.standardizedFileURL.path)
       let entry = try FileEntry(url: url)
       let reveal = !entry.isDirectory || (revealing && url.path != "/")
-      let folder = reveal ? url.deletingLastPathComponent() : url
+      let folder = reveal ? URL(fileURLWithPath: url.deletingLastPathComponent().standardizedFileURL.path) : url
       let selection = reveal ? [url] : []
-      if let index = locations.firstIndex(where: { $0.folder == folder }) {
-        for item in selection where !locations[index].selection.contains(item) {
+      if let index = locations.firstIndex(where: { $0.folder.path == folder.path }) {
+        for item in selection where !locations[index].selection.contains(where: { $0.path == item.path }) {
           locations[index].selection.append(item)
         }
       } else { locations.append(OpenLocation(folder: folder, selection: selection)) }

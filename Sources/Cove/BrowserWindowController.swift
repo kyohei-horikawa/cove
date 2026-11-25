@@ -352,8 +352,20 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     if panel.runModal() == .OK, let url = panel.url { activePane.navigate(url) }
   }
   @objc func openSelected(_ sender: Any?) { activePane.openSelected() }
+  static func nextAvailableFolderName(base: String, existingNames: Set<String>) -> String {
+    let lowered = Set(existingNames.map { $0.lowercased() })
+    if !lowered.contains(base.lowercased()) { return base }
+    for n in 2...1000 {
+      let candidate = "\(base) \(n)"
+      if !lowered.contains(candidate.lowercased()) { return candidate }
+    }
+    return base
+  }
   @objc func newFolder(_ sender: Any?) {
-    guard !busy, let name = prompt(L("新規フォルダ"), value: L("新しいフォルダ")) else { return }
+    guard !busy else { return }
+    let existing = Set(activePane.allEntries.map(\.name))
+    let suggested = Self.nextAvailableFolderName(base: L("新しいフォルダ"), existingNames: existing)
+    guard let name = prompt(L("新規フォルダ"), value: suggested) else { return }
     do { try FileOperations.validateName(name) } catch {
       showError(error)
       return
@@ -382,6 +394,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
         L("名前を変更"), value: selected.name,
         selection: Self.renameSelectionRange(for: selected.name, isDirectory: selected.isDirectory))
     else { return }
+    guard name != selected.name else { return }
     do { try FileOperations.validateName(name) } catch {
       showError(error)
       return
@@ -407,8 +420,15 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
         urls.prefix(5).map(\.lastPathComponent).joined(separator: "\n"), button: L("ゴミ箱に入れる"))
     { return }
     let ops = operations
-    runOperation(L("ゴミ箱へ移動")) {
-      for url in urls { try await ops.trash(url) }
+    let label = L("ゴミ箱へ移動")
+    let total = urls.count
+    runOperation(label) { [weak self] in
+      for (index, url) in urls.enumerated() {
+        if total > 1 {
+          await MainActor.run { self?.status("\(label) (\(index + 1)/\(total))") }
+        }
+        try await ops.trash(url)
+      }
       return []
     }
   }
@@ -424,9 +444,14 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     let urls = activePane.selection.map(\.url)
     guard !urls.isEmpty, !busy else { return }
     let ops = operations
-    runOperation(L("複製して検証中")) {
+    let label = L("複製して検証中")
+    let total = urls.count
+    runOperation(label) { [weak self] in
       var created: [URL] = []
-      for source in urls {
+      for (index, source) in urls.enumerated() {
+        if total > 1 {
+          await MainActor.run { self?.status("\(label) (\(index + 1)/\(total))") }
+        }
         created.append(try await ops.duplicate(source))
       }
       return created
@@ -475,9 +500,14 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       return
     }
     let ops = operations
-    runOperation(moving ? L("移動と検証中") : L("コピーと検証中")) {
+    let label = moving ? L("移動と検証中") : L("コピーと検証中")
+    let total = sources.count
+    runOperation(label) { [weak self] in
       var created: [URL] = []
-      for source in sources {
+      for (index, source) in sources.enumerated() {
+        if total > 1 {
+          await MainActor.run { self?.status("\(label) (\(index + 1)/\(total))") }
+        }
         let target = destination.appendingPathComponent(source.lastPathComponent)
         if moving {
           try await ops.moveFile(source, to: target)
@@ -984,8 +1014,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       }
       button.state = selected ? .on : .off
       button.contentTintColor = selected ? .labelColor : .secondaryLabelColor
-      if id == "transfer", let otherPane {
-        button.toolTip = L("ペイン%@へコピー", String(otherPane.number)) + " · F5"
+      if id == "transfer" {
+        button.toolTip = otherPane.map { L("ペイン%@へコピー", String($0.number)) + " · F5" }
+          ?? L("対向ペインへコピー F5")
       }
     }
     return enabled

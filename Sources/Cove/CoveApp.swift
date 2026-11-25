@@ -52,6 +52,7 @@ import Carbon
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
   {
     browser.showWindow(nil)
+    browser.window?.makeFirstResponder(browser.activePane.fileView)
     return true
   }
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -261,7 +262,12 @@ import Carbon
     browser.menuNeedsUpdate(workspaces)
     let window = menu(L("ウィンドウ"))
     NSApp.windowsMenu = window
-    add(window, L("最小化"), #selector(NSWindow.performMiniaturize(_:)), "m", target: browser.window)
+    let minimize = NSMenuItem(title: L("最小化"), action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+    minimize.target = nil
+    window.addItem(minimize)
+    let zoom = NSMenuItem(title: L("拡大／縮小"), action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+    zoom.target = nil
+    window.addItem(zoom)
     let help = menu(L("ヘルプ"))
     NSApp.helpMenu = help
     add(help, L("Coveについて"), #selector(showAbout(_:)), target: self)

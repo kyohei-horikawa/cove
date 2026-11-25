@@ -188,8 +188,9 @@ public actor FileOperations: FileOperating {
   }
   public func duplicate(_ source: URL) throws -> URL {
     try Task.checkCancellation()
-    let entry = try FileEntry(url: source)
-    let parent = source.deletingLastPathComponent()
+    let freshSource = URL(fileURLWithPath: source.standardizedFileURL.path)
+    let entry = try FileEntry(url: freshSource)
+    let parent = freshSource.deletingLastPathComponent()
     for attempt in 1...1000 {
       try Task.checkCancellation()
       let candidateName = Self.duplicateCandidateName(
@@ -209,7 +210,7 @@ public actor FileOperations: FileOperating {
     try Task.checkCancellation()
     try Self.validateName(destination.lastPathComponent)
     try ensureFree(destination)
-    let sourceEntry = try FileEntry(url: source)
+    let sourceEntry = try FileEntry(url: URL(fileURLWithPath: source.standardizedFileURL.path))
     if sourceEntry.isDirectory && !sourceEntry.isSymbolicLink {
       let sourcePath = source.resolvingSymlinksInPath().standardizedFileURL.path
       let parent = destination.deletingLastPathComponent().resolvingSymlinksInPath()
@@ -237,7 +238,7 @@ public actor FileOperations: FileOperating {
     try log("done:verified-copy", source, destination)
   }
   public func moveFile(_ source: URL, to destination: URL) throws {
-    let e = try FileEntry(url: source)
+    let e = try FileEntry(url: URL(fileURLWithPath: source.standardizedFileURL.path))
     guard !e.isDirectory && !e.isSymbolicLink else {
       throw CoveError.unsupported("初期版の検証付き移動は通常ファイルのみ対応します。フォルダはコピーをご利用ください。")
     }

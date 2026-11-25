@@ -221,7 +221,11 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     table.menu = makeContextMenu()
     table.backgroundMenu = makeBackgroundMenu()
     configureGrid()
-    if let initialDisplay { restoreDisplay(initialDisplay) }
+    if let initialDisplay {
+      restoreDisplay(initialDisplay)
+    } else {
+      table.sortDescriptors = [NSSortDescriptor(key: "name", ascending: true)]
+    }
     initialDisplay = nil
     scroll.documentView = fileView
     footer.font = .systemFont(ofSize: 11)
@@ -421,11 +425,13 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     contentScroll.documentView = fileView
     if mode == .tiles {
       grid.setFrameSize(NSSize(width: contentScroll.contentSize.width, height: contentScroll.contentSize.height))
+      grid.collectionViewLayout?.invalidateLayout()
+    } else {
+      table.sizeLastColumnToFit()
     }
     reloadFileViews(preserving: selected)
     if let first = rows.firstIndex(where: { selected.contains($0.url) }) {
-      if mode == .list { table.scrollRowToVisible(first) }
-      else { grid.scrollToItems(at: [IndexPath(item: first, section: 0)], scrollPosition: .top) }
+      scrollToRow(first)
     }
     view.window?.makeFirstResponder(fileView)
     updateFooter()
@@ -439,6 +445,17 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       }
     }
     for item in grid.visibleItems() { (item as? FileTile)?.thumbnail.suspend() }
+  }
+  func scrollToRow(_ index: Int) {
+    guard rows.indices.contains(index) else { return }
+    if viewMode == .list {
+      table.scrollRowToVisible(index)
+    } else {
+      grid.layoutSubtreeIfNeeded()
+      if index < grid.numberOfItems(inSection: 0) {
+        grid.scrollToItems(at: [IndexPath(item: index, section: 0)], scrollPosition: .top)
+      }
+    }
   }
   func reloadFileViews(preserving selected: Set<URL> = []) {
     restoringSelection = true
@@ -974,7 +991,10 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     }
   }
   @objc func breadcrumbClicked() {
-    if let path = breadcrumb.clickedPathItem?.url { navigate(path) }
+    if let path = breadcrumb.clickedPathItem?.url {
+      navigate(path)
+      view.window?.makeFirstResponder(fileView)
+    }
   }
   @objc func copyFolderPath() {
     owner?.activate(self)
@@ -1108,7 +1128,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       do {
         let filtered = try await service.filtered(in: entries, query: query, kind: kind)
         let sorted: [FileEntry]
-        if let sortKey {
+        if let sortKey, !(sortKey == "name" && ascending) {
           sorted = try await service.sorted(entries: filtered, by: sortKey, ascending: ascending)
         } else {
           sorted = filtered
@@ -1119,10 +1139,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
         pendingSessionSelection = nil
         reloadFileViews(preserving: selected)
         if reveal, let index = rows.firstIndex(where: { selected.contains($0.url) }) {
-          if viewMode == .list { table.scrollRowToVisible(index) }
-          else if index < grid.numberOfItems(inSection: 0) {
-            grid.scrollToItems(at: [IndexPath(item: index, section: 0)], scrollPosition: .top)
-          }
+          scrollToRow(index)
         }
         let isFiltered = !query.isEmpty || kind != .all
         emptyIcon.image = NSImage(
@@ -1330,8 +1347,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     }
     reloadFileViews(preserving: selected)
     if let first = rows.firstIndex(where: { selected.contains($0.url) }) {
-      if viewMode == .list { table.scrollRowToVisible(first) }
-      else { grid.scrollToItems(at: [IndexPath(item: first, section: 0)], scrollPosition: .top) }
+      scrollToRow(first)
     }
   }
   private func restoreDisplay(_ saved: SavedPane) {
@@ -1345,7 +1361,9 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     }
     if let key = saved.sortKey, BrowserColumn(rawValue: key) != nil {
       table.sortDescriptors = [NSSortDescriptor(key: key, ascending: saved.sortAscending ?? true)]
-    } else { table.sortDescriptors = [] }
+    } else {
+      table.sortDescriptors = [NSSortDescriptor(key: "name", ascending: true)]
+    }
   }
   func teardown() {
     loadTask?.cancel()
