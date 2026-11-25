@@ -62,6 +62,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   private var isActive = false
   private var revealSelectedTab = false
   private var searchButton: NSButton!
+  private var copyPathButton: NSButton!
   private var locationMode: LocationMode = .breadcrumb
   private enum LocationMode { case breadcrumb, path, search }
   private let monitor = PaneFolderMonitor()
@@ -151,7 +152,10 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     search.isHidden = true
     location.setContentHuggingPriority(.init(1), for: .horizontal)
     searchButton = symbolButton("magnifyingglass", "このフォルダを検索 ⌘F", target: self, action: #selector(toggleSearch))
-    let nav = horizontal([backButton, forwardButton, location, searchButton], spacing: 4)
+    copyPathButton = symbolButton("doc.on.doc", "現在のフォルダパスをコピー", target: self, action: #selector(copyFolderPath))
+    copyPathButton.symbolConfiguration = .init(pointSize: 13, weight: .regular)
+    copyPathButton.setAccessibilityLabel("フォルダパスをコピー ペイン\(number)")
+    let nav = horizontal([backButton, forwardButton, location, copyPathButton, searchButton], spacing: 4)
     nav.translatesAutoresizingMaskIntoConstraints = false
     header.addSubview(tabsRow)
     header.addSubview(nav)
@@ -250,14 +254,14 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       nav.heightAnchor.constraint(equalToConstant: 32),
       location.heightAnchor.constraint(equalToConstant: 28),
       location.widthAnchor.constraint(greaterThanOrEqualToConstant: 80),
-      location.widthAnchor.constraint(equalTo: nav.widthAnchor, constant: -84),
-      footerRow.heightAnchor.constraint(equalToConstant: 32),
+      location.widthAnchor.constraint(equalTo: nav.widthAnchor, constant: -112),
+      footerRow.heightAnchor.constraint(equalToConstant: 28),
       emptyLabel.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
       emptyLabel.centerYAnchor.constraint(equalTo: scroll.centerYAnchor),
       emptyLabel.widthAnchor.constraint(lessThanOrEqualTo: scroll.widthAnchor, constant: -24),
     ])
     footerRow.edgeInsets = NSEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
-    for button in [backButton, forwardButton, addTab, tabMenu, searchButton] {
+    for button in [backButton, forwardButton, addTab, tabMenu, searchButton, copyPathButton] {
       button?.isBordered = false
       button?.widthAnchor.constraint(equalToConstant: 24).isActive = true
       button?.heightAnchor.constraint(equalToConstant: 28).isActive = true
@@ -591,6 +595,12 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   @objc func breadcrumbClicked() {
     if let path = breadcrumb.clickedPathItem?.url { navigate(path) }
   }
+  @objc func copyFolderPath() {
+    owner?.activate(self)
+    NSPasteboard.general.clearContents()
+    let copied = NSPasteboard.general.setString(url.path, forType: .string)
+    owner?.status(copied ? "フォルダパスをコピーしました" : "フォルダパスをコピーできませんでした")
+  }
   @objc func refresh() { reload() }
   private func scheduleWatchRefresh() {
     if listingLoading { pendingWatchRefresh = true; return }
@@ -627,6 +637,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     pathField.stringValue = folder.path
     breadcrumb.url = folder
     breadcrumb.toolTip = folder.path + "\n⌘Lでパスを編集"
+    copyPathButton.toolTip = "現在のフォルダパスをコピー\n" + folder.path
     backButton.isEnabled = tabs[tabIndex].index > 0
     forwardButton.isEnabled = tabs[tabIndex].index + 1 < tabs[tabIndex].history.count
     listingLoading = true

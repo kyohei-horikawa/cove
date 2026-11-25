@@ -203,6 +203,7 @@ extension BrowserWindowController {
         ("新規タブ", "⌘T", "plus.square", "new tab", #selector(newTab(_:))),
         ("閉じたタブを復元", "⇧⌘T", "arrow.uturn.backward", "restore tab", #selector(restoreTab(_:))),
         ("お気に入りを切り替え", "⇧⌘D", "star", "favorite bookmark", #selector(addFavorite(_:))),
+        ("お気に入りフォルダを追加…", "フォルダを選択", "folder.badge.plus", "favorite add folder", #selector(chooseFavoriteFolders(_:))),
         ("現在の状態をワークスペースに保存…", "⇧⌘S", "rectangle.3.group", "workspace save", #selector(saveWorkspace(_:))),
         ("直前の配置に戻す", "ワークスペース切替を戻す", "arrow.uturn.backward", "workspace undo", #selector(restorePreviousWorkspace(_:))),
         ("フォルダ統計…", "⇧⌘I", "chart.bar", "statistics size 容量", #selector(showStatistics(_:))),

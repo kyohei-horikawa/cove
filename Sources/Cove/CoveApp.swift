@@ -188,6 +188,7 @@ import AppKit
     add(go, "ペインを切り替え", #selector(BrowserWindowController.switchPane(_:)), "\t", .control)
     add(
       go, "お気に入りを切り替え", #selector(BrowserWindowController.addFavorite(_:)), "d", [.command, .shift])
+    add(go, "お気に入りにフォルダを追加…", #selector(BrowserWindowController.chooseFavoriteFolders(_:)))
     let workspaces = menu("ワークスペース")
     browser.workspaceMenu = workspaces
     workspaces.delegate = browser

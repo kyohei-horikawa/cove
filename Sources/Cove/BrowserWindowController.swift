@@ -18,7 +18,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   var dualPane: Bool
   var inspectorItem: NSSplitViewItem!
   let operations: FileOperations
-  let statusLabel = NSTextField(labelWithString: "準備完了")
+  let statusLabel = NSTextField(labelWithString: "")
+  let statusNotice = StatusNoticeView()
+  var statusDismissTask: Task<Void, Never>?
   let operationSpinner = NSProgressIndicator()
   var busy = false
   var operationTask: Task<Void, Never>?
@@ -91,21 +93,38 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     operationSpinner.style = .spinning
     operationSpinner.controlSize = .small
     operationSpinner.isDisplayedWhenStopped = false
+    operationSpinner.isHidden = true
+    operationSpinner.translatesAutoresizingMaskIntoConstraints = false
     statusLabel.font = .systemFont(ofSize: 11)
-    statusLabel.textColor = .secondaryLabelColor
+    statusLabel.textColor = .labelColor
     statusLabel.lineBreakMode = .byTruncatingMiddle
-    let statusBar = horizontal([operationSpinner, statusLabel])
-    statusBar.translatesAutoresizingMaskIntoConstraints = false
-    content.view.addSubview(statusBar)
+    statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    let noticeContent = horizontal([operationSpinner, statusLabel])
+    noticeContent.translatesAutoresizingMaskIntoConstraints = false
+    statusNotice.material = .popover
+    statusNotice.blendingMode = .withinWindow
+    statusNotice.state = .active
+    statusNotice.wantsLayer = true
+    statusNotice.layer?.cornerRadius = 8
+    statusNotice.layer?.masksToBounds = true
+    statusNotice.isHidden = true
+    statusNotice.translatesAutoresizingMaskIntoConstraints = false
+    statusNotice.addSubview(noticeContent)
+    content.view.addSubview(statusNotice)
     NSLayoutConstraint.activate([
       splitView.leadingAnchor.constraint(equalTo: content.view.leadingAnchor),
       splitView.trailingAnchor.constraint(equalTo: content.view.trailingAnchor),
       splitView.topAnchor.constraint(equalTo: content.view.topAnchor),
-      splitView.bottomAnchor.constraint(equalTo: statusBar.topAnchor, constant: -1),
-      statusBar.leadingAnchor.constraint(equalTo: content.view.leadingAnchor, constant: 12),
-      statusBar.trailingAnchor.constraint(equalTo: content.view.trailingAnchor, constant: -12),
-      statusBar.bottomAnchor.constraint(equalTo: content.view.bottomAnchor),
-      statusBar.heightAnchor.constraint(equalToConstant: 27),
+      splitView.bottomAnchor.constraint(equalTo: content.view.bottomAnchor),
+      operationSpinner.widthAnchor.constraint(equalToConstant: 16),
+      operationSpinner.heightAnchor.constraint(equalToConstant: 16),
+      statusNotice.leadingAnchor.constraint(equalTo: paneSplit.view.leadingAnchor, constant: 12),
+      statusNotice.trailingAnchor.constraint(lessThanOrEqualTo: paneSplit.view.trailingAnchor, constant: -12),
+      statusNotice.bottomAnchor.constraint(equalTo: paneSplit.view.bottomAnchor, constant: -36),
+      noticeContent.leadingAnchor.constraint(equalTo: statusNotice.leadingAnchor, constant: 10),
+      noticeContent.trailingAnchor.constraint(equalTo: statusNotice.trailingAnchor, constant: -10),
+      noticeContent.topAnchor.constraint(equalTo: statusNotice.topAnchor, constant: 7),
+      noticeContent.bottomAnchor.constraint(equalTo: statusNotice.bottomAnchor, constant: -7),
     ])
     window.contentViewController = content
     let toolbar = NSToolbar(identifier: "CoveToolbar")
@@ -186,6 +205,19 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   func status(_ text: String) {
     statusLabel.stringValue = text
     statusLabel.toolTip = text
+    operationSpinner.isHidden = !busy
+    statusNotice.isHidden = false
+    scheduleStatusDismiss()
+  }
+  private func scheduleStatusDismiss() {
+    statusDismissTask?.cancel()
+    guard !busy else { return }
+    statusDismissTask = Task { [weak self] in
+      do { try await Task.sleep(for: .seconds(3)) } catch { return }
+      guard !Task.isCancelled else { return }
+      self?.statusNotice.isHidden = true
+      self?.statusDismissTask = nil
+    }
   }
   func showError(_ error: any Error) {
     let a = NSAlert()
@@ -237,6 +269,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       busy = false
       updateToolbar()
       operationSpinner.stopAnimation(nil)
+      operationSpinner.isHidden = true
+      scheduleStatusDismiss()
       panes.forEach { $0.reload() }
     }
   }
@@ -471,6 +505,35 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     store.save()
     sidebar.refresh()
     updateToolbar()
+  }
+  @objc func chooseFavoriteFolders(_ sender: Any?) {
+    guard let window else { return }
+    let panel = NSOpenPanel()
+    panel.title = "お気に入りに追加するフォルダを選択"
+    panel.prompt = "追加"
+    panel.canChooseDirectories = true
+    panel.canChooseFiles = false
+    panel.allowsMultipleSelection = true
+    panel.directoryURL = activePane.url
+    panel.beginSheetModal(for: window) { [weak self] response in
+      guard response == .OK else { return }
+      self?.addFavoriteFolders(panel.urls)
+    }
+  }
+  private func addFavoriteFolders(_ urls: [URL]) {
+    let store = StateStore.shared
+    var added = 0
+    for url in urls {
+      let path = url.standardizedFileURL.path
+      if !store.state.favorites.contains(path) {
+        store.state.favorites.append(path)
+        added += 1
+      }
+    }
+    store.save()
+    sidebar.refresh()
+    updateToolbar()
+    status(added == 0 ? "選んだフォルダはすでにお気に入りに登録されています" : "\(added)個のフォルダをお気に入りに追加しました")
   }
   @objc func showStatistics(_ sender: Any?) {
     let folder = activePane.url

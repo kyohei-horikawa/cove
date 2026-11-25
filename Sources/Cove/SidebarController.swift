@@ -6,6 +6,7 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     var title: String
     var symbol: String
     var url: URL?
+    var offersFavoriteAddition = false
   }
   weak var owner: BrowserWindowController?
   let table = NSTableView()
@@ -53,12 +54,10 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     ] {
       rows.append(Row(title: name, symbol: symbol, url: home.appendingPathComponent(folder)))
     }
-    if !StateStore.shared.state.favorites.isEmpty {
-      rows.append(Row(title: "お気に入り", symbol: "", url: nil))
-      for path in StateStore.shared.state.favorites {
-        let url = URL(fileURLWithPath: path)
-        rows.append(Row(title: url.lastPathComponent, symbol: "star", url: url))
-      }
+    rows.append(Row(title: "お気に入り", symbol: "", url: nil, offersFavoriteAddition: true))
+    for path in StateStore.shared.state.favorites {
+      let url = URL(fileURLWithPath: path)
+      rows.append(Row(title: url.lastPathComponent.isEmpty ? "/" : url.lastPathComponent, symbol: "star", url: url))
     }
     rows.append(Row(title: "場所", symbol: "", url: nil))
     for volume in FileManager.default.mountedVolumeURLs(
@@ -101,6 +100,19 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
       let text = NSTextField(labelWithString: data.title)
       text.font = .systemFont(ofSize: 11, weight: .semibold)
       text.textColor = .secondaryLabelColor
+      if data.offersFavoriteAddition {
+        let add = symbolButton("plus", "お気に入りフォルダを追加", target: self, action: #selector(addFavoriteFolder))
+        add.bezelStyle = .inline
+        add.showsBorderOnlyWhileMouseInside = true
+        add.symbolConfiguration = .init(pointSize: 11, weight: .medium)
+        add.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+          add.widthAnchor.constraint(equalToConstant: 22),
+          add.heightAnchor.constraint(equalToConstant: 22),
+        ])
+        text.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        return horizontal([text, NSView(), add], spacing: 4)
+      }
       return text
     }
     let cell = NSTableCellView()
@@ -129,4 +141,5 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     let i = table.selectedRow
     if rows.indices.contains(i), let url = rows[i].url { owner?.activePane.navigate(url) }
   }
+  @objc private func addFavoriteFolder() { owner?.chooseFavoriteFolders(nil) }
 }

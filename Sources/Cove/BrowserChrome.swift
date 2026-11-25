@@ -1,5 +1,10 @@
 import AppKit
 
+/// Status feedback should not reserve a second bottom bar or intercept file clicks.
+@MainActor final class StatusNoticeView: NSVisualEffectView {
+  override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 /// Keep symbol size independent of the toolbar's automatic image scaling.
 @MainActor final class ToolbarIconButton: NSButton {
   init(symbol: String, label: String, help: String, target: AnyObject, action: Selector,
@@ -72,10 +77,9 @@ import AppKit
     selectButton = NSButton(title: name, target: target, action: #selector(PaneController.selectTab(_:)))
     super.init(frame: .zero)
     selectButton.tag = index
-    selectButton.isBordered = true
-    selectButton.showsBorderOnlyWhileMouseInside = true
+    selectButton.isBordered = false
     selectButton.bezelStyle = .inline
-    selectButton.alignment = .left
+    selectButton.alignment = .center
     selectButton.font = .systemFont(ofSize: 12, weight: selected ? .semibold : .regular)
     selectButton.contentTintColor = selected ? .labelColor : .secondaryLabelColor
     selectButton.lineBreakMode = .byTruncatingMiddle
@@ -98,21 +102,22 @@ import AppKit
       close.translatesAutoresizingMaskIntoConstraints = false
       addSubview(close)
       NSLayoutConstraint.activate([
-        close.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -5),
+        close.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -3),
         close.centerYAnchor.constraint(equalTo: centerYAnchor),
-        close.widthAnchor.constraint(equalToConstant: 22),
-        close.heightAnchor.constraint(equalToConstant: 24),
+        close.widthAnchor.constraint(equalToConstant: 20),
+        close.heightAnchor.constraint(equalToConstant: 22),
       ])
       trailing = close.leadingAnchor
     }
+    let titleWidth = (name as NSString).size(withAttributes: [.font: selectButton.font!]).width
+    let tabWidth = min(180, max(32, ceil(titleWidth) + 16 + (canClose ? 23 : 0)))
     NSLayoutConstraint.activate([
-      heightAnchor.constraint(equalToConstant: 30),
-      widthAnchor.constraint(greaterThanOrEqualToConstant: 88),
-      widthAnchor.constraint(lessThanOrEqualToConstant: 200),
-      selectButton.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+      heightAnchor.constraint(equalToConstant: 26),
+      widthAnchor.constraint(equalToConstant: tabWidth),
+      selectButton.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
       selectButton.trailingAnchor.constraint(equalTo: trailing, constant: -8),
-      selectButton.topAnchor.constraint(equalTo: topAnchor, constant: 2),
-      selectButton.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
+      selectButton.topAnchor.constraint(equalTo: topAnchor),
+      selectButton.bottomAnchor.constraint(equalTo: bottomAnchor),
     ])
   }
 
@@ -122,7 +127,7 @@ import AppKit
     guard selected else { return }
     (paneActive ? NSColor.controlAccentColor.withAlphaComponent(0.10) : NSColor.controlBackgroundColor)
       .setFill()
-    NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 7, yRadius: 7).fill()
+    NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 5, yRadius: 5).fill()
   }
 
   override func viewDidChangeEffectiveAppearance() {
