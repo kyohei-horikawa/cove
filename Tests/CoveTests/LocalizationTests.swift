@@ -29,4 +29,28 @@ import Testing
     #expect(!translated.isEmpty)
     #expect(key.components(separatedBy: "%@").count == translated.components(separatedBy: "%@").count)
   }
+
+  // Ensure every literal L("...") call in Sources/Cove/ is translated in both Japanese and English.
+  let repoRoot = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+  let sourcesDir = repoRoot.appendingPathComponent("Sources/Cove", isDirectory: true)
+  let swiftFiles = try FileManager.default.contentsOfDirectory(at: sourcesDir, includingPropertiesForKeys: nil)
+    .filter { $0.pathExtension == "swift" }
+  let regex = try NSRegularExpression(pattern: #"\bL\("((?:\\.|[^"\\])*)""#)
+  var missing: [String] = []
+  for file in swiftFiles {
+    let text = try String(contentsOf: file, encoding: .utf8)
+    let range = NSRange(text.startIndex..., in: text)
+    for match in regex.matches(in: text, range: range) {
+      guard let capture = Range(match.range(at: 1), in: text) else { continue }
+      let raw = String(text[capture])
+        .replacingOccurrences(of: "\\n", with: "\n")
+        .replacingOccurrences(of: "\\\"", with: "\"")
+        .replacingOccurrences(of: "\\\\", with: "\\")
+      if japanese[raw] == nil || english[raw] == nil {
+        missing.append("\(file.lastPathComponent): \(raw)")
+      }
+    }
+  }
+  #expect(missing.isEmpty, "Missing translations: \(missing)")
 }

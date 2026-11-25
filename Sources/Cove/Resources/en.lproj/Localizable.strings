@@ -317,3 +317,11 @@
 "フィルターを解除" = "Clear Filter";
 "（見つかりません）" = " (Missing)";
 "拡大／縮小" = "Zoom";
+"並べ替え" = "Sort By";
+"昇順" = "Ascending";
+"降順" = "Descending";
+"ペイン%@で開く" = "Open in Pane %@";
+"対向ペインで開く" = "Open in Other Pane";
+"並べ替え：%@" = "Sort by %@";
+"並べ替え：昇順／降順を切り替え" = "Toggle Sort Order (Ascending / Descending)";
+"現在のペインの並べ替え" = "Sort active pane";

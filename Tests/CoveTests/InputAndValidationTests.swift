@@ -138,3 +138,18 @@ import Testing
     BrowserWindowController.nextAvailableFolderName(
       base: "新しいフォルダ", existingNames: ["新しいフォルダ"]) == "新しいフォルダ 2")
 }
+
+@Test @MainActor func paneSortMenuUpdatesDescriptorsAndPersistsInSavedState() {
+  let pane = PaneController(number: 1, saved: nil, initial: URL(fileURLWithPath: "/tmp"))
+  _ = pane.view
+  defer { pane.teardown() }
+
+  #expect(pane.currentSortKey == "name")
+  #expect(pane.currentSortAscending == true)
+
+  pane.setSort(key: "modified", ascending: false)
+  #expect(pane.currentSortKey == "modified")
+  #expect(pane.currentSortAscending == false)
+  #expect(pane.saved.sortKey == "modified")
+  #expect(pane.saved.sortAscending == false)
+}

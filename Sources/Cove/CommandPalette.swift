@@ -313,6 +313,22 @@ extension BrowserWindowController {
           detail: L("種類フィルター ・ ") + activePane.url.lastPathComponent, symbol: "line.3.horizontal.decrease.circle",
           keywords: "filter " + kind.rawValue, run: { [weak self] in self?.activePane.setKindFilter(kind) }))
       }
+      for column in BrowserColumn.allCases {
+        entries.append(PaletteEntry(
+          title: L("並べ替え：%@", column.title), detail: L("現在のペインの並べ替え"),
+          symbol: "arrow.up.arrow.down", keywords: "sort order " + column.rawValue,
+          run: { [weak self] in
+            guard let self else { return }
+            self.activePane.setSort(key: column.rawValue, ascending: self.activePane.currentSortAscending)
+          }))
+      }
+      entries.append(PaletteEntry(
+        title: L("並べ替え：昇順／降順を切り替え"), detail: L("現在のペインの並べ替え"),
+        symbol: "arrow.up.arrow.down.circle", keywords: "sort ascending descending reverse",
+        run: { [weak self] in
+          guard let self else { return }
+          self.activePane.setSort(key: self.activePane.currentSortKey, ascending: !self.activePane.currentSortAscending)
+        }))
       for workspace in StateStore.shared.state.workspaces ?? [] where !busy {
         entries.append(PaletteEntry(title: workspace.name, detail: L("ワークスペース ・ %@ペイン", String(workspace.resolvedLayout.paneCount)),
           symbol: "rectangle.3.group", keywords: "workspace", run: { [weak self] in self?.restoreWorkspace(workspace) }))

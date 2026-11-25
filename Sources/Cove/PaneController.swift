@@ -33,6 +33,8 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   var canGoBack: Bool { tabs[tabIndex].index > 0 }
   var canGoForward: Bool { tabs[tabIndex].index + 1 < tabs[tabIndex].history.count }
   var canGoUp: Bool { url.standardizedFileURL.path != "/" }
+  var currentSortKey: String { table.sortDescriptors.first?.key ?? "name" }
+  var currentSortAscending: Bool { table.sortDescriptors.first?.ascending ?? true }
   var selection: [FileEntry] {
     let indices = viewMode == .list ? Array(table.selectedRowIndexes) : grid.selectionIndexPaths.map(\.item).sorted()
     return indices.compactMap { rows.indices.contains($0) ? rows[$0] : nil }
@@ -504,10 +506,76 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     table.sizeLastColumnToFit()
     owner?.saveState()
   }
+  func setSort(key: String, ascending: Bool) {
+    guard BrowserColumn(rawValue: key) != nil else { return }
+    table.sortDescriptors = [NSSortDescriptor(key: key, ascending: ascending)]
+    applyFilter()
+    owner?.saveState()
+  }
+  private func makeSortSubmenu() -> NSMenu {
+    let menu = NSMenu(title: L("並べ替え"))
+    for column in BrowserColumn.allCases {
+      let item = NSMenuItem(title: column.title, action: #selector(sortByMenu(_:)), keyEquivalent: "")
+      item.target = self
+      item.representedObject = column.rawValue
+      menu.addItem(item)
+    }
+    menu.addItem(.separator())
+    for (title, tag) in [(L("昇順"), 1), (L("降順"), 0)] {
+      let item = NSMenuItem(title: title, action: #selector(setSortOrderMenu(_:)), keyEquivalent: "")
+      item.target = self
+      item.tag = tag
+      menu.addItem(item)
+    }
+    return menu
+  }
+  @objc private func sortByMenu(_ sender: NSMenuItem) {
+    owner?.activate(self)
+    if let key = sender.representedObject as? String {
+      setSort(key: key, ascending: currentSortAscending)
+    }
+  }
+  @objc private func setSortOrderMenu(_ sender: NSMenuItem) {
+    owner?.activate(self)
+    setSort(key: currentSortKey, ascending: sender.tag == 1)
+  }
+  @objc private func openSelectedFolderInNewTab(_ sender: Any?) {
+    guard selection.count == 1, let first = selection.first, first.isDirectory else { return }
+    openInNewTab(first.url)
+    view.window?.makeFirstResponder(fileView)
+  }
+  @objc private func openSelectedFolderInOtherPane(_ sender: Any?) {
+    guard selection.count == 1, let first = selection.first, first.isDirectory,
+          let owner, let target = owner.otherPane else { return }
+    target.navigate(first.url)
+    owner.activate(target)
+    owner.window?.makeFirstResponder(target.fileView)
+  }
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
     if item.action == #selector(newFolderHere(_:)) { return owner?.busy == false }
     if item.action == #selector(pasteHere(_:)) || item.action == #selector(pasteAndMoveHere(_:)) {
       return owner?.busy == false && owner?.hasPasteboardFileURLs == true
+    }
+    if item.action == #selector(openSelectedFolderInNewTab(_:)) {
+      let ok = selection.count == 1 && selection[0].isDirectory
+      item.isHidden = !ok
+      return ok
+    }
+    if item.action == #selector(openSelectedFolderInOtherPane(_:)) {
+      let other = owner?.otherPane
+      let ok = selection.count == 1 && selection[0].isDirectory && other != nil
+      item.isHidden = !ok
+      if let other { item.title = L("ペイン%@で開く", String(other.number)) }
+      return ok
+    }
+    if item.action == #selector(sortByMenu(_:)) {
+      guard let key = item.representedObject as? String else { return false }
+      item.state = currentSortKey == key ? .on : .off
+      return true
+    }
+    if item.action == #selector(setSortOrderMenu(_:)) {
+      item.state = (currentSortAscending ? 1 : 0) == item.tag ? .on : .off
+      return true
     }
     if item.action == #selector(closeTabMenuAction(_:)) || item.action == #selector(closeOtherTabsAction(_:)) {
       return tabs.count > 1
@@ -575,6 +643,9 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     let copyPath = NSMenuItem(title: L("現在のフォルダパスをコピー"), action: #selector(copyFolderPath), keyEquivalent: "")
     copyPath.target = self
     menu.addItem(copyPath)
+    let sortRoot = NSMenuItem(title: L("並べ替え"), action: nil, keyEquivalent: "")
+    sortRoot.submenu = makeSortSubmenu()
+    menu.addItem(sortRoot)
     let refreshItem = NSMenuItem(title: L("再読み込み"), action: #selector(refresh), keyEquivalent: "")
     refreshItem.target = self
     menu.addItem(refreshItem)
@@ -623,6 +694,14 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     let openItem = NSMenuItem(title: L("開く"), action: #selector(BrowserWindowController.openSelected(_:)), keyEquivalent: "")
     openItem.target = owner
     menu.addItem(openItem)
+
+    let openNewTab = NSMenuItem(title: L("新しいタブで開く"), action: #selector(openSelectedFolderInNewTab(_:)), keyEquivalent: "")
+    openNewTab.target = self
+    menu.addItem(openNewTab)
+
+    let openOtherPane = NSMenuItem(title: L("対向ペインで開く"), action: #selector(openSelectedFolderInOtherPane(_:)), keyEquivalent: "")
+    openOtherPane.target = self
+    menu.addItem(openOtherPane)
 
     let openWithItem = NSMenuItem(title: L("このアプリケーションで開く"), action: nil, keyEquivalent: "")
     let openWithMenu = NSMenu(title: L("このアプリケーションで開く"))

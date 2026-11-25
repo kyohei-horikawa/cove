@@ -201,6 +201,25 @@ import Carbon
       appearanceMenu.addItem(item)
     }
     add(view, L("作成日時・更新日時の列を表示"), #selector(BrowserWindowController.showDateColumns(_:)))
+    let sortItem = NSMenuItem(title: L("並べ替え"), action: nil, keyEquivalent: "")
+    let sortMenu = NSMenu(title: L("並べ替え"))
+    sortItem.submenu = sortMenu
+    view.addItem(sortItem)
+    for column in BrowserColumn.allCases {
+      let item = NSMenuItem(
+        title: column.title, action: #selector(BrowserWindowController.sortByColumn(_:)), keyEquivalent: "")
+      item.representedObject = column.rawValue
+      item.target = browser
+      sortMenu.addItem(item)
+    }
+    sortMenu.addItem(.separator())
+    for (title, tag) in [(L("昇順"), 1), (L("降順"), 0)] {
+      let item = NSMenuItem(
+        title: title, action: #selector(BrowserWindowController.setSortOrder(_:)), keyEquivalent: "")
+      item.tag = tag
+      item.target = browser
+      sortMenu.addItem(item)
+    }
     let columnsItem = NSMenuItem(title: L("カラム"), action: nil, keyEquivalent: "")
     let columns = NSMenu(title: L("カラム"))
     columnsItem.submenu = columns

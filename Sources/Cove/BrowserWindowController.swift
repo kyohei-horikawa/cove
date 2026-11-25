@@ -618,6 +618,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     guard let id = sender.representedObject as? String else { return }
     activePane.toggleColumn(id)
   }
+  @objc func sortByColumn(_ sender: NSMenuItem) {
+    guard let id = sender.representedObject as? String else { return }
+    activePane.setSort(key: id, ascending: activePane.currentSortAscending)
+  }
+  @objc func setSortOrder(_ sender: NSMenuItem) {
+    activePane.setSort(key: activePane.currentSortKey, ascending: sender.tag == 1)
+  }
   @objc func showDateColumns(_ sender: Any?) {
     activePane.setViewMode(.list)
     for id in ["modified", "created"] {
@@ -957,6 +964,15 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       item.state = column.isHidden ? .off : .on
       return id != "name" && activePane.viewMode == .list
     }
+    if a == #selector(sortByColumn(_:)) {
+      guard let id = item.representedObject as? String else { return false }
+      item.state = activePane.currentSortKey == id ? .on : .off
+      return true
+    }
+    if a == #selector(setSortOrder(_:)) {
+      item.state = (activePane.currentSortAscending ? 1 : 0) == item.tag ? .on : .off
+      return true
+    }
     if a == #selector(increaseDisplaySize(_:)) { return activePane.table.rowHeight < 38 }
     if a == #selector(decreaseDisplaySize(_:)) { return activePane.table.rowHeight > 24 }
     if a == #selector(setDensity(_:)) {
@@ -1013,7 +1029,14 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       default: selected = false
       }
       button.state = selected ? .on : .off
-      button.contentTintColor = selected ? .labelColor : .secondaryLabelColor
+      if id == "favorite" {
+        let img = NSImage(systemSymbolName: selected ? "star.fill" : "star", accessibilityDescription: L("お気に入り"))
+        img?.isTemplate = true
+        button.image = img
+        button.contentTintColor = selected ? .controlAccentColor : .secondaryLabelColor
+      } else {
+        button.contentTintColor = selected ? .labelColor : .secondaryLabelColor
+      }
       if id == "transfer" {
         button.toolTip = otherPane.map { L("ペイン%@へコピー", String($0.number)) + " · F5" }
           ?? L("対向ペインへコピー F5")
