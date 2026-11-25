@@ -31,9 +31,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   var externalOpening = false
   var favoriteValidationCount = 0
   var operationTask: Task<Void, Never>?
+  var statisticsTask: Task<Void, Never>?
   var previewURLs: [URL] = []
   nonisolated(unsafe) var volumeObservers: [NSObjectProtocol] = []
   var historyWindow: NSWindow?
+  private var historyRawText = ""
+  private var historyTextView: NSTextView?
+  private var historyModeControl: NSSegmentedControl?
   var restoringWorkspace = false
   private var initializing = true
   var previousWorkspace: WorkspaceSnapshot?
@@ -99,6 +103,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     center.minimumThickness = dualPane && paneSplit.splitView.isVertical ? 650 : 330
     center.holdingPriority = .defaultLow
     rootSplit.addSplitViewItem(center)
+    inspectorModel.onCopied = { [weak self] _ in self?.status(L("コピーしました")) }
     let inspector = NSHostingController(rootView: InspectorView(model: inspectorModel))
     inspectorItem = NSSplitViewItem(viewController: inspector)
     inspectorItem.minimumThickness = 230
@@ -191,15 +196,22 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     sidebar.selectLocation(pane.url)
     window?.title =
       "Cove — " + (pane.url.lastPathComponent.isEmpty ? "/" : pane.url.lastPathComponent)
-    inspectorModel.update(pane.selection)
+    updateInspector()
     syncQuickLook(for: pane.selection)
     updateToolbar()
   }
   func selectionChanged(_ pane: PaneController) {
     guard pane === activePane else { return }
     updateToolbar()
-    inspectorModel.update(pane.selection)
+    updateInspector()
     syncQuickLook(for: pane.selection)
+  }
+  func updateInspector() {
+    if inspectorItem?.isCollapsed == true {
+      inspectorModel.clear()
+    } else {
+      inspectorModel.update(activePane.selection)
+    }
   }
   private func syncQuickLook(for entries: [FileEntry]) {
     if QLPreviewPanel.sharedPreviewPanelExists(), let panel = QLPreviewPanel.shared(),
@@ -569,6 +581,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   }
   @objc func toggleInspector(_ sender: Any?) {
     inspectorItem.isCollapsed.toggle()
+    updateInspector()
     saveState()
   }
   @objc func toggleColumn(_ sender: NSMenuItem) {
@@ -661,51 +674,175 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       : L("選んだフォルダはすでにお気に入りに登録されています")
     status(message + (result.rejectedCount > 0 ? " · " + L("%@件をスキップしました", String(result.rejectedCount)) : ""))
   }
+  static func formatStatisticsSummary(_ stats: FolderStatistics) -> String {
+    var lines: [String] = [
+      L("%@ファイル ・ %@フォルダ\n合計 %@\n",
+        stats.files.formatted(), stats.folders.formatted(),
+        ByteCountFormatter.string(fromByteCount: stats.bytes, countStyle: .file))
+        .trimmingCharacters(in: .newlines)
+    ]
+    if stats.symbolicLinks > 0 {
+      lines.append(L("シンボリックリンク: %@件\n", stats.symbolicLinks.formatted()).trimmingCharacters(in: .newlines))
+    }
+    let ranked = stats.countsByExtension.sorted { a, b in
+      let aBytes = stats.bytesByExtension[a.key] ?? 0
+      let bBytes = stats.bytesByExtension[b.key] ?? 0
+      if aBytes != bBytes { return aBytes > bBytes }
+      if a.value != b.value { return a.value > b.value }
+      return a.key < b.key
+    }
+    if !ranked.isEmpty {
+      lines.append("")
+      for (ext, count) in ranked.prefix(30) {
+        let label = ext == "(なし)" ? L("(なし)") : ext.uppercased()
+        let bytes = ByteCountFormatter.string(fromByteCount: stats.bytesByExtension[ext] ?? 0, countStyle: .file)
+        lines.append("\(label): \(count.formatted()) (\(bytes))")
+      }
+    }
+    if !stats.inaccessible.isEmpty {
+      lines.append(L("\n読取不可: %@件", String(stats.inaccessible.count)).trimmingCharacters(in: .newlines))
+    }
+    return lines.joined(separator: "\n")
+  }
   @objc func showStatistics(_ sender: Any?) {
+    statisticsTask?.cancel()
     let folder = activePane.url
     status(L("フォルダ容量を計算中…"))
-    Task {
+    statisticsTask = Task { [weak self] in
+      guard let self else { return }
       do {
         let stats = try await DirectoryService().statistics(at: folder)
+        guard !Task.isCancelled else { return }
+        let summary = Self.formatStatisticsSummary(stats)
         let alert = NSAlert()
-        alert.messageText = folder.lastPathComponent + L(" の統計")
-        alert.informativeText =
-          L("%@ファイル ・ %@フォルダ\n合計 %@\n", stats.files.formatted(), stats.folders.formatted(), ByteCountFormatter.string(fromByteCount: stats.bytes, countStyle: .file))
-          + stats.countsByExtension.sorted { $0.key < $1.key }.prefix(20).map {
-            "\($0.key.uppercased()): \($0.value)"
-          }.joined(separator: "\n")
-          + (stats.inaccessible.isEmpty ? "" : L("\n読取不可: %@件", String(stats.inaccessible.count)))
-        alert.runModal()
-        status(L("集計完了"))
-      } catch { showError(error) }
+        alert.messageText = (folder.lastPathComponent.isEmpty ? "/" : folder.lastPathComponent) + L(" の統計")
+        alert.informativeText = folder.path
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 380, height: 220))
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .bezelBorder
+        let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 360, height: 220))
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.font = .monospacedSystemFont(ofSize: 11.5, weight: .regular)
+        textView.textContainerInset = NSSize(width: 8, height: 8)
+        textView.string = summary
+        textView.autoresizingMask = [.width]
+        textView.textContainer?.widthTracksTextView = true
+        scroll.documentView = textView
+        alert.accessoryView = scroll
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: L("コピー"))
+        if alert.runModal() == .alertSecondButtonReturn {
+          NSPasteboard.general.clearContents()
+          NSPasteboard.general.setString(folder.path + "\n" + summary, forType: .string)
+          status(L("コピーしました"))
+        } else {
+          status(L("集計完了"))
+        }
+      } catch is CancellationError { return } catch {
+        if !Task.isCancelled { showError(error) }
+      }
     }
   }
+  static func formatHistoryText(_ raw: String, rawMode: Bool) -> String {
+    let lines = raw.split(whereSeparator: \.isNewline).map(String.init)
+    guard !lines.isEmpty else { return L("操作履歴はまだありません。") }
+    if rawMode { return lines.reversed().joined(separator: "\n") }
+    let limit = 500
+    let recent = Array(lines.suffix(limit).reversed())
+    let iso = ISO8601DateFormatter()
+    let displayDate = DateFormatter()
+    displayDate.dateFormat = "yyyy/MM/dd HH:mm:ss"
+    var formatted: [String] = []
+    if lines.count > limit {
+      formatted.append(L("最新 %@ 件を表示（全 %@ 件）", limit.formatted(), lines.count.formatted()))
+      formatted.append("")
+    }
+    for line in recent {
+      guard let data = line.data(using: .utf8),
+            let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+            let op = obj["operation"] as? String else {
+        formatted.append(line)
+        continue
+      }
+      let dateRaw = obj["date"] as? String ?? ""
+      let date = iso.date(from: dateRaw).map { displayDate.string(from: $0) } ?? dateRaw
+      let source = obj["source"] as? String ?? ""
+      let destination = obj["destination"] as? String ?? ""
+      let marker = op.hasPrefix("done:") ? "✓" : op.hasPrefix("begin:") ? "⋯" : "•"
+      let arrow = destination.isEmpty ? source : "\(source)  →  \(destination)"
+      formatted.append("\(date)  \(marker) [\(op)]  \(arrow)")
+    }
+    return formatted.joined(separator: "\n")
+  }
   @objc func showHistory(_ sender: Any?) {
+    reloadHistoryWindow(bringToFront: true)
+  }
+  @objc private func refreshHistoryWindow(_ sender: Any?) {
+    reloadHistoryWindow(bringToFront: false)
+  }
+  @objc private func changeHistoryMode(_ sender: NSSegmentedControl) {
+    historyTextView?.string = Self.formatHistoryText(historyRawText, rawMode: sender.selectedSegment == 1)
+  }
+  private func reloadHistoryWindow(bringToFront: Bool) {
     let path = StateStore.shared.directory.appendingPathComponent("operations.jsonl")
-    let emptyHistory = L("操作履歴はまだありません。")
-    Task {
-      let text = await Task.detached {
-        (try? String(contentsOf: path, encoding: .utf8)) ?? emptyHistory
+    Task { [weak self] in
+      let raw = await Task.detached(priority: .utility) {
+        (try? String(contentsOf: path, encoding: .utf8)) ?? ""
       }.value
-      let win = NSWindow(
-        contentRect: NSRect(x: 0, y: 0, width: 800, height: 480),
-        styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-      win.title = L("Cove — 操作履歴")
-      win.isReleasedWhenClosed = false
-      let scroll = NSScrollView()
-      scroll.hasVerticalScroller = true
-      let view = NSTextView()
-      view.isEditable = false
-      view.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
-      view.string = text
-      view.textContainerInset = NSSize(width: 12, height: 12)
-      view.autoresizingMask = [.width]
-      view.isVerticallyResizable = true
-      scroll.documentView = view
-      win.contentView = scroll
-      historyWindow = win
-      win.center()
-      win.makeKeyAndOrderFront(nil)
+      guard let self else { return }
+      historyRawText = raw
+      if historyWindow == nil {
+        let win = NSWindow(
+          contentRect: NSRect(x: 0, y: 0, width: 840, height: 500),
+          styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        win.title = L("Cove — 操作履歴")
+        win.minSize = NSSize(width: 520, height: 320)
+        win.isReleasedWhenClosed = false
+        let root = NSView()
+        let mode = NSSegmentedControl(labels: [L("整形表示"), L("生ログ (JSONL)")], trackingMode: .selectOne,
+          target: self, action: #selector(changeHistoryMode(_:)))
+        mode.selectedSegment = 0
+        mode.controlSize = .small
+        let refresh = symbolButton("arrow.clockwise", L("再読み込み"), target: self, action: #selector(refreshHistoryWindow(_:)))
+        refresh.isBordered = false
+        let bar = horizontal([mode, NSView(), refresh], spacing: 8)
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.borderType = .noBorder
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 820, height: 450))
+        view.isEditable = false
+        view.isSelectable = true
+        view.font = .monospacedSystemFont(ofSize: 11.5, weight: .regular)
+        view.textContainerInset = NSSize(width: 12, height: 10)
+        view.autoresizingMask = [.width]
+        view.isVerticallyResizable = true
+        view.textContainer?.widthTracksTextView = true
+        scroll.documentView = view
+        root.addSubview(bar)
+        root.addSubview(scroll)
+        NSLayoutConstraint.activate([
+          bar.topAnchor.constraint(equalTo: root.topAnchor, constant: 8),
+          bar.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
+          bar.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
+          bar.heightAnchor.constraint(equalToConstant: 28),
+          scroll.topAnchor.constraint(equalTo: bar.bottomAnchor, constant: 4),
+          scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+          scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+          scroll.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+        ])
+        win.contentView = root
+        win.center()
+        historyWindow = win
+        historyTextView = view
+        historyModeControl = mode
+      }
+      let rawMode = historyModeControl?.selectedSegment == 1
+      historyTextView?.string = Self.formatHistoryText(raw, rawMode: rawMode)
+      if bringToFront { historyWindow?.makeKeyAndOrderFront(nil) }
     }
   }
   @objc func quickLook(_ sender: Any?) {

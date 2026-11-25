@@ -13,9 +13,29 @@ import CoveCore
   var execute: (() -> Void)?
   var dismiss: (() -> Void)?
   override func keyDown(with event: NSEvent) {
-    if event.keyCode == 36 { execute?() }
+    if event.keyCode == 36 || event.keyCode == 76 { execute?() }
     else if event.keyCode == 53 { dismiss?() }
     else { super.keyDown(with: event) }
+  }
+}
+
+enum PaletteMatcher {
+  private static let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]
+  static func score(title: String, detail: String, keywords: String, query: String, tokens: [String]) -> Int? {
+    guard !tokens.isEmpty else { return 0 }
+    let haystack = title + " " + detail + " " + keywords
+    guard tokens.allSatisfy({ haystack.range(of: $0, options: options) != nil }) else { return nil }
+    var score = 0
+    if title.compare(query, options: options) == .orderedSame { score += 1000 }
+    else if title.range(of: query, options: options.union(.anchored)) != nil { score += 500 }
+    else if title.range(of: query, options: options) != nil { score += 250 }
+    for token in tokens {
+      if title.range(of: token, options: options.union(.anchored)) != nil { score += 120 }
+      else if title.range(of: token, options: options) != nil { score += 80 }
+      else if keywords.range(of: token, options: options) != nil { score += 40 }
+      else { score += 10 }
+    }
+    return score
   }
 }
 
@@ -106,16 +126,25 @@ import CoveCore
     window?.makeFirstResponder(search)
   }
   func windowDidResignKey(_ notification: Notification) { close() }
+  func windowWillClose(_ notification: Notification) {
+    if let window, let parent = window.parent { parent.removeChildWindow(window) }
+  }
   override func cancelOperation(_ sender: Any?) { close() }
   func controlTextDidChange(_ obj: Notification) { filter() }
   private func filter() {
     let query = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
     let tokens = query.split(whereSeparator: { $0.isWhitespace }).map(String.init)
-    matches = entries.filter { entry in
-      let haystack = entry.title + " " + entry.detail + " " + entry.keywords
-      return tokens.allSatisfy { haystack.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]) != nil }
+    if tokens.isEmpty {
+      matches = entries
+    } else {
+      matches = entries.enumerated().compactMap { index, entry -> (Int, Int, PaletteEntry)? in
+        guard let score = PaletteMatcher.score(
+          title: entry.title, detail: entry.detail, keywords: entry.keywords, query: query, tokens: tokens)
+        else { return nil }
+        return (score, index, entry)
+      }.sorted { a, b in a.0 != b.0 ? a.0 > b.0 : a.1 < b.1 }.map(\.2)
     }
-    if allowPaths, query.hasPrefix("/") || query.hasPrefix("~/") {
+    if allowPaths, query == "~" || query.hasPrefix("/") || query.hasPrefix("~/") {
       let url = URL(fileURLWithPath: NSString(string: query).expandingTildeInPath).standardizedFileURL
       matches.insert(PaletteEntry(title: L("このパスを開く"), detail: url.path, symbol: "folder",
         run: { [openPath] in openPath(url) }), at: 0)
@@ -186,6 +215,7 @@ extension BrowserWindowController {
     var entries: [PaletteEntry] = []
     if !locationsOnly {
       let commands: [(String, String, String, String, Selector)] = [
+        (L("フォルダを開く…"), "⌘O", "folder", "open folder choose", #selector(openFolder(_:))),
         (L("表示を拡大"), "⌘+", "plus.magnifyingglass", "zoom size larger", #selector(increaseDisplaySize(_:))),
         (L("表示を縮小"), "⌘−", "minus.magnifyingglass", "zoom size smaller", #selector(decreaseDisplaySize(_:))),
         (L("標準の表示サイズ"), "⌘0", "1.magnifyingglass", "zoom size reset", #selector(resetDisplaySize(_:))),
@@ -198,12 +228,15 @@ extension BrowserWindowController {
         (L("上下に分割"), "", "rectangle.split.1x2", "split rows stacked horizontal", #selector(toggleRows(_:))),
         (L("4ペイン"), "", "square.split.2x2", "four quad grid panes", #selector(showFourPanes(_:))),
         (L("分割方向を切り替え"), L("左右／上下"), "rectangle.split.1x2", "split orientation", #selector(toggleOrientation(_:))),
+        (L("ペインを切り替え"), "⌃Tab", "rectangle.2.swap", "switch next pane", #selector(switchPane(_:))),
         (L("情報パネルを切り替え"), "⌥⌘I", "sidebar.right", "inspector preview exif", #selector(toggleInspector(_:))),
         (L("サイドバーを切り替え"), "⌥⌘S", "sidebar.left", "sidebar", #selector(toggleSidebar(_:))),
         (L("隠しファイルを切り替え"), "⇧⌘.", "eye", "hidden", #selector(toggleHidden(_:))),
         (L("再読み込み"), "⌘R", "arrow.clockwise", "refresh reload", #selector(refresh(_:))),
         (L("親フォルダ"), "⌘↑", "arrow.up", "parent up", #selector(parentFolder(_:))),
         (L("新規タブ"), "⌘T", "plus.square", "new tab", #selector(newTab(_:))),
+        (L("前のタブ"), "⇧⌘[", "chevron.left.square", "previous tab", #selector(selectPreviousTab(_:))),
+        (L("次のタブ"), "⇧⌘]", "chevron.right.square", "next tab", #selector(selectNextTab(_:))),
         (L("閉じたタブを復元"), "⇧⌘T", "arrow.uturn.backward", "restore tab", #selector(restoreTab(_:))),
         (L("お気に入りを切り替え"), "⇧⌘D", "star", "favorite bookmark", #selector(addFavorite(_:))),
         (L("お気に入りフォルダを追加…"), L("フォルダを選択"), "folder.badge.plus", "favorite add folder", #selector(chooseFavoriteFolders(_:))),
@@ -214,7 +247,12 @@ extension BrowserWindowController {
         ("Quick Look", "Space", "eye", "preview プレビュー", #selector(quickLook(_:))),
         (L("絶対パスをコピー"), "⌥⌘C", "doc.on.clipboard", "copy path", #selector(copyPaths(_:))),
         (L("対向ペインへコピー"), "F5", "doc.on.doc", "copy transfer", #selector(copyToOther(_:))),
+        (L("対向ペインへ移動…"), "F6", "arrow.right.doc.on.clipboard", "move transfer", #selector(moveToOther(_:))),
         (L("新規フォルダ…"), "⇧⌘N", "folder.badge.plus", "new folder", #selector(newFolder(_:))),
+        (L("名前を変更…"), "↩", "pencil", "rename", #selector(renameSelected(_:))),
+        (L("複製"), "⌘D", "plus.square.on.square", "duplicate copy", #selector(duplicateSelected(_:))),
+        (L("ゴミ箱に入れる…"), "⌘⌫", "trash", "trash delete remove", #selector(trashSelected(_:))),
+        (L("ファイル操作を取り消す"), "⌘Z", "arrow.uturn.backward", "undo restore", #selector(undoOperation(_:))),
       ]
       for (title, detail, symbol, keywords, selector) in commands {
         let item = NSMenuItem(title: title, action: selector, keyEquivalent: "")
@@ -224,6 +262,39 @@ extension BrowserWindowController {
             guard let self, self.validateMenuItem(item) else { NSSound.beep(); return }
             NSApp.sendAction(selector, to: self, from: item)
           }))
+      }
+      entries.append(PaletteEntry(
+        title: L("現在のフォルダをGhosttyで開く"), detail: L("操作 ・ ") + activePane.url.lastPathComponent,
+        symbol: "terminal", keywords: "ghostty terminal shell 端末",
+        run: { [weak self] in
+          guard let self else { return }
+          self.openGhostty(at: self.activePane.url)
+        }))
+      entries.append(PaletteEntry(
+        title: L("現在のフォルダパスをコピー"), detail: L("操作 ・ ") + activePane.url.path,
+        symbol: "doc.on.doc", keywords: "copy folder path directory",
+        run: { [weak self] in self?.activePane.copyFolderPath() }))
+      for index in layout.visibleIndices {
+        entries.append(PaletteEntry(
+          title: L("ペイン%@へ移動", String(index + 1)), detail: L("操作 ・ ") + "⌃\(index + 1)",
+          symbol: "rectangle.split.2x2", keywords: "pane focus \(index + 1)",
+          run: { [weak self] in
+            let item = NSMenuItem(); item.tag = index; self?.selectPane(item)
+          }))
+      }
+      if !busy, favoriteValidationCount == 0, window?.attachedSheet == nil,
+         let delegate = NSApp.delegate as? AppDelegate {
+        for (lang, title, kw) in [
+          (AppLanguage.system, L("言語：システムに合わせる"), "language system 言語"),
+          (.japanese, L("言語：日本語"), "language japanese ja 日本語"),
+          (.english, L("言語：English"), "language english en 英語"),
+        ] {
+          entries.append(PaletteEntry(title: title, detail: L("Coveの表示言語"), symbol: "globe", keywords: kw,
+            run: {
+              let item = NSMenuItem(); item.representedObject = lang.rawValue
+              delegate.setLanguage(item)
+            }))
+        }
       }
       for (title, tag) in [(L("表示密度：コンパクト"), 24), (L("表示密度：標準"), 30), (L("表示密度：ゆったり"), 38)] {
         entries.append(PaletteEntry(title: title, detail: L("リスト行・タイルのサイズ"), symbol: "rectangle.grid.1x2",

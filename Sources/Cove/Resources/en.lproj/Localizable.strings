@@ -299,3 +299,17 @@
 "新しいタブで開く" = "Open in New Tab";
 "最近のフォルダをクリア" = "Clear Recent Folders";
 "最近のフォルダをクリアしました" = "Cleared recent folders";
+"合計容量" = "Total Size";
+"リンク先" = "Target";
+"コピーしました" = "Copied";
+"%@ファイル" = "%@ files";
+"%@フォルダ" = "%@ folders";
+"%@リンク" = "%@ links";
+"シンボリックリンク: %@件\n" = "Symbolic links: %@\n";
+"整形表示" = "Formatted";
+"生ログ (JSONL)" = "Raw JSONL";
+"最新 %@ 件を表示（全 %@ 件）" = "Showing latest %@ of %@ entries";
+"言語：システムに合わせる" = "Language: Follow System";
+"言語：日本語" = "Language: Japanese";
+"言語：English" = "Language: English";
+"Coveの表示言語" = "Cove display language";

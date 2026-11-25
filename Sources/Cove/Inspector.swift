@@ -4,6 +4,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 @MainActor final class InspectorModel: ObservableObject {
+  @Published var entries: [FileEntry] = []
   @Published var entry: FileEntry?
   @Published var metadata: PhotoMetadata?
   @Published var selectionCount = 0
@@ -12,6 +13,8 @@ import UniformTypeIdentifiers
   @Published var preview: NSImage?
   @Published var previewLoading = false
   @Published var fixedOpenWithAppName: String?
+  @Published var symlinkTarget: String?
+  var onCopied: ((String) -> Void)?
   private var previewRequest: ThumbnailRequest?
   private var task: Task<Void, Never>?
   private let service = MetadataService()
@@ -19,15 +22,34 @@ import UniformTypeIdentifiers
     guard selectionCount == 1, let entry, !entry.isDirectory, !entry.isSymbolicLink else { return false }
     return ThumbnailPipeline.supports(entry)
   }
+  var totalFileBytes: Int64 {
+    entries.reduce(Int64(0)) { $0 + ($1.isDirectory || $1.isSymbolicLink ? 0 : $1.size) }
+  }
+  var fileCount: Int { entries.filter { !$0.isDirectory && !$0.isSymbolicLink }.count }
+  var folderCount: Int { entries.filter(\.isDirectory).count }
+  var symlinkCount: Int { entries.filter(\.isSymbolicLink).count }
+  var selectionBreakdown: String {
+    var parts: [String] = []
+    if fileCount > 0 { parts.append(L("%@ファイル", fileCount.formatted())) }
+    if folderCount > 0 { parts.append(L("%@フォルダ", folderCount.formatted())) }
+    if symlinkCount > 0 { parts.append(L("%@リンク", symlinkCount.formatted())) }
+    return parts.joined(separator: " · ")
+  }
+  var commonParentPath: String? {
+    guard let first = entries.first else { return nil }
+    let parent = first.url.deletingLastPathComponent().path
+    return entries.allSatisfy { $0.url.deletingLastPathComponent().path == parent } ? parent : nil
+  }
   func refresh() {
-    guard selectionCount == 1, let entry, !entry.isDirectory,
-          let appPath = StateStore.shared.openWithPreferences.defaultApp(forExtension: entry.fileExtension) else {
+    guard !entries.isEmpty,
+          let ext = OpenWithPreferences.commonExtension(for: entries),
+          let appPath = StateStore.shared.openWithPreferences.defaultApp(forExtension: ext) else {
       fixedOpenWithAppName = nil
       return
     }
     fixedOpenWithAppName = OpenWithHelper.appDisplayName(at: appPath)
   }
-  func update(_ entries: [FileEntry]) {
+  func clear() {
     task?.cancel()
     ThumbnailPipeline.shared.cancel(previewRequest)
     previewRequest = nil
@@ -35,14 +57,28 @@ import UniformTypeIdentifiers
     previewLoading = false
     metadata = nil
     error = nil
+    symlinkTarget = nil
+    loading = false
+  }
+  func update(_ entries: [FileEntry]) {
+    clear()
+    self.entries = entries
     selectionCount = entries.count
     entry = entries.first
     refresh()
-    guard let entry = entries.first, showsPhotoMetadata
-    else {
-      loading = false
+    guard selectionCount == 1, let entry = entries.first else { return }
+    if entry.isSymbolicLink {
+      let path = entry.url.path
+      task = Task {
+        let target = await Task.detached(priority: .utility) {
+          try? FileManager.default.destinationOfSymbolicLink(atPath: path)
+        }.value
+        guard !Task.isCancelled else { return }
+        self.symlinkTarget = target
+      }
       return
     }
+    guard showsPhotoMetadata else { return }
     loading = true
     previewLoading = true
     previewRequest = ThumbnailPipeline.shared.request(entry, pixels: 512, urgent: true) { [weak self] image in
@@ -70,6 +106,7 @@ struct InspectorView: View {
   private func copy(_ value: String) {
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(value, forType: .string)
+    model.onCopied?(value)
   }
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
@@ -81,7 +118,7 @@ struct InspectorView: View {
       Divider()
       if let entry = model.entry {
         ScrollView {
-          VStack(alignment: .leading, spacing: 16) {
+          VStack(alignment: .leading, spacing: 14) {
             if model.showsPhotoMetadata {
               ZStack {
                 Color(nsColor: .controlBackgroundColor)
@@ -97,45 +134,74 @@ struct InspectorView: View {
               }.frame(height: 180).clipShape(RoundedRectangle(cornerRadius: 6)).padding(.top, 16)
             }
             HStack(alignment: .center, spacing: 12) {
-              Image(nsImage: MaterialIconTheme.shared.icon(for: entry, isLight: colorScheme == .light)).resizable()
-                .scaledToFit().frame(width: 48, height: 48)
+              if model.selectionCount > 1 {
+                ZStack {
+                  RoundedRectangle(cornerRadius: 10)
+                    .fill(Color(nsColor: .controlBackgroundColor))
+                  Image(systemName: "square.stack.3d.up")
+                    .font(.system(size: 22, weight: .medium))
+                    .foregroundStyle(.secondary)
+                }.frame(width: 48, height: 48)
+              } else {
+                Image(nsImage: MaterialIconTheme.shared.icon(for: entry, isLight: colorScheme == .light)).resizable()
+                  .scaledToFit().frame(width: 48, height: 48)
+              }
               VStack(alignment: .leading, spacing: 4) {
                 Text(model.selectionCount > 1 ? L("%@項目を選択", String(model.selectionCount)) : entry.name)
                   .font(.system(size: 14, weight: .semibold))
                   .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                if model.selectionCount == 1 {
+                if model.selectionCount > 1 {
+                  if !model.selectionBreakdown.isEmpty {
+                    Text(model.selectionBreakdown).font(.system(size: 11)).foregroundStyle(.secondary)
+                  }
+                } else {
                   Text(L(entry.kind)).font(.system(size: 11)).foregroundStyle(.secondary)
                 }
               }
             }.padding(.top, model.showsPhotoMetadata ? 0 : 16)
             Divider()
-            if !entry.isDirectory {
-              field(L("容量"), ByteCountFormatter.string(fromByteCount: entry.size, countStyle: .file))
-            }
-            if let modified = entry.modified {
-              field(L("更新日時"), modified.formatted(date: .numeric, time: .shortened))
-            }
-            if let created = entry.created {
-              field(L("作成日時"), created.formatted(date: .numeric, time: .shortened))
-            }
-            field(L("場所"), entry.url.deletingLastPathComponent().path)
-            if let fixedApp = model.fixedOpenWithAppName {
-              field(L("開くアプリ"), fixedApp)
-            }
-            if model.showsPhotoMetadata {
-              Divider()
-              Text(L("撮影情報")).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
-              if model.loading { ProgressView().controlSize(.small) }
-              if let error = model.error { Text(error).foregroundStyle(.red) }
-              ForEach(model.metadata?.fields ?? []) { field(L($0.label), L($0.value)) }
-              if let m = model.metadata, m.captureDate != nil {
-                Menu(L("撮影日時をコピー")) {
-                  Button("YYMMDD") { if let s = m.formattedCaptureDate("yyMMdd") { copy(s) } }
-                  Button("YYYY-MM-DD") {
-                    if let s = m.formattedCaptureDate("yyyy-MM-dd") { copy(s) }
-                  }
-                  Button("YYYY/MM/DD HH:mm:ss") {
-                    if let s = m.formattedCaptureDate("yyyy/MM/dd HH:mm:ss") { copy(s) }
+            if model.selectionCount > 1 {
+              if model.fileCount > 0 {
+                field(L("合計容量"), ByteCountFormatter.string(fromByteCount: model.totalFileBytes, countStyle: .file))
+              }
+              if let parent = model.commonParentPath {
+                field(L("場所"), parent)
+              }
+              if let fixedApp = model.fixedOpenWithAppName {
+                field(L("開くアプリ"), fixedApp)
+              }
+            } else {
+              if !entry.isDirectory && !entry.isSymbolicLink {
+                field(L("容量"), ByteCountFormatter.string(fromByteCount: entry.size, countStyle: .file))
+              }
+              if let target = model.symlinkTarget {
+                field(L("リンク先"), target)
+              }
+              if let modified = entry.modified {
+                field(L("更新日時"), modified.formatted(date: .numeric, time: .shortened))
+              }
+              if let created = entry.created {
+                field(L("作成日時"), created.formatted(date: .numeric, time: .shortened))
+              }
+              field(L("場所"), entry.url.deletingLastPathComponent().path)
+              if let fixedApp = model.fixedOpenWithAppName {
+                field(L("開くアプリ"), fixedApp)
+              }
+              if model.showsPhotoMetadata {
+                Divider()
+                Text(L("撮影情報")).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                if model.loading { ProgressView().controlSize(.small) }
+                if let error = model.error { Text(error).foregroundStyle(.red) }
+                ForEach(model.metadata?.fields ?? []) { field(L($0.label), L($0.value)) }
+                if let m = model.metadata, m.captureDate != nil {
+                  Menu(L("撮影日時をコピー")) {
+                    Button("YYMMDD") { if let s = m.formattedCaptureDate("yyMMdd") { copy(s) } }
+                    Button("YYYY-MM-DD") {
+                      if let s = m.formattedCaptureDate("yyyy-MM-dd") { copy(s) }
+                    }
+                    Button("YYYY/MM/DD HH:mm:ss") {
+                      if let s = m.formattedCaptureDate("yyyy/MM/dd HH:mm:ss") { copy(s) }
+                    }
                   }
                 }
               }
@@ -156,9 +222,10 @@ struct InspectorView: View {
       Color(nsColor: .windowBackgroundColor))
   }
   private func field(_ title: String, _ value: String) -> some View {
-    HStack(alignment: .top, spacing: 12) {
+    HStack(alignment: .top, spacing: 10) {
       Text(title).font(.system(size: 11)).foregroundStyle(.secondary)
-        .frame(width: 64, alignment: .leading)
+        .frame(width: 86, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
       Text(value).font(.system(size: 12)).textSelection(.enabled).fixedSize(
         horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
