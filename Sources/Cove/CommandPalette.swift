@@ -186,6 +186,9 @@ extension BrowserWindowController {
     var entries: [PaletteEntry] = []
     if !locationsOnly {
       let commands: [(String, String, String, String, Selector)] = [
+        ("表示を拡大", "⌘+", "plus.magnifyingglass", "zoom size larger", #selector(increaseDisplaySize(_:))),
+        ("表示を縮小", "⌘−", "minus.magnifyingglass", "zoom size smaller", #selector(decreaseDisplaySize(_:))),
+        ("標準の表示サイズ", "⌘0", "1.magnifyingglass", "zoom size reset", #selector(resetDisplaySize(_:))),
         ("作成日時・更新日時の列を表示", "日時の列で並べ替え可能", "calendar", "date created modified creation 日付 作成日 更新日", #selector(showDateColumns(_:))),
         ("タイル表示", "⌥⌘2", "square.grid.2x2", "tiles grid thumbnail サムネイル", #selector(showTiles(_:))),
         ("リスト表示", "⌥⌘1", "list.bullet", "list table", #selector(showList(_:))),

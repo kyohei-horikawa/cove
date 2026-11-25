@@ -694,6 +694,11 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     guard rows.indices.contains(row), let id = tableColumn?.identifier else { return nil }
     let e = rows[row]
     let cell = (table.makeView(withIdentifier: id, owner: self) as? NSTableCellView) ?? makeCell(id)
+    let nameSize: CGFloat = table.rowHeight < 30 ? 12 : table.rowHeight > 30 ? 15 : 13
+    let detailSize = nameSize - 1
+    cell.textField?.font = id.rawValue == "name" ? .systemFont(ofSize: nameSize)
+      : id.rawValue == "size" ? .monospacedDigitSystemFont(ofSize: detailSize, weight: .regular)
+      : .systemFont(ofSize: detailSize)
     switch id.rawValue {
     case "name":
       cell.textField?.stringValue = e.name
@@ -802,12 +807,19 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     owner?.transfer(urls, to: url, moving: false)
     return true
   }
-  func setDensity(_ height: Double) {
-    table.rowHeight = CGFloat([24.0, 30.0, 38.0].contains(height) ? height : 30)
+  func setDensity(_ requested: Double) {
+    let height = [24.0, 30.0, 38.0].contains(requested) ? requested : 30
+    let selected = Set(selection.map(\.url))
+    table.rowHeight = CGFloat(height)
     table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<rows.count))
     if let layout = grid.collectionViewLayout as? NSCollectionViewFlowLayout {
       layout.itemSize = height < 30 ? NSSize(width: 112, height: 148)
         : height > 30 ? NSSize(width: 184, height: 220) : NSSize(width: 136, height: 180)
+    }
+    reloadFileViews(preserving: selected)
+    if let first = rows.firstIndex(where: { selected.contains($0.url) }) {
+      if viewMode == .list { table.scrollRowToVisible(first) }
+      else { grid.scrollToItems(at: [IndexPath(item: first, section: 0)], scrollPosition: .top) }
     }
   }
   private func restoreDisplay(_ saved: SavedPane) {

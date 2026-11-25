@@ -93,6 +93,9 @@ import CoveCore
   private let name = NSTextField(labelWithString: "")
   private let detail = NSTextField(labelWithString: "")
   private var entry: FileEntry?
+  private var nameFontSize: CGFloat = 12
+  private var nameHeight: NSLayoutConstraint!
+  private var detailHeight: NSLayoutConstraint!
 
   override func loadView() {
     view = TileSurface()
@@ -110,6 +113,8 @@ import CoveCore
     view.addSubview(thumbnail)
     view.addSubview(name)
     view.addSubview(detail)
+    nameHeight = name.heightAnchor.constraint(equalToConstant: 32)
+    detailHeight = detail.heightAnchor.constraint(equalToConstant: 14)
     NSLayoutConstraint.activate([
       thumbnail.topAnchor.constraint(equalTo: view.topAnchor, constant: 8),
       thumbnail.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
@@ -117,19 +122,23 @@ import CoveCore
       name.topAnchor.constraint(equalTo: thumbnail.bottomAnchor, constant: 8),
       name.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
       name.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -8),
-      name.heightAnchor.constraint(equalToConstant: 32),
+      nameHeight,
       detail.topAnchor.constraint(equalTo: name.bottomAnchor, constant: 2),
       detail.leadingAnchor.constraint(equalTo: name.leadingAnchor),
       detail.trailingAnchor.constraint(equalTo: name.trailingAnchor),
-      detail.heightAnchor.constraint(equalToConstant: 14),
+      detailHeight,
       detail.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -8),
     ])
     imageView = thumbnail
     textField = name
   }
 
-  func configure(_ entry: FileEntry) {
+  func configure(_ entry: FileEntry, density: Double) {
     _ = view
+    nameFontSize = density < 30 ? 11 : density > 30 ? 14 : 12
+    detail.font = .monospacedDigitSystemFont(ofSize: nameFontSize - 1, weight: .regular)
+    nameHeight.constant = density < 30 ? 30 : density > 30 ? 38 : 32
+    detailHeight.constant = density < 30 ? 13 : density > 30 ? 16 : 14
     self.entry = entry
     name.stringValue = entry.name
     detail.stringValue = entry.isDirectory ? "フォルダ" : ByteCountFormatter.string(fromByteCount: entry.size, countStyle: .file)
@@ -141,7 +150,7 @@ import CoveCore
   override var isSelected: Bool { didSet { updateSelection() } }
   private func updateSelection() {
     (view as? TileSurface)?.selected = isSelected
-    name.font = .systemFont(ofSize: 12, weight: isSelected ? .semibold : .regular)
+    name.font = .systemFont(ofSize: nameFontSize, weight: isSelected ? .semibold : .regular)
   }
   override func prepareForReuse() {
     thumbnail.suspend()
@@ -154,7 +163,7 @@ extension PaneController: NSCollectionViewDataSource, NSCollectionViewDelegate {
   func collectionView(_ collectionView: NSCollectionView, numberOfItemsInSection section: Int) -> Int { rows.count }
   func collectionView(_ collectionView: NSCollectionView, itemForRepresentedObjectAt path: IndexPath) -> NSCollectionViewItem {
     let item = collectionView.makeItem(withIdentifier: FileTile.identifier, for: path) as! FileTile
-    item.configure(rows[path.item])
+    item.configure(rows[path.item], density: Double(table.rowHeight))
     return item
   }
   func collectionView(_ collectionView: NSCollectionView, willDisplay item: NSCollectionViewItem, forRepresentedObjectAt path: IndexPath) {

@@ -153,6 +153,17 @@ import AppKit
       item.target = browser
       columns.addItem(item)
     }
+    view.addItem(.separator())
+    add(view, "表示を拡大", #selector(BrowserWindowController.increaseDisplaySize(_:)), "+")
+    // Also accept Command-= on keyboards where + requires Shift.
+    let plusAlias = NSMenuItem(title: "表示を拡大", action: #selector(BrowserWindowController.increaseDisplaySize(_:)), keyEquivalent: "=")
+    plusAlias.target = browser
+    plusAlias.keyEquivalentModifierMask = .command
+    plusAlias.isHidden = true
+    plusAlias.allowsKeyEquivalentWhenHidden = true
+    view.addItem(plusAlias)
+    add(view, "表示を縮小", #selector(BrowserWindowController.decreaseDisplaySize(_:)), "-")
+    add(view, "標準の表示サイズ", #selector(BrowserWindowController.resetDisplaySize(_:)), "0")
     let densityItem = NSMenuItem(title: "表示密度", action: nil, keyEquivalent: "")
     let density = NSMenu(title: "表示密度")
     densityItem.submenu = density

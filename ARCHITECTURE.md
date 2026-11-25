@@ -39,3 +39,5 @@ CommandPaletteは小さなローカル候補のみに部分一致を行う。表
 FileKindFilterは浅い一覧の拡張子による分類。DirectoryService actorで名前検索との積集合を計算し、キャンセルと表示世代のチェックを適用する。検証時は`--state-directory /absolute/path`でApplication Supportと操作ログを専用領域へ切り替えられる。既定の保存先は従来どおり。
 
 日時列追加: FileEntryで既にprefetchしているcreationDate／contentModificationDateを使用し、列表示時の追加I/Oは行わない。createdのソートもDirectoryService actorへ委譲。表示列はPaneSnapshot.visibleColumnsへoptionalで保存し、旧JSONは従来の初期表示を維持する。列の切替は位置ではなくidentifierで解決するため、並べ替え後も対象列が変わらない。
+
+表示サイズ: ⌘＋／⌘−／⌘0は既存の3段階密度へ接続し、ペイン別rowHeightの永続化を再利用する。再利用セルのフォントを描画時に密度から決め、タイルは画像領域・ラベルの高さも変更する。サイズ変更時はURLで選択を復元し、選択項目をスクロールで可視化する。ショートカットはメニューのkeyEquivalentで扱い、キーボード配列を考慮して⌘＝も拡大として受け付ける。

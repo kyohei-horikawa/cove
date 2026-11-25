@@ -431,6 +431,20 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     saveState()
     status("作成日時・更新日時の列を表示しました。列見出しのクリックで並べ替えできます")
   }
+  @objc func increaseDisplaySize(_ sender: Any?) {
+    guard let height = [24.0, 30.0, 38.0].first(where: { $0 > Double(activePane.table.rowHeight) }) else { return }
+    activePane.setDensity(height)
+    saveState()
+  }
+  @objc func decreaseDisplaySize(_ sender: Any?) {
+    guard let height = [38.0, 30.0, 24.0].first(where: { $0 < Double(activePane.table.rowHeight) }) else { return }
+    activePane.setDensity(height)
+    saveState()
+  }
+  @objc func resetDisplaySize(_ sender: Any?) {
+    activePane.setDensity(30)
+    saveState()
+  }
   @objc func setDensity(_ sender: NSMenuItem) {
     activePane.setDensity(Double(sender.tag))
     saveState()
@@ -541,6 +555,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       item.state = column.isHidden ? .off : .on
       return id != "name" && activePane.viewMode == .list
     }
+    if a == #selector(increaseDisplaySize(_:)) { return activePane.table.rowHeight < 38 }
+    if a == #selector(decreaseDisplaySize(_:)) { return activePane.table.rowHeight > 24 }
     if a == #selector(setDensity(_:)) {
       item.state = Int(activePane.table.rowHeight) == item.tag ? .on : .off
     }
