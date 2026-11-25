@@ -173,6 +173,10 @@ import AppKit
     add(go, "ペインを切り替え", #selector(BrowserWindowController.switchPane(_:)), "\t", .control)
     add(
       go, "お気に入りを切り替え", #selector(BrowserWindowController.addFavorite(_:)), "d", [.command, .shift])
+    let workspaces = menu("ワークスペース")
+    browser.workspaceMenu = workspaces
+    workspaces.delegate = browser
+    browser.menuNeedsUpdate(workspaces)
     let window = menu("ウィンドウ")
     NSApp.windowsMenu = window
     add(window, "最小化", #selector(NSWindow.performMiniaturize(_:)), "m", target: browser.window)

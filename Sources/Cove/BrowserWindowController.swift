@@ -25,6 +25,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   var previewURLs: [URL] = []
   var volumeObservers: [NSObjectProtocol] = []
   var historyWindow: NSWindow?
+  var previousWorkspace: WorkspaceSnapshot?
+  var workspaceMenu: NSMenu?
   init(initial: URL?) {
     let store = StateStore.shared
     operations = FileOperations(
@@ -56,8 +58,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     side.minimumThickness = 170
     side.maximumThickness = 260
     side.canCollapse = true
+    side.isCollapsed = !(store.state.sidebarVisible ?? true)
     rootSplit.addSplitViewItem(side)
-    paneSplit.splitView.isVertical = true
+    paneSplit.splitView.isVertical = store.state.splitVertical ?? true
     paneSplit.splitView.dividerStyle = .thin
     paneSplit.splitView.autosaveName = "CovePaneSplit"
     for pane in panes {
@@ -110,7 +113,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     window.toolbar = toolbar
     window.toolbarStyle = .unifiedCompact
     if !window.setFrameUsingName("CoveMainWindow") { window.center() }
-    activate(panes[0])
+    activate(panes[dualPane && store.state.activePane == 1 ? 1 : 0])
     for name in [
       NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification,
       NSWorkspace.didRenameVolumeNotification,
@@ -154,6 +157,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     store.state.panes = panes.map(\.saved)
     store.state.dualPane = dualPane
     store.state.inspectorVisible = !inspectorItem.isCollapsed
+    store.state.splitVertical = paneSplit.splitView.isVertical
+    store.state.sidebarVisible = !rootSplit.splitViewItems[0].isCollapsed
+    store.state.activePane = activeIndex
     store.save()
   }
   func windowWillClose(_ notification: Notification) { saveState() }
@@ -388,7 +394,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     }
     saveState()
   }
-  @objc func toggleOrientation(_ sender: Any?) { paneSplit.splitView.isVertical.toggle() }
+  @objc func toggleOrientation(_ sender: Any?) { paneSplit.splitView.isVertical.toggle(); saveState() }
   @objc func toggleInspector(_ sender: Any?) {
     inspectorItem.isCollapsed.toggle()
     saveState()
@@ -399,15 +405,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     activePane.table.sizeLastColumnToFit()
   }
   @objc func setDensity(_ sender: NSMenuItem) {
-    activePane.table.rowHeight = CGFloat(sender.tag)
-    activePane.table.noteHeightOfRows(
-      withIndexesChanged: IndexSet(integersIn: 0..<activePane.rows.count))
-    if let layout = activePane.grid.collectionViewLayout as? NSCollectionViewFlowLayout {
-      layout.itemSize = sender.tag < 30 ? NSSize(width: 112, height: 148)
-        : sender.tag > 30 ? NSSize(width: 184, height: 220) : NSSize(width: 136, height: 180)
-    }
+    activePane.setDensity(Double(sender.tag))
+    saveState()
   }
-  @objc func toggleSidebar(_ sender: Any?) { rootSplit.splitViewItems[0].isCollapsed.toggle() }
+  @objc func toggleSidebar(_ sender: Any?) {
+    rootSplit.splitViewItems[0].isCollapsed.toggle()
+    saveState()
+  }
   @objc func addFavorite(_ sender: Any?) {
     let path = activePane.url.path
     let store = StateStore.shared
@@ -493,6 +497,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   }
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
     let a = item.action
+    if a == #selector(saveWorkspace(_:)) || a == #selector(openWorkspace(_:))
+      || a == #selector(renameWorkspace(_:)) || a == #selector(deleteWorkspace(_:)) { return !busy }
+    if a == #selector(restorePreviousWorkspace(_:)) { return !busy && previousWorkspace != nil }
     if a == #selector(showList(_:)) { item.state = activePane.viewMode == .list ? .on : .off }
     if a == #selector(showTiles(_:)) { item.state = activePane.viewMode == .tiles ? .on : .off }
     if a == #selector(setAppearance(_:)) {

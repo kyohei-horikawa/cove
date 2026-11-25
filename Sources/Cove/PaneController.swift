@@ -25,6 +25,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   var showHidden: Bool
   var viewMode: BrowserViewMode
   var kindFilter: FileKindFilter
+  private var initialDisplay: SavedPane?
   var restoringSelection = false
   var fileView: NSView { viewMode == .list ? table : grid }
   var url: URL { tabs[tabIndex].url }
@@ -67,6 +68,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   private var forwardButton: NSButton!
   init(number: Int, saved: SavedPane?, initial: URL) {
     self.number = number
+    initialDisplay = saved
     let paths = saved?.paths ?? []
     tabs =
       paths.isEmpty
@@ -193,6 +195,8 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     table.setDraggingSourceOperationMask(.copy, forLocal: false)
     table.menu = makeContextMenu()
     configureGrid()
+    if let initialDisplay { restoreDisplay(initialDisplay) }
+    initialDisplay = nil
     scroll.documentView = fileView
     footer.font = .systemFont(ofSize: 11)
     footer.textColor = .secondaryLabelColor
@@ -655,7 +659,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   }
   func tableView(
     _ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]
-  ) { applyFilter() }
+  ) { applyFilter(); owner?.saveState() }
   func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
   func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView?
   {
@@ -766,8 +770,49 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     owner?.transfer(urls, to: url, moving: false)
     return true
   }
+  func setDensity(_ height: Double) {
+    table.rowHeight = CGFloat([24.0, 30.0, 38.0].contains(height) ? height : 30)
+    table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<rows.count))
+    if let layout = grid.collectionViewLayout as? NSCollectionViewFlowLayout {
+      layout.itemSize = height < 30 ? NSSize(width: 112, height: 148)
+        : height > 30 ? NSSize(width: 184, height: 220) : NSSize(width: 136, height: 180)
+    }
+  }
+  private func restoreDisplay(_ saved: SavedPane) {
+    setDensity(saved.rowHeight ?? 30)
+    if let key = saved.sortKey, ["name", "size", "kind", "modified"].contains(key) {
+      table.sortDescriptors = [NSSortDescriptor(key: key, ascending: saved.sortAscending ?? true)]
+    } else { table.sortDescriptors = [] }
+  }
+  func applySaved(_ saved: SavedPane) {
+    loadViewIfNeeded()
+    searchTask?.cancel()
+    filterRevision += 1
+    allEntries = []; rows = []
+    tabs = saved.paths.map { BrowserTab(url: URL(fileURLWithPath: $0)) }
+    tabIndex = saved.selectedTab
+    closedTabs = []
+    showHidden = saved.showHidden
+    viewMode = saved.viewMode.flatMap(BrowserViewMode.init(rawValue:)) ?? .list
+    kindFilter = saved.kindFilter.flatMap(FileKindFilter.init(rawValue:)) ?? .all
+    viewModeControl.selectedSegment = viewMode == .list ? 0 : 1
+    kindFilterControl.selectItem(at: FileKindFilter.allCases.firstIndex(of: kindFilter) ?? 0)
+    search.stringValue = ""
+    setLocationMode(.breadcrumb)
+    restoreDisplay(saved)
+    contentScroll.hasHorizontalScroller = viewMode == .list
+    contentScroll.documentView = fileView
+    if viewMode == .tiles {
+      grid.setFrameSize(NSSize(width: contentScroll.contentSize.width, height: contentScroll.contentSize.height))
+    }
+    reloadFileViews()
+    rebuildTabs()
+    reload()
+  }
   var saved: SavedPane {
-    SavedPane(paths: tabs.map { $0.url.path }, selectedTab: tabIndex, showHidden: showHidden, viewMode: viewMode.rawValue, kindFilter: kindFilter.rawValue)
+    SavedPane(paths: tabs.map { $0.url.path }, selectedTab: tabIndex, showHidden: showHidden,
+      viewMode: viewMode.rawValue, kindFilter: kindFilter.rawValue, rowHeight: Double(table.rowHeight),
+      sortKey: table.sortDescriptors.first?.key, sortAscending: table.sortDescriptors.first?.ascending)
   }
 }
 

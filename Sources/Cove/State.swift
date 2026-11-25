@@ -3,13 +3,7 @@ import CoveCore
 
 enum BrowserViewMode: String { case list, tiles }
 
-struct SavedPane: Codable {
-  var paths: [String]
-  var selectedTab: Int
-  var showHidden: Bool
-  var viewMode: String?
-  var kindFilter: String?
-}
+typealias SavedPane = PaneSnapshot
 struct SavedState: Codable {
   var panes: [SavedPane] = []
   var dualPane = true
@@ -17,6 +11,10 @@ struct SavedState: Codable {
   var recent: [String] = []
   var inspectorVisible = true
   var appearance: String?
+  var workspaces: [WorkspaceSnapshot]?
+  var splitVertical: Bool?
+  var sidebarVisible: Bool?
+  var activePane: Int?
 }
 @MainActor final class StateStore {
   static let shared = StateStore()
