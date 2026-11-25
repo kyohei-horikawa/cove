@@ -1,0 +1,538 @@
+import AppKit
+import CoveCore
+import QuickLookUI
+import SwiftUI
+
+@MainActor
+final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate,
+  NSMenuItemValidation, @preconcurrency QLPreviewPanelDataSource
+{
+  let sidebar = SidebarController()
+  let paneSplit = NSSplitViewController()
+  let rootSplit = NSSplitViewController()
+  let inspectorModel = InspectorModel()
+  var panes: [PaneController] = []
+  var activeIndex = 0
+  var activePane: PaneController { panes[activeIndex] }
+  var otherPane: PaneController? { dualPane ? panes[1 - activeIndex] : nil }
+  var dualPane: Bool
+  var inspectorItem: NSSplitViewItem!
+  let operations: FileOperations
+  let statusLabel = NSTextField(labelWithString: "準備完了")
+  let operationSpinner = NSProgressIndicator()
+  var busy = false
+  var operationTask: Task<Void, Never>?
+  var previewURLs: [URL] = []
+  var volumeObservers: [NSObjectProtocol] = []
+  var historyWindow: NSWindow?
+  init(initial: URL?) {
+    let store = StateStore.shared
+    operations = FileOperations(
+      journalURL: store.directory.appendingPathComponent("operations.jsonl"))
+    dualPane = store.state.dualPane
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 1400, height: 820),
+      styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false
+    )
+    window.title = "Cove"
+    window.minSize = NSSize(width: 1000, height: 500)
+    window.setFrameAutosaveName("CoveMainWindow")
+    window.tabbingMode = .disallowed
+    super.init(window: window)
+    window.delegate = self
+    let home = FileManager.default.homeDirectoryForCurrentUser
+    for i in 0..<2 {
+      let saved =
+        initial == nil && store.state.panes.indices.contains(i) ? store.state.panes[i] : nil
+      let pane = PaneController(number: i + 1, saved: saved, initial: initial ?? home)
+      pane.owner = self
+      panes.append(pane)
+    }
+    sidebar.owner = self
+    rootSplit.splitView.isVertical = true
+    rootSplit.splitView.dividerStyle = .thin
+    rootSplit.splitView.autosaveName = "CoveRootSplit"
+    let side = NSSplitViewItem(sidebarWithViewController: sidebar)
+    side.minimumThickness = 155
+    side.maximumThickness = 245
+    side.canCollapse = true
+    rootSplit.addSplitViewItem(side)
+    paneSplit.splitView.isVertical = true
+    paneSplit.splitView.dividerStyle = .thin
+    paneSplit.splitView.autosaveName = "CovePaneSplit"
+    for pane in panes {
+      let item = NSSplitViewItem(viewController: pane)
+      item.minimumThickness = 320
+      paneSplit.addSplitViewItem(item)
+    }
+    paneSplit.splitViewItems[1].isCollapsed = !dualPane
+    let center = NSSplitViewItem(viewController: paneSplit)
+    center.minimumThickness = dualPane ? 650 : 330
+    center.holdingPriority = .defaultLow
+    rootSplit.addSplitViewItem(center)
+    let inspector = NSHostingController(rootView: InspectorView(model: inspectorModel))
+    inspectorItem = NSSplitViewItem(viewController: inspector)
+    inspectorItem.minimumThickness = 230
+    inspectorItem.maximumThickness = 340
+    inspectorItem.canCollapse = true
+    inspectorItem.isCollapsed = !store.state.inspectorVisible
+    rootSplit.addSplitViewItem(inspectorItem)
+    let content = NSViewController()
+    content.view = NSView()
+    content.addChild(rootSplit)
+    let splitView = rootSplit.view
+    splitView.translatesAutoresizingMaskIntoConstraints = false
+    content.view.addSubview(splitView)
+    operationSpinner.style = .spinning
+    operationSpinner.controlSize = .small
+    operationSpinner.isDisplayedWhenStopped = false
+    statusLabel.font = .systemFont(ofSize: 11)
+    statusLabel.textColor = .secondaryLabelColor
+    statusLabel.lineBreakMode = .byTruncatingMiddle
+    let statusBar = horizontal([operationSpinner, statusLabel])
+    statusBar.translatesAutoresizingMaskIntoConstraints = false
+    content.view.addSubview(statusBar)
+    NSLayoutConstraint.activate([
+      splitView.leadingAnchor.constraint(equalTo: content.view.leadingAnchor),
+      splitView.trailingAnchor.constraint(equalTo: content.view.trailingAnchor),
+      splitView.topAnchor.constraint(equalTo: content.view.topAnchor),
+      splitView.bottomAnchor.constraint(equalTo: statusBar.topAnchor, constant: -1),
+      statusBar.leadingAnchor.constraint(equalTo: content.view.leadingAnchor, constant: 12),
+      statusBar.trailingAnchor.constraint(equalTo: content.view.trailingAnchor, constant: -12),
+      statusBar.bottomAnchor.constraint(equalTo: content.view.bottomAnchor),
+      statusBar.heightAnchor.constraint(equalToConstant: 27),
+    ])
+    window.contentViewController = content
+    let toolbar = NSToolbar(identifier: "CoveToolbar")
+    toolbar.delegate = self
+    toolbar.displayMode = .iconOnly
+    toolbar.allowsUserCustomization = true
+    window.toolbar = toolbar
+    window.toolbarStyle = .unified
+    if !window.setFrameUsingName("CoveMainWindow") { window.center() }
+    activate(panes[0])
+    for name in [
+      NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification,
+      NSWorkspace.didRenameVolumeNotification,
+    ] {
+      volumeObservers.append(
+        NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main)
+        { [weak self] _ in
+          Task { @MainActor in
+            self?.sidebar.refresh()
+            self?.panes.forEach { $0.reload() }
+          }
+        })
+    }
+  }
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+  func activate(_ pane: PaneController) {
+    if let i = panes.firstIndex(where: { $0 === pane }) { activeIndex = i }
+    for p in panes { p.setActive(p === pane) }
+    window?.title =
+      "Cove — " + (pane.url.lastPathComponent.isEmpty ? "/" : pane.url.lastPathComponent)
+    inspectorModel.update(pane.selection)
+  }
+  func selectionChanged(_ pane: PaneController) {
+    guard pane === activePane else { return }
+    inspectorModel.update(pane.selection)
+    if QLPreviewPanel.sharedPreviewPanelExists(), let panel = QLPreviewPanel.shared(),
+      panel.isVisible, panel.currentController as? BrowserWindowController === self
+    {
+      previewURLs = pane.selection.map(\.url)
+      panel.reloadData()
+    }
+  }
+  func didNavigate(_ pane: PaneController) {
+    StateStore.shared.visit(pane.url)
+    sidebar.refresh()
+    saveState()
+  }
+  func saveState() {
+    let store = StateStore.shared
+    store.state.panes = panes.map(\.saved)
+    store.state.dualPane = dualPane
+    store.state.inspectorVisible = !inspectorItem.isCollapsed
+    store.save()
+  }
+  func windowWillClose(_ notification: Notification) { saveState() }
+  func windowShouldClose(_ sender: NSWindow) -> Bool {
+    if busy {
+      status("ファイル操作完了後にウィンドウを閉じてください")
+      NSSound.beep()
+      return false
+    }
+    return true
+  }
+  func status(_ text: String) {
+    statusLabel.stringValue = text
+    statusLabel.toolTip = text
+  }
+  func showError(_ error: any Error) {
+    let a = NSAlert()
+    a.alertStyle = .warning
+    a.messageText = "操作を完了できません"
+    a.informativeText = error.localizedDescription
+    a.addButton(withTitle: "OK")
+    a.runModal()
+  }
+  func confirm(_ title: String, _ details: String, button: String) -> Bool {
+    let a = NSAlert()
+    a.alertStyle = .warning
+    a.messageText = title
+    a.informativeText = details
+    a.addButton(withTitle: button)
+    a.addButton(withTitle: "キャンセル")
+    return a.runModal() == .alertFirstButtonReturn
+  }
+  func prompt(_ title: String, value: String = "") -> String? {
+    let a = NSAlert()
+    a.messageText = title
+    a.addButton(withTitle: "実行")
+    a.addButton(withTitle: "キャンセル")
+    let field = NSTextField(string: value)
+    field.frame = NSRect(x: 0, y: 0, width: 320, height: 24)
+    a.accessoryView = field
+    a.window.initialFirstResponder = field
+    guard a.runModal() == .alertFirstButtonReturn else { return nil }
+    return field.stringValue
+  }
+  func runOperation(_ label: String, work: @escaping @Sendable () async throws -> Void) {
+    guard !busy else {
+      NSSound.beep()
+      return
+    }
+    busy = true
+    status(label)
+    operationSpinner.startAnimation(nil)
+    operationTask = Task { [weak self] in
+      guard let self else { return }
+      do {
+        try await work()
+        status("完了: " + label)
+      } catch is CancellationError { status("操作をキャンセルしました") } catch {
+        status("中断: " + error.localizedDescription)
+        showError(error)
+      }
+      busy = false
+      operationSpinner.stopAnimation(nil)
+      panes.forEach { $0.reload() }
+    }
+  }
+  @objc func openFolder(_ sender: Any?) {
+    let panel = NSOpenPanel()
+    panel.canChooseDirectories = true
+    panel.canChooseFiles = false
+    panel.directoryURL = activePane.url
+    panel.prompt = "開く"
+    if panel.runModal() == .OK, let url = panel.url { activePane.navigate(url) }
+  }
+  @objc func openSelected(_ sender: Any?) { activePane.openSelected() }
+  @objc func openWith(_ sender: Any?) {
+    let urls = activePane.selection.map(\.url)
+    guard !urls.isEmpty else { return }
+    let panel = NSOpenPanel()
+    panel.canChooseFiles = true
+    panel.canChooseDirectories = false
+    panel.allowedContentTypes = [.applicationBundle]
+    panel.directoryURL = URL(fileURLWithPath: "/Applications")
+    panel.prompt = "このアプリで開く"
+    if panel.runModal() == .OK, let app = panel.url {
+      NSWorkspace.shared.open(urls, withApplicationAt: app, configuration: .init()) {
+        [weak self] _, error in
+        if let error { Task { @MainActor [weak self] in self?.showError(error) } }
+      }
+    }
+  }
+  @objc func newFolder(_ sender: Any?) {
+    guard !busy, let name = prompt("新規フォルダ", value: "新しいフォルダ") else { return }
+    do { try FileOperations.validateName(name) } catch {
+      showError(error)
+      return
+    }
+    let dest = activePane.url.appendingPathComponent(name)
+    let ops = operations
+    runOperation("フォルダを作成") { try await ops.createFolder(at: dest) }
+  }
+  @objc func renameSelected(_ sender: Any?) {
+    guard !busy, let selected = activePane.selection.first, activePane.selection.count == 1,
+      let name = prompt("名前を変更", value: selected.name)
+    else { return }
+    do { try FileOperations.validateName(name) } catch {
+      showError(error)
+      return
+    }
+    let ops = operations
+    runOperation("名前を変更") { _ = try await ops.rename(selected.url, to: name) }
+  }
+  @objc func trashSelected(_ sender: Any?) {
+    let urls = activePane.selection.map(\.url)
+    guard !busy, !urls.isEmpty,
+      confirm(
+        "\(urls.count)項目をゴミ箱に入れますか？",
+        urls.prefix(5).map(\.lastPathComponent).joined(separator: "\n"), button: "ゴミ箱に入れる")
+    else { return }
+    let ops = operations
+    runOperation("ゴミ箱へ移動") { for url in urls { try await ops.trash(url) } }
+  }
+  @objc func undoOperation(_ sender: Any?) {
+    let ops = operations
+    runOperation("直前の安全な操作を取り消す") { _ = try await ops.undo() }
+  }
+  @objc func duplicateSelected(_ sender: Any?) {
+    let urls = activePane.selection.map(\.url)
+    guard !urls.isEmpty, !busy else { return }
+    let ops = operations
+    runOperation("複製して検証中") {
+      for source in urls {
+        let stem = source.deletingPathExtension().lastPathComponent
+        let ext = source.pathExtension
+        let name = stem + " copy" + (ext.isEmpty ? "" : "." + ext)
+        try await ops.copy(
+          source, to: source.deletingLastPathComponent().appendingPathComponent(name))
+      }
+    }
+  }
+  @objc func copyFiles(_ sender: Any?) { activePane.copyToPasteboard() }
+  @objc func copyPaths(_ sender: Any?) {
+    let selected = activePane.selection.map { $0.url.path }
+    let text = selected.isEmpty ? activePane.url.path : selected.joined(separator: "\n")
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(text, forType: .string)
+    status("絶対パスをコピーしました")
+  }
+  @objc func pasteFiles(_ sender: Any?) {
+    guard
+      let urls = NSPasteboard.general.readObjects(
+        forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty
+    else { return }
+    transfer(urls, to: activePane.url, moving: false)
+  }
+  @objc func pasteAndMove(_ sender: Any?) {
+    guard
+      let urls = NSPasteboard.general.readObjects(
+        forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty
+    else { return }
+    transfer(urls, to: activePane.url, moving: true)
+  }
+  @objc func copyToOther(_ sender: Any?) {
+    guard let target = otherPane else { return }
+    transfer(activePane.selection.map(\.url), to: target.url, moving: false)
+  }
+  @objc func moveToOther(_ sender: Any?) {
+    guard let target = otherPane else { return }
+    transfer(activePane.selection.map(\.url), to: target.url, moving: true)
+  }
+  func transfer(_ sources: [URL], to destination: URL, moving: Bool) {
+    guard !busy, !sources.isEmpty else { return }
+    if moving
+      && !confirm(
+        "\(sources.count)ファイルを移動しますか？",
+        "保存先: \(destination.path)\nコピーを検証した後、移動元をゴミ箱へ入れます。フォルダの移動は未対応です。", button: "検証して移動")
+    {
+      return
+    }
+    let ops = operations
+    runOperation(moving ? "移動と検証中" : "コピーと検証中") {
+      for source in sources {
+        let target = destination.appendingPathComponent(source.lastPathComponent)
+        if moving {
+          try await ops.moveFile(source, to: target)
+        } else {
+          try await ops.copy(source, to: target)
+        }
+      }
+    }
+  }
+  @objc func focusPath(_ sender: Any?) {
+    window?.makeFirstResponder(activePane.pathField)
+    activePane.pathField.selectText(nil)
+  }
+  @objc func back(_ sender: Any?) { activePane.back() }
+  @objc func forward(_ sender: Any?) { activePane.forward() }
+  @objc func parentFolder(_ sender: Any?) { activePane.up() }
+  @objc func refresh(_ sender: Any?) { activePane.reload() }
+  @objc func toggleHidden(_ sender: Any?) {
+    activePane.showHidden.toggle()
+    activePane.reload()
+    saveState()
+  }
+  @objc func newTab(_ sender: Any?) { activePane.newTab() }
+  @objc func closeTab(_ sender: Any?) {
+    if activePane.tabs.count > 1 { activePane.closeTab() } else { window?.performClose(nil) }
+  }
+  @objc func restoreTab(_ sender: Any?) { activePane.restoreTab() }
+  @objc func switchPane(_ sender: Any?) {
+    guard let otherPane else { return }
+    activate(otherPane)
+    window?.makeFirstResponder(otherPane.table)
+  }
+  @objc func togglePanes(_ sender: Any?) {
+    dualPane.toggle()
+    paneSplit.splitViewItems[1].isCollapsed = !dualPane
+    rootSplit.splitViewItems[1].minimumThickness = dualPane ? 650 : 330
+    if !dualPane {
+      activate(panes[0])
+      window?.makeFirstResponder(panes[0].table)
+    }
+    saveState()
+  }
+  @objc func toggleOrientation(_ sender: Any?) { paneSplit.splitView.isVertical.toggle() }
+  @objc func toggleInspector(_ sender: Any?) {
+    inspectorItem.isCollapsed.toggle()
+    saveState()
+  }
+  @objc func toggleColumn(_ sender: NSMenuItem) {
+    guard activePane.table.tableColumns.indices.contains(sender.tag), sender.tag > 0 else { return }
+    activePane.table.tableColumns[sender.tag].isHidden.toggle()
+    activePane.table.sizeLastColumnToFit()
+  }
+  @objc func setDensity(_ sender: NSMenuItem) {
+    activePane.table.rowHeight = CGFloat(sender.tag)
+    activePane.table.noteHeightOfRows(
+      withIndexesChanged: IndexSet(integersIn: 0..<activePane.rows.count))
+  }
+  @objc func toggleSidebar(_ sender: Any?) { rootSplit.splitViewItems[0].isCollapsed.toggle() }
+  @objc func addFavorite(_ sender: Any?) {
+    let path = activePane.url.path
+    let store = StateStore.shared
+    if store.state.favorites.contains(path) {
+      store.state.favorites.removeAll { $0 == path }
+      status("お気に入りから削除しました")
+    } else {
+      store.state.favorites.append(path)
+      status("お気に入りへ追加しました")
+    }
+    store.save()
+    sidebar.refresh()
+  }
+  @objc func showStatistics(_ sender: Any?) {
+    let folder = activePane.url
+    status("フォルダ容量を計算中…")
+    Task {
+      do {
+        let stats = try await DirectoryService().statistics(at: folder)
+        let alert = NSAlert()
+        alert.messageText = folder.lastPathComponent + " の統計"
+        alert.informativeText =
+          "\(stats.files.formatted())ファイル ・ \(stats.folders.formatted())フォルダ\n合計 \(ByteCountFormatter.string(fromByteCount: stats.bytes, countStyle: .file))\n"
+          + stats.countsByExtension.sorted { $0.key < $1.key }.prefix(20).map {
+            "\($0.key.uppercased()): \($0.value)"
+          }.joined(separator: "\n")
+          + (stats.inaccessible.isEmpty ? "" : "\n読取不可: \(stats.inaccessible.count)件")
+        alert.runModal()
+        status("集計完了")
+      } catch { showError(error) }
+    }
+  }
+  @objc func showHistory(_ sender: Any?) {
+    let path = StateStore.shared.directory.appendingPathComponent("operations.jsonl")
+    Task {
+      let text = await Task.detached {
+        (try? String(contentsOf: path, encoding: .utf8)) ?? "操作履歴はまだありません。"
+      }.value
+      let win = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 800, height: 480),
+        styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+      win.title = "Cove — 操作履歴"
+      win.isReleasedWhenClosed = false
+      let scroll = NSScrollView()
+      scroll.hasVerticalScroller = true
+      let view = NSTextView()
+      view.isEditable = false
+      view.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+      view.string = text
+      view.textContainerInset = NSSize(width: 12, height: 12)
+      view.autoresizingMask = [.width]
+      view.isVerticallyResizable = true
+      scroll.documentView = view
+      win.contentView = scroll
+      historyWindow = win
+      win.center()
+      win.makeKeyAndOrderFront(nil)
+    }
+  }
+  @objc func quickLook(_ sender: Any?) {
+    previewURLs = activePane.selection.map(\.url)
+    guard !previewURLs.isEmpty, let panel = QLPreviewPanel.shared() else { return }
+    if panel.isVisible {
+      panel.orderOut(nil)
+      return
+    }
+    panel.updateController()
+    panel.makeKeyAndOrderFront(nil)
+  }
+  override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool { true }
+  nonisolated override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {
+    MainActor.assumeIsolated {
+      panel.dataSource = self
+      panel.reloadData()
+    }
+  }
+  nonisolated override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
+    MainActor.assumeIsolated { panel.dataSource = nil }
+  }
+  func numberOfPreviewItems(in panel: QLPreviewPanel!) -> Int { previewURLs.count }
+  func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> (any QLPreviewItem)! {
+    previewURLs.indices.contains(index) ? previewURLs[index] as NSURL : nil
+  }
+  func validateMenuItem(_ item: NSMenuItem) -> Bool {
+    let a = item.action
+    if a == #selector(toggleColumn(_:)), activePane.table.tableColumns.indices.contains(item.tag) {
+      item.state = activePane.table.tableColumns[item.tag].isHidden ? .off : .on
+      return item.tag > 0
+    }
+    if a == #selector(setDensity(_:)) {
+      item.state = Int(activePane.table.rowHeight) == item.tag ? .on : .off
+    }
+    if a == #selector(toggleHidden(_:)) { item.state = activePane.showHidden ? .on : .off }
+    if a == #selector(togglePanes(_:)) { item.state = dualPane ? .on : .off }
+    if a == #selector(toggleInspector(_:)) { item.state = inspectorItem.isCollapsed ? .off : .on }
+    let mutations: [Selector] = [
+      #selector(newFolder(_:)), #selector(renameSelected(_:)), #selector(trashSelected(_:)),
+      #selector(duplicateSelected(_:)), #selector(pasteFiles(_:)), #selector(undoOperation(_:)),
+      #selector(copyToOther(_:)), #selector(moveToOther(_:)), #selector(pasteAndMove(_:)),
+    ]
+    if let a, mutations.contains(a), busy { return false }
+    if a == #selector(copyToOther(_:)) || a == #selector(moveToOther(_:)) {
+      return dualPane && !activePane.selection.isEmpty
+    }
+    if a == #selector(renameSelected(_:)) { return activePane.selection.count == 1 }
+    let selectionActions: [Selector] = [
+      #selector(trashSelected(_:)), #selector(duplicateSelected(_:)), #selector(openSelected(_:)),
+      #selector(openWith(_:)), #selector(quickLook(_:)), #selector(copyFiles(_:)),
+    ]
+    if let a, selectionActions.contains(a) { return !activePane.selection.isEmpty }
+    return true
+  }
+  func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+    toolbarDefaultItemIdentifiers(toolbar)
+  }
+  func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+    [
+      .init("folder"), .init("favorite"), .flexibleSpace, .init("transfer"), .init("panes"),
+      .init("inspector"),
+    ]
+  }
+  func toolbar(
+    _ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
+    willBeInsertedIntoToolbar flag: Bool
+  ) -> NSToolbarItem? {
+    let definitions: [String: (String, String, Selector)] = [
+      "folder": ("新規フォルダ", "folder.badge.plus", #selector(newFolder(_:))),
+      "favorite": ("お気に入り切替", "star", #selector(addFavorite(_:))),
+      "transfer": ("対向ペインへコピー", "arrow.right.doc.on.clipboard", #selector(copyToOther(_:))),
+      "panes": ("1 / 2ペイン切替", "rectangle.split.2x1", #selector(togglePanes(_:))),
+      "inspector": ("情報パネル", "sidebar.right", #selector(toggleInspector(_:))),
+    ]
+    guard let (label, symbol, action) = definitions[id.rawValue] else { return nil }
+    let item = NSToolbarItem(itemIdentifier: id)
+    item.label = label
+    item.paletteLabel = label
+    item.toolTip = label
+    item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
+    item.target = self
+    item.action = action
+    return item
+  }
+}

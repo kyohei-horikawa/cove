@@ -1,0 +1,34 @@
+#!/bin/zsh
+set -euo pipefail
+cd "${0:A:h}/.."
+configuration="${1:-release}"
+if [[ "$configuration" != "release" && "$configuration" != "debug" ]]; then
+  print -u2 'Usage: ./scripts/build-app.sh [release|debug]'
+  exit 2
+fi
+swift build -c "$configuration"
+bin_path="$(swift build -c "$configuration" --show-bin-path)"
+app_path="$PWD/build/Cove.app"
+mkdir -p "$app_path/Contents/MacOS" "$app_path/Contents/Resources"
+cp "$bin_path/Cove" "$app_path/Contents/MacOS/Cove"
+cp "$bin_path/cove-files" "$app_path/Contents/MacOS/cove-files"
+cat > "$app_path/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>Cove</string>
+<key>CFBundleDisplayName</key><string>Cove</string>
+<key>CFBundleExecutable</key><string>Cove</string>
+<key>CFBundleIdentifier</key><string>dev.kyohei.cove</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
+<key>NSPrincipalClass</key><string>NSApplication</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSHumanReadableCopyright</key><string>Cove — Personal file manager</string>
+</dict></plist>
+PLIST
+codesign --force --sign - "$app_path"
+print "Built: $app_path"

@@ -1,0 +1,41 @@
+# Cove
+
+写真と開発作業のための、macOS専用ネイティブファイルマネージャー。Coveは「入り江」。個人用の初期版0.1.0です。
+
+## 起動
+```sh
+cd /Users/kyohei/orca/projects/cove
+./scripts/build-app.sh
+open build/Cove.app
+```
+作成済みアプリは`build/Cove.app`。macOS 14+、Apple Silicon、Xcode/Swift 6が必要。外部依存はApple Swift Argument Parser 1.8.2のみ（初回build時にGitHubから取得）。Developer ID署名・公証なしのローカル用。Finderと共存し、ファイルを外部送信しません。
+
+## 使い方
+| 操作 | ショートカット |
+|---|---|
+| パス入力 / 親フォルダ / 戻る・進む | ⌘L / ⌘↑ / ⌘[・⌘] |
+| タブ作成 / 閉じる / 復元 | ⌘T / ⌘W / ⇧⌘T |
+| 新規フォルダ / 名前変更 / ゴミ箱 | ⇧⌘N / Return / ⌘Delete（確認あり） |
+| コピー / ペースト / コピーした項目を移動 | ⌘C / ⌘V / ⌥⌘V（確認あり） |
+| 対向ペインへコピー / 移動 | F5 / F6（移動は確認あり） |
+| Quick Look / 隠しファイル / パスコピー | Space / ⇧⌘. / ⌥⌘C |
+| 1・2ペイン切替 / 情報パネル | ⌘2 / ⌥⌘I |
+| フォルダ統計 / 履歴 / 限定Undo | ⇧⌘I / ⇧⌘H / ⌘Z |
+
+初期は名前/容量の2列。表示メニューで種類/更新日や表示密度を選べます。選択情報の各値は右クリックでコピー、EXIF撮影日は3形式でコピーできます。お気に入りはツールバーの星で追加/解除します。
+移動は通常ファイルのみ。コピーをSHA-256検証してから元をゴミ箱へ入れます。削除は確認付き。コピーUndo、転送途中キャンセル、全Phaseの機能はまだ未実装です。[実装範囲と制約](docs/KNOWN_LIMITATIONS.md)を確認してください。
+
+## CLIと開発
+既存のプロジェクト管理CLIとの衝突を避け、ファイル操作CLIは`cove-files`です。
+```sh
+swift run cove-files list . --search swift
+swift run cove-files stats .
+swift run cove-files metadata /path/to/photo.ARW
+swift run cove-files hash /path/to/file
+swift test --package-path Packages/CoveCore
+```
+CLI `thumbnail`はPoC。RAWは埋め込みpreviewが取得できる場合だけ出力し、フル現像しません。GUIはAppKit/SwiftUI、共有コアは独立した[Swift Package](Packages/CoveCore/Package.swift)。Xcodeでは`Package.swift`を開けます。ユーザー状態と操作ログは`~/Library/Application Support/Cove/`に保存します。
+
+## 設計・実測
+[要件](REQUIREMENTS.md)・[アーキテクチャ](ARCHITECTURE.md)・[技術選定](TECH_STACK.md)・[実装計画](IMPLEMENTATION_PLAN.md)・[開発規約](AGENTS.md)・[検証](docs/VERIFICATION.md)・[性能](docs/BENCHMARKS.md)。
+100k列挙の初期メモリ増加をSwift側で改善しました。数字は内部APFS/合成データのコア測定で、RAWやSSD性能を示しません。今後は写真cache/関連ファイル/イベント機能をPhase 2で追加します。
