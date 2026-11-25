@@ -11,4 +11,11 @@ import Testing
   pane.reload()
   #expect(!pane.isViewLoaded)
   #expect(pane.saved == saved)
+
+  let updated = SavedPane(paths: ["/tmp/other-a", "/tmp/other-b"], selectedTab: 1, showHidden: false,
+    viewMode: "list", kindFilter: "raw", rowHeight: 24,
+    sortKey: "modified", sortAscending: true, visibleColumns: ["name", "size", "modified"])
+  pane.applySaved(updated, loadIfHidden: false)
+  #expect(!pane.isViewLoaded)
+  #expect(pane.saved == updated)
 }

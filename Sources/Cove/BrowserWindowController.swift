@@ -573,6 +573,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     if value != .single { lastSplitLayout = value }
     layout = value
     applyPaneLayout(balance: true)
+    for index in layout.visibleIndices {
+      panes[index].reload(background: true)
+    }
     if !layout.visibleIndices.contains(activeIndex) { activate(panes[activeIndex % layout.paneCount]) }
     window?.makeFirstResponder(activePane.fileView)
     saveState()

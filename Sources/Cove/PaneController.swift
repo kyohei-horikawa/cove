@@ -196,6 +196,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       c.width = column.width
       c.minWidth = column == .name ? 160 : (column == .modified || column == .created ? 125 : 60)
       c.sortDescriptorPrototype = NSSortDescriptor(key: id, ascending: true)
+      if column == .size { c.headerCell.alignment = .right }
       c.isHidden = ![BrowserColumn.name, .size].contains(column)
       table.addTableColumn(c)
     }
@@ -1266,8 +1267,9 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     let cell = (table.makeView(withIdentifier: id, owner: self) as? NSTableCellView) ?? makeCell(id)
     let nameSize: CGFloat = table.rowHeight < 30 ? 12 : table.rowHeight > 30 ? 15 : 13
     let detailSize = nameSize - 1
+    let monospaced = id.rawValue == "size" || id.rawValue == "created" || id.rawValue == "modified"
     cell.textField?.font = id.rawValue == "name" ? .systemFont(ofSize: nameSize)
-      : id.rawValue == "size" ? .monospacedDigitSystemFont(ofSize: detailSize, weight: .regular)
+      : monospaced ? .monospacedDigitSystemFont(ofSize: detailSize, weight: .regular)
       : .systemFont(ofSize: detailSize)
     switch id.rawValue {
     case "name":
@@ -1465,19 +1467,33 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     rebuildTabs()
     reload()
   }
-  func applySaved(_ saved: SavedPane) {
+  func applySaved(_ saved: SavedPane, loadIfHidden: Bool = true) {
+    let fallback = FileManager.default.homeDirectoryForCurrentUser
+    let restoredTabs = saved.paths.isEmpty ? [BrowserTab(url: fallback)] : saved.paths.map { BrowserTab(url: URL(fileURLWithPath: $0)) }
+    let restoredIndex = min(max(0, saved.selectedTab), restoredTabs.count - 1)
+    let restoredViewMode = saved.viewMode.flatMap(BrowserViewMode.init(rawValue:)) ?? .list
+    let restoredKind = saved.kindFilter.flatMap(FileKindFilter.init(rawValue:)) ?? .all
+    if !isViewLoaded && !loadIfHidden {
+      initialDisplay = saved
+      tabs = restoredTabs
+      tabIndex = restoredIndex
+      closedTabs = []
+      showHidden = saved.showHidden
+      viewMode = restoredViewMode
+      kindFilter = restoredKind
+      return
+    }
     loadViewIfNeeded()
     suspendVisibleThumbnails()
     searchTask?.cancel()
     filterRevision += 1
     allEntries = []; rows = []
-    let fallback = FileManager.default.homeDirectoryForCurrentUser
-    tabs = saved.paths.isEmpty ? [BrowserTab(url: fallback)] : saved.paths.map { BrowserTab(url: URL(fileURLWithPath: $0)) }
-    tabIndex = min(max(0, saved.selectedTab), tabs.count - 1)
+    tabs = restoredTabs
+    tabIndex = restoredIndex
     closedTabs = []
     showHidden = saved.showHidden
-    viewMode = saved.viewMode.flatMap(BrowserViewMode.init(rawValue:)) ?? .list
-    kindFilter = saved.kindFilter.flatMap(FileKindFilter.init(rawValue:)) ?? .all
+    viewMode = restoredViewMode
+    kindFilter = restoredKind
     viewModeControl.selectedSegment = viewMode == .list ? 0 : 1
     kindFilterControl.selectItem(at: FileKindFilter.allCases.firstIndex(of: kindFilter) ?? 0)
     kindFilterControl.contentTintColor = kindFilter == .all ? nil : .controlAccentColor
@@ -1488,6 +1504,9 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     contentScroll.documentView = fileView
     if viewMode == .tiles {
       grid.setFrameSize(NSSize(width: contentScroll.contentSize.width, height: contentScroll.contentSize.height))
+      grid.collectionViewLayout?.invalidateLayout()
+    } else {
+      table.sizeLastColumnToFit()
     }
     reloadFileViews()
     rebuildTabs()
