@@ -32,7 +32,12 @@ RSSは計測プロセス全体の操作終了後スナップショット。ピ�
 同じMac上でrelease版Cove.appを起動し、10,000件の実ファイル一覧と末尾名DSC009999の検索結果1件を確認。1/2ペイン切替、2ペイン表示、検索、Quick Look、タブ、ファイル操作中にUIの操作が可能。これは手動の機能確認であり応答時間の定量測定ではない。10k表示/検索後のアイドルsnapshotはpsでRSS約187MiB、CPU 0.0%（単発snapshot、時間平均ではない）。
 
 ## 未測定
-実物約60MB Sony α1 II ARWのthumbnail/EXIF一括、QuickLookThumbnailingとExifToolの比較、SwiftUIとAppKitの描画比較、EXIF検索、4ペイン、外付けSSD・取り外し・真のcold I/O、GUI起動時間/描画時間/p95応答性、GUIのCPU/RSSピーク。これらは対応fixture/実装とInstruments計測を追加するまで合格扱いしない。
+実物Sony α1 II ARWのthumbnail/EXIF一括（単一サンプルの確認は下記）、QuickLookThumbnailingとExifToolの比較、SwiftUIとAppKitの描画比較、EXIF検索、4ペイン、外付けSSD・取り外し・真のcold I/O、GUI起動時間/描画時間/p95応答性、GUIのCPU/RSSピーク。これらは対応fixture/実装とInstruments計測を追加するまで合格扱いしない。
 
 ## 再現
 `swift build -c release`後、`$(swift build -c release --show-bin-path)/cove-bench > benchmark-local/report.json`。先に`mkdir -p benchmark-local`。ベンチマークは専用一時ディレクトリだけを作成し終了時に除去する。[生データ](benchmark-2026-11-25.json)、[改善前の探索的データ](benchmark-before-memory-fix.json)。
+
+## タイル追加時の単一RAW確認（2026-11-25）
+Sony α1 IIのARW 1枚、58,654,720 bytes。ImageIOの埋め込みサムネイル経路で最大512pxを要求し、342×512pxのPNG 140,169 bytesを取得。抽出前後の元ファイルのSHA-256とmtimeが一致した。原画像からの自動生成オプションはfalse。
+CLI起動からPNG保存まで1回の観測値は355.64ms。アプリのディスクキャッシュを通さないCLI経路で、OSキャッシュは未制御、抽出前にSHA-256で原ファイルを読んでいる。純粋な画像処理時間・cold I/O・GUIの初回表示時間・平均／p95を示す値ではない。
+合成JPEG 80枚（縦／横混在）でタイル／プレビュー／表示切替を機能確認した。これは性能測定ではない。メモリ64MiB／256件とディスク256MiB／2048件はキャッシュ設定上限であり、プロセスRSSの実測上限ではない。RAW一括／スクロール応答時間／RSSピークの比較計測は今後行う。

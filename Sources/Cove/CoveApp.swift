@@ -24,7 +24,7 @@ import AppKit
     makeMenu()
     browser.showWindow(nil)
     NSApp.activate(ignoringOtherApps: true)
-    browser.window?.makeFirstResponder(browser.activePane.table)
+    browser.window?.makeFirstResponder(browser.activePane.fileView)
   }
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
   {
@@ -110,6 +110,9 @@ import AppKit
       edit, "対向ペインへ移動…", #selector(BrowserWindowController.moveToOther(_:)),
       String(UnicodeScalar(NSF6FunctionKey)!), [])
     let view = menu("表示")
+    add(view, "リスト表示", #selector(BrowserWindowController.showList(_:)), "1", [.command, .option])
+    add(view, "タイル表示", #selector(BrowserWindowController.showTiles(_:)), "2", [.command, .option])
+    view.addItem(.separator())
     add(view, "Quick Look", #selector(BrowserWindowController.quickLook(_:)), " ", [])
     add(view, "再読み込み", #selector(BrowserWindowController.refresh(_:)), "r")
     add(view, "このフォルダを検索", #selector(BrowserWindowController.focusSearch(_:)), "f")

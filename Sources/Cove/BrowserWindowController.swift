@@ -349,6 +349,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     activePane.focusPath()
   }
   @objc func focusSearch(_ sender: Any?) { activePane.focusSearch() }
+  @objc func showList(_ sender: Any?) { activePane.setViewMode(.list) }
+  @objc func showTiles(_ sender: Any?) { activePane.setViewMode(.tiles) }
   @objc func setAppearance(_ sender: NSMenuItem) {
     let names: [NSAppearance.Name?] = [nil, .aqua, .darkAqua]
     guard names.indices.contains(sender.tag) else { return }
@@ -374,7 +376,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   @objc func switchPane(_ sender: Any?) {
     guard let otherPane else { return }
     activate(otherPane)
-    window?.makeFirstResponder(otherPane.table)
+    window?.makeFirstResponder(otherPane.fileView)
   }
   @objc func togglePanes(_ sender: Any?) {
     dualPane.toggle()
@@ -382,7 +384,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     rootSplit.splitViewItems[1].minimumThickness = dualPane ? 650 : 330
     if !dualPane {
       activate(panes[0])
-      window?.makeFirstResponder(panes[0].table)
+      window?.makeFirstResponder(panes[0].fileView)
     }
     saveState()
   }
@@ -400,6 +402,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     activePane.table.rowHeight = CGFloat(sender.tag)
     activePane.table.noteHeightOfRows(
       withIndexesChanged: IndexSet(integersIn: 0..<activePane.rows.count))
+    if let layout = activePane.grid.collectionViewLayout as? NSCollectionViewFlowLayout {
+      layout.itemSize = sender.tag < 30 ? NSSize(width: 112, height: 148)
+        : sender.tag > 30 ? NSSize(width: 184, height: 220) : NSSize(width: 136, height: 180)
+    }
   }
   @objc func toggleSidebar(_ sender: Any?) { rootSplit.splitViewItems[0].isCollapsed.toggle() }
   @objc func addFavorite(_ sender: Any?) {
@@ -487,6 +493,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   }
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
     let a = item.action
+    if a == #selector(showList(_:)) { item.state = activePane.viewMode == .list ? .on : .off }
+    if a == #selector(showTiles(_:)) { item.state = activePane.viewMode == .tiles ? .on : .off }
     if a == #selector(setAppearance(_:)) {
       let names: [NSAppearance.Name?] = [nil, .aqua, .darkAqua]
       if names.indices.contains(item.tag) {
@@ -495,7 +503,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     }
     if a == #selector(toggleColumn(_:)), activePane.table.tableColumns.indices.contains(item.tag) {
       item.state = activePane.table.tableColumns[item.tag].isHidden ? .off : .on
-      return item.tag > 0
+      return item.tag > 0 && activePane.viewMode == .list
     }
     if a == #selector(setDensity(_:)) {
       item.state = Int(activePane.table.rowHeight) == item.tag ? .on : .off

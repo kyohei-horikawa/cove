@@ -23,15 +23,23 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   var tabIndex: Int
   var closedTabs: [URL] = []
   var showHidden: Bool
+  var viewMode: BrowserViewMode
+  var restoringSelection = false
+  var fileView: NSView { viewMode == .list ? table : grid }
   var url: URL { tabs[tabIndex].url }
   var selection: [FileEntry] {
-    table.selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0] : nil }
+    let indices = viewMode == .list ? Array(table.selectedRowIndexes) : grid.selectionIndexPaths.map(\.item).sorted()
+    return indices.compactMap { rows.indices.contains($0) ? rows[$0] : nil }
   }
   var allEntries: [FileEntry] = []
   var rows: [FileEntry] = []
   var revision = 0
   var filterRevision = 0
+  private var listingLoading = false
   let table = FileTable()
+  let grid = FileGrid()
+  let contentScroll = NSScrollView()
+  let viewModeControl = NSSegmentedControl()
   let pathField = NSTextField()
   let search = NSSearchField()
   let breadcrumb = NSPathControl()
@@ -63,6 +71,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       ? [BrowserTab(url: initial)] : paths.map { BrowserTab(url: URL(fileURLWithPath: $0)) }
     tabIndex = min(max(0, saved?.selectedTab ?? 0), tabs.count - 1)
     showHidden = saved?.showHidden ?? false
+    viewMode = saved?.viewMode.flatMap(BrowserViewMode.init(rawValue:)) ?? .list
     super.init(nibName: nil, bundle: nil)
   }
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -85,7 +94,18 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     paneLabel.setContentHuggingPriority(.required, for: .horizontal)
     let addTab = symbolButton("plus", "新規タブ ⌘T", target: self, action: #selector(newTab))
     let tabMenu = symbolButton("chevron.down", "タブの一覧", target: self, action: #selector(showTabMenu(_:)))
-    let tabsRow = horizontal([paneLabel, tabScroll, addTab, tabMenu], spacing: 8)
+    viewModeControl.segmentCount = 2
+    viewModeControl.trackingMode = .selectOne
+    viewModeControl.controlSize = .small
+    viewModeControl.setImage(NSImage(systemSymbolName: "list.bullet", accessibilityDescription: "リスト表示"), forSegment: 0)
+    viewModeControl.setImage(NSImage(systemSymbolName: "square.grid.2x2", accessibilityDescription: "タイル表示"), forSegment: 1)
+    viewModeControl.setToolTip("リスト表示 ⌥⌘1", forSegment: 0)
+    viewModeControl.setToolTip("タイル表示 ⌥⌘2", forSegment: 1)
+    viewModeControl.setAccessibilityLabel("表示形式 ペイン\(number)")
+    viewModeControl.target = self
+    viewModeControl.action = #selector(changeViewMode(_:))
+    viewModeControl.selectedSegment = viewMode == .list ? 0 : 1
+    let tabsRow = horizontal([paneLabel, tabScroll, viewModeControl, addTab, tabMenu], spacing: 8)
     tabsRow.translatesAutoresizingMaskIntoConstraints = false
     backButton = symbolButton("chevron.left", "戻る ⌘[", target: self, action: #selector(back))
     forwardButton = symbolButton("chevron.right", "進む ⌘]", target: self, action: #selector(forward))
@@ -125,9 +145,9 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     nav.translatesAutoresizingMaskIntoConstraints = false
     header.addSubview(tabsRow)
     header.addSubview(nav)
-    let scroll = NSScrollView()
+    let scroll = contentScroll
     scroll.hasVerticalScroller = true
-    scroll.hasHorizontalScroller = true
+    scroll.hasHorizontalScroller = viewMode == .list
     scroll.autohidesScrollers = true
     scroll.borderType = .noBorder
     table.headerView = NSTableHeaderView()
@@ -169,7 +189,8 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     table.setDraggingSourceOperationMask(.copy, forLocal: true)
     table.setDraggingSourceOperationMask(.copy, forLocal: false)
     table.menu = makeContextMenu()
-    scroll.documentView = table
+    configureGrid()
+    scroll.documentView = fileView
     footer.font = .systemFont(ofSize: 11)
     footer.textColor = .secondaryLabelColor
     footer.lineBreakMode = .byTruncatingMiddle
@@ -222,6 +243,85 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     }
     rebuildTabs()
     reload()
+  }
+  func configureGrid() {
+    let layout = NSCollectionViewFlowLayout()
+    layout.itemSize = NSSize(width: 136, height: 180)
+    layout.minimumInteritemSpacing = 12
+    layout.minimumLineSpacing = 12
+    layout.sectionInset = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+    grid.collectionViewLayout = layout
+    grid.isSelectable = true
+    grid.allowsMultipleSelection = true
+    grid.backgroundColors = [.controlBackgroundColor]
+    grid.autoresizingMask = [.width]
+    grid.dataSource = self
+    grid.delegate = self
+    grid.register(FileTile.self, forItemWithIdentifier: FileTile.identifier)
+    grid.setAccessibilityLabel("ファイルのタイル ペイン\(number)")
+    grid.activate = { [weak self] in if let self { self.owner?.activate(self) } }
+    grid.preview = { [weak self] in self?.owner?.quickLook(nil) }
+    grid.renameItem = { [weak self] in self?.owner?.renameSelected(nil) }
+    grid.openItem = { [weak self] in self?.openSelected() }
+    grid.copyFiles = { [weak self] in self?.copyToPasteboard() }
+    grid.pasteFiles = { [weak self] in self?.owner?.pasteFiles(nil) }
+    grid.trashFiles = { [weak self] in self?.owner?.trashSelected(nil) }
+    grid.parent = { [weak self] in self?.up() }
+    grid.selectionChanged = { [weak self] in self?.gridSelectionChanged() }
+    grid.receiveFiles = { [weak self] urls in
+      guard let self else { return }
+      self.owner?.transfer(urls, to: self.url, moving: false)
+    }
+    grid.registerForDraggedTypes([.fileURL])
+    grid.setDraggingSourceOperationMask(.copy, forLocal: true)
+    grid.setDraggingSourceOperationMask(.copy, forLocal: false)
+    grid.menu = makeContextMenu()
+  }
+  @objc func changeViewMode(_ sender: NSSegmentedControl) {
+    setViewMode(sender.selectedSegment == 1 ? .tiles : .list)
+  }
+  func setViewMode(_ mode: BrowserViewMode) {
+    owner?.activate(self)
+    guard mode != viewMode else { return }
+    let selected = Set(selection.map(\.url))
+    table.enumerateAvailableRowViews { row, _ in
+      for cell in row.subviews.compactMap({ $0 as? NSTableCellView }) {
+        (cell.imageView as? ThumbnailImageView)?.suspend()
+      }
+    }
+    for item in grid.visibleItems() { (item as? FileTile)?.thumbnail.suspend() }
+    viewMode = mode
+    viewModeControl.selectedSegment = mode == .list ? 0 : 1
+    contentScroll.hasHorizontalScroller = mode == .list
+    contentScroll.documentView = fileView
+    if mode == .tiles {
+      grid.setFrameSize(NSSize(width: contentScroll.contentSize.width, height: contentScroll.contentSize.height))
+    }
+    reloadFileViews(preserving: selected)
+    if let first = rows.firstIndex(where: { selected.contains($0.url) }) {
+      if mode == .list { table.scrollRowToVisible(first) }
+      else { grid.scrollToItems(at: [IndexPath(item: first, section: 0)], scrollPosition: .top) }
+    }
+    view.window?.makeFirstResponder(fileView)
+    updateFooter()
+    owner?.selectionChanged(self)
+    owner?.saveState()
+  }
+  func reloadFileViews(preserving selected: Set<URL> = []) {
+    restoringSelection = true
+    if viewMode == .list {
+      table.reloadData()
+      table.selectRowIndexes(IndexSet(rows.indices.filter { selected.contains(rows[$0].url) }), byExtendingSelection: false)
+    } else {
+      grid.reloadData()
+      grid.selectionIndexPaths = Set(rows.indices.filter { selected.contains(rows[$0].url) }.map { IndexPath(item: $0, section: 0) })
+    }
+    restoringSelection = false
+  }
+  func gridSelectionChanged() {
+    guard viewMode == .tiles, !restoringSelection else { return }
+    updateFooter()
+    owner?.selectionChanged(self)
   }
   override func viewDidLayout() {
     super.viewDidLayout()
@@ -332,7 +432,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     setLocationMode(.breadcrumb)
     allEntries = []
     rows = []
-    table.reloadData()
+    reloadFileViews()
     rebuildTabs()
     reload()
     owner?.activate(self)
@@ -344,7 +444,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     setLocationMode(.breadcrumb)
     allEntries = []
     rows = []
-    table.reloadData()
+    reloadFileViews()
     rebuildTabs()
     reload()
     owner?.activate(self)
@@ -377,7 +477,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   @objc func toggleSearch() {
     if locationMode == .search { cancelLocationEditing() } else { focusSearch() }
   }
-  @objc func finishSearch() { view.window?.makeFirstResponder(table) }
+  @objc func finishSearch() { view.window?.makeFirstResponder(fileView) }
   override func cancelOperation(_ sender: Any?) {
     if locationMode != .breadcrumb { cancelLocationEditing() }
   }
@@ -402,7 +502,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       setLocationMode(.breadcrumb)
       applyFilter()
     }
-    view.window?.makeFirstResponder(table)
+    view.window?.makeFirstResponder(fileView)
   }
   func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
     if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
@@ -423,7 +523,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     let path = NSString(string: pathField.stringValue).expandingTildeInPath
     let target = path.hasPrefix("/") ? URL(fileURLWithPath: path) : url.appendingPathComponent(path)
     navigate(target)
-    view.window?.makeFirstResponder(table)
+    view.window?.makeFirstResponder(fileView)
   }
   @objc func breadcrumbClicked() {
     if let path = breadcrumb.clickedPathItem?.url { navigate(path) }
@@ -442,6 +542,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     backButton.isEnabled = tabs[tabIndex].index > 0
     forwardButton.isEnabled = tabs[tabIndex].index + 1 < tabs[tabIndex].history.count
     activity.startAnimation(nil)
+    listingLoading = true
     emptyLabel.isHidden = true
     footer.stringValue = "読み込み中…"
     monitorTask?.cancel()
@@ -462,16 +563,18 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     loadTask = Task { [weak self] in
       guard let self else { return }
       do {
-        let entries = try await service.entries(at: folder, includingHidden: hidden)
+        let entries = try await DirectoryService().entries(at: folder, includingHidden: hidden)
         guard !Task.isCancelled && token == revision else { return }
         allEntries = entries
+        listingLoading = false
         activity.stopAnimation(nil)
         applyFilter()
       } catch {
         guard !Task.isCancelled && token == revision else { return }
         allEntries = []
+        listingLoading = false
         rows = []
-        table.reloadData()
+        reloadFileViews()
         activity.stopAnimation(nil)
         emptyLabel.stringValue = "このフォルダを読み込めません"
         emptyLabel.isHidden = false
@@ -505,10 +608,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
         }
         guard !Task.isCancelled && token == filterRevision else { return }
         rows = sorted
-        table.reloadData()
-        table.selectRowIndexes(
-          IndexSet(rows.indices.filter { selected.contains(rows[$0].url) }),
-          byExtendingSelection: false)
+        reloadFileViews(preserving: selected)
         emptyLabel.stringValue = query.isEmpty ? "このフォルダは空です" : "一致する項目がありません"
         emptyLabel.isHidden = !rows.isEmpty
         updateFooter()
@@ -517,6 +617,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     }
   }
   func updateFooter() {
+    if listingLoading { footer.stringValue = "読み込み中…"; return }
     let items = selection
     let bytes = items.reduce(Int64(0)) { $0 + ($1.isDirectory ? 0 : $1.size) }
     footer.stringValue =
@@ -539,7 +640,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     switch id.rawValue {
     case "name":
       cell.textField?.stringValue = e.name
-      cell.imageView?.image = NSWorkspace.shared.icon(forFile: e.url.path)
+      (cell.imageView as? ThumbnailImageView)?.configure(e)
     case "size":
       cell.textField?.stringValue =
         e.isDirectory ? "—" : ByteCountFormatter.string(fromByteCount: e.size, countStyle: .file)
@@ -568,7 +669,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     cell.textField = label
     cell.addSubview(label)
     if id.rawValue == "name" {
-      let icon = NSImageView()
+      let icon = ThumbnailImageView()
       icon.translatesAutoresizingMaskIntoConstraints = false
       icon.imageScaling = .scaleProportionallyDown
       cell.imageView = icon
@@ -595,8 +696,14 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     return cell
   }
   func tableViewSelectionDidChange(_ notification: Notification) {
+    guard viewMode == .list, !restoringSelection else { return }
     updateFooter()
     owner?.selectionChanged(self)
+  }
+  func tableView(_ tableView: NSTableView, didRemove rowView: NSTableRowView, forRow row: Int) {
+    for cell in rowView.subviews.compactMap({ $0 as? NSTableCellView }) {
+      (cell.imageView as? ThumbnailImageView)?.suspend()
+    }
   }
   @objc func openSelected() {
     if let first = selection.first, selection.count == 1, first.isDirectory {
@@ -635,7 +742,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     return true
   }
   var saved: SavedPane {
-    SavedPane(paths: tabs.map { $0.url.path }, selectedTab: tabIndex, showHidden: showHidden)
+    SavedPane(paths: tabs.map { $0.url.path }, selectedTab: tabIndex, showHidden: showHidden, viewMode: viewMode.rawValue)
   }
 }
 

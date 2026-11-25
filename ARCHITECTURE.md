@@ -1,7 +1,7 @@
 # Cove アーキテクチャ
 
 ## 境界
-`Packages/CoveCore`はAppKit/SwiftUIをimportしない独立Swift Package。Foundation値型とSendable protocolを公開し、GUI/CLI/計測が共有する。公開境界はDirectoryListing、FileOperating、MetadataReading、FileSearching、ThumbnailProviding、MetadataCaching、TransferManaging。後三者はPhase 2/4向け契約で実装済みを意味しない。将来別言語実装を差し替える際もアプリの責務を混在させない。現在FFIなし。
+`Packages/CoveCore`はAppKit/SwiftUIをimportしない独立Swift Package。Foundation値型とSendable protocolを公開し、GUI/CLI/計測が共有する。公開境界はDirectoryListing、FileOperating、MetadataReading、FileSearching、ThumbnailProviding、MetadataCaching、TransferManaging。ThumbnailProvidingはImageIOとThumbnailCacheを実装。SQLiteのMetadataCachingと転送キューは後続フェーズ。将来別言語実装を差し替える際もアプリの責務を混在させない。現在FFIなし。
 
 `Sources/Cove`はAppKitのNSWindow/NSSplitView/NSTableView、メニュー、ドラッグ＆ドロップ、Quick Look、SwiftUI情報パネル。UIはMainActor。コアactorは一覧・ファイル操作を別executorで直列化。各ペインは独立したナビゲーション/タブ/選択/フィルタ、読み込み世代で古い結果を破棄。FSEventsで再走査。隠しファイルやソートはペインごと。
 
@@ -12,8 +12,8 @@
 一覧はinset選択・単一背景、標準30pt行、13ptファイル名と右寄せの等幅数字の容量。情報パネルはファイル名と種類を先頭に、ラベルと値を横にそろえる。外観選択は既存状態JSONにoptionalな値を追加し、既存状態の読み込みと互換性を保つ。
 
 ## 表示とI/O
-一覧は浅い列挙と属性一括取得。名前/拡張子を事前取得し、URLの属性cacheとFoundationの一時オブジェクトを長期保持しない。ハッシュは1MiB単位のpool境界で処理する。ユーザー指定ソートもDirectoryService actorへ委譲する。NSTableViewはセルを再利用、画像の全件生成なし。UIのスナップショット更新後に選択をURLで復元。初版グリッド・ギャラリーは未実装。NSCollectionViewはPhase 2で可視要素の非同期リクエスト/キャンセル/2並列上限を持たせる。
-EXIFはImageIOで選択ファイルだけ取得し、撮影日時文字列を保持。ファイル作成日へのフォールバックはしない。RAWデコード禁止。PoCは埋め込みサムネイルのみ許可するImageIO呼び出し。QuickLookThumbnailing/ExifToolは比較検証後に採用実装する。
+一覧は浅い列挙と属性一括取得。名前/拡張子を事前取得し、URLの属性cacheとFoundationの一時オブジェクトを長期保持しない。ハッシュは1MiB単位のpool境界で処理する。ユーザー指定ソートもDirectoryService actorへ委譲する。NSTableViewはセルを再利用、画像の全件生成なし。UIのスナップショット更新後に選択をURLで復元。タイルはNSCollectionViewFlowLayoutと再利用アイテムで実装。可視アイテムの表示／非表示に合わせて画像要求を開始／解除する。ギャラリーは未実装。
+EXIFはImageIOで選択ファイルだけ取得し、撮影日時文字列を保持。ファイル作成日へのフォールバックはしない。RAWデコード禁止。RAWは拡張子とsource UTTypeで判定し、CreateThumbnailFromImageIfAbsent／Alwaysをfalseにする。QuickLookThumbnailing/ExifToolは比較検証後に採用実装する。
 
 ## 安全な変更
 FileOperations actorに操作を集約。名前を単一パス成分に制限、衝突拒否。コピー先は固有のステージ領域に作り、内容manifestをSHA-256で照合後に公開する。移動は当面通常ファイルのみ対応し、検証・元ファイル再確認後に元をゴミ箱へ。ディレクトリはsymlinkを追跡せずmanifestに記録する。操作をJSONL監査ログへ記録（SQLite移行前）。安全なUndoは作成フォルダ/リネーム/ゴミ箱復元に限定、既存パス・変更済みinodeを検査して拒否。外部競合への完全なトランザクション保証はない。
@@ -24,3 +24,8 @@ FSEventsの作成・停止はPaneFolderMonitor actorで行い、一覧取得と�
 
 ## 非採用と拡張
 Electron/クロスプラットフォームUIは不要。Rust/C++/C/FFIは測定で必要性を示すまで追加しない。自動スクリプト実行なし。プロセス連携は将来argument配列で実行しshell文字列へのパス展開を避ける。
+
+## サムネイルと表示形式（Phase 2部分実装）
+ThumbnailPipelineはMainActorで可視ビューの要求・共有・キャンセル・キャッシュだけを管理する。実際のPNG取得とCGImageデコードはTask.detached／CoveCoreのactorで実行し、同時2件まで。Inspectorの選択画像は未開始の要求より優先する。パス・更新日時・容量・要求サイズで画像を識別し、再利用セルへの古い結果適用を防ぐ。デコード済み画像は画素コスト64MiB／256件までLRUで保持する。
+CoveCoreのThumbnailCacheはCaches/Cove/Thumbnails-v1に生成PNGだけを保存し、256MiB／2048件でLRU削除する。キャッシュ名はSHA-256、対象は64桁のハッシュ名PNGのみ。非上書きで保存し、キャッシュ失敗時も画像取得結果を表示する。ソースの更新日時・容量を生成前後に再取得し、変更中なら保存しない。ユーザーの原画像には書き込まない。
+PaneControllerのfileView／selectionを表示形式に合わせ、リストとタイルが検索・選択・コピー・Quick Lookなどの操作を共有する。表示切替はURLで選択を復元し、SavedPaneのoptionalなviewModeへ保存。密度メニューはタイルの3段階サイズにも対応する。一覧取得はリクエストごとにDirectoryServiceを分離し、キャンセル済みのフォルダの同期I/O待機が次のナビゲーションを直列に止めないようにする。

@@ -55,12 +55,15 @@ public actor MetadataService: MetadataReading, ThumbnailProviding {
       let source = CGImageSourceCreateWithURL(
         url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary)
     else { return nil }
+    let sourceType = CGImageSourceGetType(source).flatMap { UTType($0 as String) }
     let raw = ["arw", "cr2", "cr3", "dng", "raf", "nef"].contains(url.pathExtension.lowercased())
+      || sourceType?.conforms(to: .rawImage) == true
     var options: [CFString: Any] = [
       kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
       kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCache: false,
     ]
-    if !raw { options[kCGImageSourceCreateThumbnailFromImageIfAbsent] = true }
+    options[kCGImageSourceCreateThumbnailFromImageIfAbsent] = !raw
+    options[kCGImageSourceCreateThumbnailFromImageAlways] = false
     guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
       return nil
     }

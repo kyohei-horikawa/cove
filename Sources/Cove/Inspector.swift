@@ -9,15 +9,21 @@ import UniformTypeIdentifiers
   @Published var selectionCount = 0
   @Published var loading = false
   @Published var error: String?
+  @Published var preview: NSImage?
+  @Published var previewLoading = false
+  private var previewRequest: ThumbnailRequest?
   private var task: Task<Void, Never>?
   private let service = MetadataService()
   var showsPhotoMetadata: Bool {
     guard selectionCount == 1, let entry, !entry.isDirectory, !entry.isSymbolicLink else { return false }
-    return ["arw", "cr2", "cr3", "dng", "raf", "nef"].contains(entry.fileExtension)
-      || UTType(filenameExtension: entry.fileExtension)?.conforms(to: .image) == true
+    return ThumbnailPipeline.supports(entry)
   }
   func update(_ entries: [FileEntry]) {
     task?.cancel()
+    ThumbnailPipeline.shared.cancel(previewRequest)
+    previewRequest = nil
+    preview = nil
+    previewLoading = false
     metadata = nil
     error = nil
     selectionCount = entries.count
@@ -28,6 +34,12 @@ import UniformTypeIdentifiers
       return
     }
     loading = true
+    previewLoading = true
+    previewRequest = ThumbnailPipeline.shared.request(entry, pixels: 512, urgent: true) { [weak self] image in
+      self?.preview = image
+      self?.previewLoading = false
+      self?.previewRequest = nil
+    }
     task = Task {
       do {
         let result = try await service.metadata(at: entry.url)
@@ -59,6 +71,20 @@ struct InspectorView: View {
       if let entry = model.entry {
         ScrollView {
           VStack(alignment: .leading, spacing: 16) {
+            if model.showsPhotoMetadata {
+              ZStack {
+                Color(nsColor: .controlBackgroundColor)
+                if let preview = model.preview {
+                  Image(nsImage: preview).resizable().scaledToFit().padding(4)
+                } else {
+                  VStack(spacing: 8) {
+                    Image(systemName: "photo").font(.system(size: 28)).foregroundStyle(.tertiary)
+                    Text(model.previewLoading ? "プレビューを読み込み中" : "プレビューなし")
+                      .font(.system(size: 11)).foregroundStyle(.secondary)
+                  }
+                }
+              }.frame(height: 180).clipShape(RoundedRectangle(cornerRadius: 6)).padding(.top, 16)
+            }
             HStack(alignment: .center, spacing: 12) {
               Image(nsImage: NSWorkspace.shared.icon(forFile: entry.url.path)).resizable()
                 .scaledToFit().frame(width: 48, height: 48)
@@ -70,7 +96,7 @@ struct InspectorView: View {
                   Text(entry.kind).font(.system(size: 11)).foregroundStyle(.secondary)
                 }
               }
-            }.padding(.top, 16)
+            }.padding(.top, model.showsPhotoMetadata ? 0 : 16)
             Divider()
             if !entry.isDirectory {
               field("容量", ByteCountFormatter.string(fromByteCount: entry.size, countStyle: .file))

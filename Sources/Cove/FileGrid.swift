@@ -1,0 +1,171 @@
+import AppKit
+import CoveCore
+
+@MainActor final class FileGrid: NSCollectionView {
+  var activate: (() -> Void)?
+  var preview: (() -> Void)?
+  var renameItem: (() -> Void)?
+  var openItem: (() -> Void)?
+  var copyFiles: (() -> Void)?
+  var pasteFiles: (() -> Void)?
+  var trashFiles: (() -> Void)?
+  var parent: (() -> Void)?
+  var receiveFiles: (([URL]) -> Void)?
+  var selectionChanged: (() -> Void)?
+
+  override var acceptsFirstResponder: Bool { true }
+  override func becomeFirstResponder() -> Bool {
+    activate?()
+    return super.becomeFirstResponder()
+  }
+  override func mouseDown(with event: NSEvent) {
+    activate?()
+    super.mouseDown(with: event)
+    if event.clickCount == 2 { openItem?() }
+  }
+  override func menu(for event: NSEvent) -> NSMenu? {
+    activate?()
+    if let path = indexPathForItem(at: convert(event.locationInWindow, from: nil)),
+       !selectionIndexPaths.contains(path) {
+      selectionIndexPaths = [path]
+      selectionChanged?()
+    }
+    return super.menu(for: event)
+  }
+  override func keyDown(with event: NSEvent) {
+    let command = event.modifierFlags.contains(.command)
+    if !command, selectionIndexPaths.isEmpty, [123, 124, 125, 126, 115, 119].contains(event.keyCode),
+       numberOfItems(inSection: 0) > 0 {
+      let index = event.keyCode == 119 ? numberOfItems(inSection: 0) - 1 : 0
+      let path = IndexPath(item: index, section: 0)
+      selectionIndexPaths = [path]
+      scrollToItems(at: [path], scrollPosition: .top)
+      selectionChanged?()
+      return
+    }
+    switch (event.keyCode, command) {
+    case (49, false): preview?()
+    case (36, false): renameItem?()
+    case (51, true): trashFiles?()
+    case (126, true): parent?()
+    case (125, true): openItem?()
+    default: super.keyDown(with: event)
+    }
+  }
+  @objc func copy(_ sender: Any?) { copyFiles?() }
+  @objc func paste(_ sender: Any?) { pasteFiles?() }
+  override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+    sender.draggingPasteboard.canReadObject(
+      forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) ? .copy : []
+  }
+  override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation { draggingEntered(sender) }
+  override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool { !draggingEntered(sender).isEmpty }
+  override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+    guard let urls = sender.draggingPasteboard.readObjects(
+      forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty else { return false }
+    activate?()
+    receiveFiles?(urls)
+    return true
+  }
+}
+
+@MainActor private final class TileSurface: NSView {
+  var selected = false { didSet { needsDisplay = true } }
+  override func draw(_ dirtyRect: NSRect) {
+    if selected {
+      NSColor.controlAccentColor.withAlphaComponent(0.16).setFill()
+      NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 9, yRadius: 9).fill()
+      NSColor.controlAccentColor.setStroke()
+      let border = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 9, yRadius: 9)
+      border.lineWidth = 2
+      border.stroke()
+    }
+  }
+  override func viewDidChangeEffectiveAppearance() {
+    super.viewDidChangeEffectiveAppearance()
+    needsDisplay = true
+  }
+}
+
+@MainActor final class FileTile: NSCollectionViewItem {
+  static let identifier = NSUserInterfaceItemIdentifier("FileTile")
+  let thumbnail = ThumbnailImageView()
+  private let name = NSTextField(labelWithString: "")
+  private let detail = NSTextField(labelWithString: "")
+  private var entry: FileEntry?
+
+  override func loadView() {
+    view = TileSurface()
+    thumbnail.imageScaling = .scaleProportionallyUpOrDown
+    thumbnail.translatesAutoresizingMaskIntoConstraints = false
+    name.font = .systemFont(ofSize: 12)
+    name.alignment = .center
+    name.lineBreakMode = .byTruncatingMiddle
+    name.maximumNumberOfLines = 2
+    name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    detail.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+    detail.textColor = .secondaryLabelColor
+    detail.alignment = .center
+    for item in [name, detail] { item.translatesAutoresizingMaskIntoConstraints = false }
+    view.addSubview(thumbnail)
+    view.addSubview(name)
+    view.addSubview(detail)
+    NSLayoutConstraint.activate([
+      thumbnail.topAnchor.constraint(equalTo: view.topAnchor, constant: 8),
+      thumbnail.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
+      thumbnail.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -8),
+      name.topAnchor.constraint(equalTo: thumbnail.bottomAnchor, constant: 8),
+      name.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
+      name.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -8),
+      name.heightAnchor.constraint(equalToConstant: 32),
+      detail.topAnchor.constraint(equalTo: name.bottomAnchor, constant: 2),
+      detail.leadingAnchor.constraint(equalTo: name.leadingAnchor),
+      detail.trailingAnchor.constraint(equalTo: name.trailingAnchor),
+      detail.heightAnchor.constraint(equalToConstant: 14),
+      detail.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -8),
+    ])
+    imageView = thumbnail
+    textField = name
+  }
+
+  func configure(_ entry: FileEntry) {
+    _ = view
+    self.entry = entry
+    name.stringValue = entry.name
+    detail.stringValue = entry.isDirectory ? "フォルダ" : ByteCountFormatter.string(fromByteCount: entry.size, countStyle: .file)
+    view.toolTip = entry.url.path
+    view.setAccessibilityLabel(entry.name)
+    thumbnail.configure(entry, pixels: 512, automaticallyLoad: false)
+    updateSelection()
+  }
+  override var isSelected: Bool { didSet { updateSelection() } }
+  private func updateSelection() {
+    (view as? TileSurface)?.selected = isSelected
+    name.font = .systemFont(ofSize: 12, weight: isSelected ? .semibold : .regular)
+  }
+  override func prepareForReuse() {
+    thumbnail.suspend()
+    entry = nil
+    super.prepareForReuse()
+  }
+}
+
+extension PaneController: NSCollectionViewDataSource, NSCollectionViewDelegate {
+  func collectionView(_ collectionView: NSCollectionView, numberOfItemsInSection section: Int) -> Int { rows.count }
+  func collectionView(_ collectionView: NSCollectionView, itemForRepresentedObjectAt path: IndexPath) -> NSCollectionViewItem {
+    let item = collectionView.makeItem(withIdentifier: FileTile.identifier, for: path) as! FileTile
+    item.configure(rows[path.item])
+    return item
+  }
+  func collectionView(_ collectionView: NSCollectionView, willDisplay item: NSCollectionViewItem, forRepresentedObjectAt path: IndexPath) {
+    (item as? FileTile)?.thumbnail.resume()
+  }
+  func collectionView(_ collectionView: NSCollectionView, didEndDisplaying item: NSCollectionViewItem, forRepresentedObjectAt path: IndexPath) {
+    (item as? FileTile)?.thumbnail.suspend()
+  }
+  func collectionView(_ collectionView: NSCollectionView, didSelectItemsAt paths: Set<IndexPath>) { gridSelectionChanged() }
+  func collectionView(_ collectionView: NSCollectionView, didDeselectItemsAt paths: Set<IndexPath>) { gridSelectionChanged() }
+  func collectionView(_ collectionView: NSCollectionView, pasteboardWriterForItemAt path: IndexPath) -> (any NSPasteboardWriting)? {
+    rows[path.item].url as NSURL
+  }
+}

@@ -1,10 +1,13 @@
 import AppKit
 import CoveCore
 
+enum BrowserViewMode: String { case list, tiles }
+
 struct SavedPane: Codable {
   var paths: [String]
   var selectedTab: Int
   var showHidden: Bool
+  var viewMode: String?
 }
 struct SavedState: Codable {
   var panes: [SavedPane] = []
