@@ -2,6 +2,7 @@ import AppKit
 import CoveCore
 
 @MainActor final class FileGrid: NSCollectionView {
+  var backgroundMenu: NSMenu?
   var activate: (() -> Void)?
   var preview: (() -> Void)?
   var renameItem: (() -> Void)?
@@ -25,8 +26,12 @@ import CoveCore
   }
   override func menu(for event: NSEvent) -> NSMenu? {
     activate?()
-    if let path = indexPathForItem(at: convert(event.locationInWindow, from: nil)),
-       !selectionIndexPaths.contains(path) {
+    guard let path = indexPathForItem(at: convert(event.locationInWindow, from: nil)) else {
+      selectionIndexPaths = []
+      selectionChanged?()
+      return backgroundMenu
+    }
+    if !selectionIndexPaths.contains(path) {
       selectionIndexPaths = [path]
       selectionChanged?()
     }

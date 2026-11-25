@@ -207,6 +207,14 @@ import AppKit
       go, L("親フォルダ"), #selector(BrowserWindowController.parentFolder(_:)),
       String(UnicodeScalar(NSUpArrowFunctionKey)!), .command)
     add(go, L("ペインを切り替え"), #selector(BrowserWindowController.switchPane(_:)), "\t", .control)
+    for index in 0..<4 {
+      let item = NSMenuItem(title: L("ペイン%@へ移動", String(index + 1)),
+        action: #selector(BrowserWindowController.selectPane(_:)), keyEquivalent: String(index + 1))
+      item.keyEquivalentModifierMask = .control
+      item.target = browser
+      item.tag = index
+      go.addItem(item)
+    }
     add(
       go, L("お気に入りを切り替え"), #selector(BrowserWindowController.addFavorite(_:)), "d", [.command, .shift])
     add(go, L("お気に入りにフォルダを追加…"), #selector(BrowserWindowController.chooseFavoriteFolders(_:)))

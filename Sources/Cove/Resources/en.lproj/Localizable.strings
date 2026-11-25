@@ -255,3 +255,4 @@
 "4ペイン" = "Four Panes";
 "ペイン%@へコピー" = "Copy to Pane %@";
 "ペイン%@へ移動…" = "Move to Pane %@…";
+"ペイン%@へ移動" = "Focus Pane %@";

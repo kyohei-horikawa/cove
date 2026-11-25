@@ -462,6 +462,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     window?.makeFirstResponder(next.fileView)
     saveState()
   }
+  @objc func selectPane(_ sender: NSMenuItem) {
+    guard layout.visibleIndices.contains(sender.tag) else { return }
+    let pane = panes[sender.tag]
+    activate(pane)
+    window?.makeFirstResponder(pane.fileView)
+    saveState()
+  }
   @objc func togglePanes(_ sender: Any?) {
     setPaneLayout(layout == .single ? lastSplitLayout : .single)
   }
@@ -676,6 +683,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   }
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
     let a = item.action
+    if a == #selector(selectPane(_:)) {
+      item.state = item.tag == activeIndex ? .on : .off
+      return layout.visibleIndices.contains(item.tag)
+    }
     if a == #selector(trashSelectedImmediately(_:)) {
       return !busy && !activePane.selection.isEmpty && window?.firstResponder === activePane.fileView
     }

@@ -165,6 +165,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     scroll.hasHorizontalScroller = viewMode == .list
     scroll.autohidesScrollers = true
     scroll.borderType = .noBorder
+    scroll.contentView.menu = makeBackgroundMenu()
     table.headerView = NSTableHeaderView()
     table.usesAlternatingRowBackgroundColors = false
     table.style = .inset
@@ -203,6 +204,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     table.setDraggingSourceOperationMask(.copy, forLocal: true)
     table.setDraggingSourceOperationMask(.copy, forLocal: false)
     table.menu = makeContextMenu()
+    table.backgroundMenu = makeBackgroundMenu()
     configureGrid()
     if let initialDisplay { restoreDisplay(initialDisplay) }
     initialDisplay = nil
@@ -235,6 +237,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     emptyLabel.font = .systemFont(ofSize: 13)
     emptyLabel.translatesAutoresizingMaskIntoConstraints = false
     emptyLabel.isHidden = true
+    emptyLabel.menu = makeBackgroundMenu()
     view.addSubview(emptyLabel)
     NSLayoutConstraint.activate([
       stack.topAnchor.constraint(equalTo: view.topAnchor),
@@ -302,6 +305,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     grid.setDraggingSourceOperationMask(.copy, forLocal: true)
     grid.setDraggingSourceOperationMask(.copy, forLocal: false)
     grid.menu = makeContextMenu()
+    grid.backgroundMenu = makeBackgroundMenu()
   }
   @objc func changeViewMode(_ sender: NSSegmentedControl) {
     setViewMode(sender.selectedSegment == 1 ? .tiles : .list)
@@ -396,11 +400,25 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     owner?.saveState()
   }
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
+    if item.action == #selector(newFolderHere(_:)) { return owner?.busy == false }
     guard item.action == #selector(toggleHeaderColumn(_:)) else { return true }
     guard let id = item.representedObject as? String,
           let column = table.tableColumn(withIdentifier: .init(id)) else { return false }
     item.state = column.isHidden ? .off : .on
     return id != "name"
+  }
+  private func makeBackgroundMenu() -> NSMenu {
+    let menu = NSMenu()
+    let item = NSMenuItem(title: L("新規フォルダ"),
+      action: #selector(newFolderHere(_:)), keyEquivalent: "")
+    item.target = self
+    menu.addItem(item)
+    return menu
+  }
+  @objc private func newFolderHere(_ sender: Any?) {
+    owner?.activate(self)
+    owner?.window?.makeFirstResponder(fileView)
+    owner?.newFolder(sender)
   }
   func makeContextMenu() -> NSMenu {
     let menu = NSMenu()
