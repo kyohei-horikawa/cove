@@ -24,6 +24,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   var closedTabs: [URL] = []
   var showHidden: Bool
   var viewMode: BrowserViewMode
+  var kindFilter: FileKindFilter
   var restoringSelection = false
   var fileView: NSView { viewMode == .list ? table : grid }
   var url: URL { tabs[tabIndex].url }
@@ -40,6 +41,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   let grid = FileGrid()
   let contentScroll = NSScrollView()
   let viewModeControl = NSSegmentedControl()
+  let kindFilterControl = NSPopUpButton(frame: .zero, pullsDown: false)
   let pathField = NSTextField()
   let search = NSSearchField()
   let breadcrumb = NSPathControl()
@@ -72,6 +74,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     tabIndex = min(max(0, saved?.selectedTab ?? 0), tabs.count - 1)
     showHidden = saved?.showHidden ?? false
     viewMode = saved?.viewMode.flatMap(BrowserViewMode.init(rawValue:)) ?? .list
+    kindFilter = saved?.kindFilter.flatMap(FileKindFilter.init(rawValue:)) ?? .all
     super.init(nibName: nil, bundle: nil)
   }
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -197,7 +200,15 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     activity.style = .spinning
     activity.controlSize = .small
     activity.isDisplayedWhenStopped = false
-    let footerRow = horizontal([footer, activity])
+    for kind in FileKindFilter.allCases { kindFilterControl.addItem(withTitle: kind.title) }
+    kindFilterControl.selectItem(at: FileKindFilter.allCases.firstIndex(of: kindFilter) ?? 0)
+    kindFilterControl.controlSize = .small
+    kindFilterControl.setAccessibilityLabel("種類で絞り込み ペイン\(number)")
+    kindFilterControl.toolTip = "ファイルの種類で絞り込み"
+    kindFilterControl.target = self
+    kindFilterControl.action = #selector(changeKindFilter(_:))
+    kindFilterControl.widthAnchor.constraint(equalToConstant: 100).isActive = true
+    let footerRow = horizontal([footer, activity, kindFilterControl])
     footer.setContentHuggingPriority(.defaultLow, for: .horizontal)
     let stack = NSStackView(views: [header, scroll, footerRow])
     stack.orientation = .vertical
@@ -279,6 +290,18 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   }
   @objc func changeViewMode(_ sender: NSSegmentedControl) {
     setViewMode(sender.selectedSegment == 1 ? .tiles : .list)
+  }
+  @objc func changeKindFilter(_ sender: NSPopUpButton) {
+    let index = sender.indexOfSelectedItem
+    guard FileKindFilter.allCases.indices.contains(index) else { return }
+    setKindFilter(FileKindFilter.allCases[index])
+  }
+  func setKindFilter(_ kind: FileKindFilter) {
+    owner?.activate(self)
+    kindFilter = kind
+    kindFilterControl.selectItem(at: FileKindFilter.allCases.firstIndex(of: kind) ?? 0)
+    applyFilter()
+    owner?.saveState()
   }
   func setViewMode(_ mode: BrowserViewMode) {
     owner?.activate(self)
@@ -593,13 +616,14 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     let token = filterRevision
     let entries = allEntries
     let query = search.stringValue
+    let kind = kindFilter
     let selected = Set(selection.map(\.url))
     let sortKey = table.sortDescriptors.first?.key
     let ascending = table.sortDescriptors.first?.ascending ?? true
     searchTask = Task { [weak self] in
       guard let self else { return }
       do {
-        let filtered = try await service.search(in: entries, query: query)
+        let filtered = try await service.filtered(in: entries, query: query, kind: kind)
         let sorted: [FileEntry]
         if let sortKey {
           sorted = try await service.sorted(entries: filtered, by: sortKey, ascending: ascending)
@@ -609,7 +633,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
         guard !Task.isCancelled && token == filterRevision else { return }
         rows = sorted
         reloadFileViews(preserving: selected)
-        emptyLabel.stringValue = query.isEmpty ? "このフォルダは空です" : "一致する項目がありません"
+        emptyLabel.stringValue = query.isEmpty && kind == .all ? "このフォルダは空です" : "一致する項目がありません"
         emptyLabel.isHidden = !rows.isEmpty
         updateFooter()
         owner?.selectionChanged(self)
@@ -626,6 +650,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
         ? ""
         : " ・ \(items.count)選択 ・ \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))")
       + (showHidden ? " ・ 隠し項目表示" : "")
+      + (kindFilter == .all ? "" : " ・ \(kindFilter.title)")
     footer.toolTip = footer.stringValue
   }
   func tableView(
@@ -742,7 +767,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     return true
   }
   var saved: SavedPane {
-    SavedPane(paths: tabs.map { $0.url.path }, selectedTab: tabIndex, showHidden: showHidden, viewMode: viewMode.rawValue)
+    SavedPane(paths: tabs.map { $0.url.path }, selectedTab: tabIndex, showHidden: showHidden, viewMode: viewMode.rawValue, kindFilter: kindFilter.rawValue)
   }
 }
 

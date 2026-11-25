@@ -8,6 +8,7 @@ struct SavedPane: Codable {
   var selectedTab: Int
   var showHidden: Bool
   var viewMode: String?
+  var kindFilter: String?
 }
 struct SavedState: Codable {
   var panes: [SavedPane] = []
