@@ -16,6 +16,7 @@ cp "$bin_path/Cove" "$app_path/Contents/MacOS/Cove"
 cp "$bin_path/cove-files" "$app_path/Contents/MacOS/cove-files"
 ditto "$bin_path/Cove_Cove.bundle" "$app_path/Contents/Resources/Cove_Cove.bundle"
 cp THIRD_PARTY_LICENSES.md "$app_path/Contents/Resources/THIRD_PARTY_LICENSES.md"
+cp Resources/AppIcon.icns "$app_path/Contents/Resources/AppIcon.icns"
 cp scripts/cove "$app_path/Contents/Resources/cove"
 chmod +x "$app_path/Contents/Resources/cove"
 cat > "$app_path/Contents/Info.plist" <<'PLIST'
@@ -25,6 +26,8 @@ cat > "$app_path/Contents/Info.plist" <<'PLIST'
 <key>CFBundleName</key><string>Cove</string>
 <key>CFBundleDisplayName</key><string>Cove</string>
 <key>CFBundleExecutable</key><string>Cove</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
+<key>CFBundleIconName</key><string>AppIcon</string>
 <key>CFBundleIdentifier</key><string>dev.kyohei.cove</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>CFBundleShortVersionString</key><string>0.1.0</string>
