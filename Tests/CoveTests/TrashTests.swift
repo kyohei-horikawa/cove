@@ -46,6 +46,7 @@ extension SharedStoreTests {
     #expect(pane.isVirtualLocation)
     #expect(pane.breadcrumb.url == nil)
     #expect(pane.breadcrumb.pathItems.count == 1)
+    #expect(pane.breadcrumb.pathItems.first?.image?.size == NSSize(width: 16, height: 16))
     #expect(pane.saved.paths.allSatisfy { $0.hasPrefix("/") })
 
     // In Trash view, paste, copyFolderPath, and double-trash are safely disabled.

@@ -339,6 +339,8 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     cell.toolTip = data.customToolTip ?? data.url?.path
     let icon = NSImageView(
       image: NSImage(systemSymbolName: data.symbol, accessibilityDescription: nil) ?? NSImage())
+    icon.symbolConfiguration = .init(pointSize: 13, weight: .regular)
+    icon.imageScaling = .scaleProportionallyDown
     icon.contentTintColor = .controlAccentColor
     icon.translatesAutoresizingMaskIntoConstraints = false
     let text = NSTextField(labelWithString: data.title)

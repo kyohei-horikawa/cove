@@ -207,6 +207,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   private var loadedTagPaths: [String] = []
   private var trashInaccessibleCount = 0
   private(set) var trashPermissionDenied = false
+  private var trashHasItems = false
   private var updatingSortDescriptors = false
   var currentSortKey: String { table.sortDescriptors.first?.key ?? "name" }
   var currentSortAscending: Bool { table.sortDescriptors.first?.ascending ?? true }
@@ -1179,6 +1180,16 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       tab.paneActive = active
     }
   }
+  private static func nativeTrashIcon(full: Bool, size: CGFloat) -> NSImage {
+    let name: NSImage.Name = full ? NSImage.trashFullName : NSImage.trashEmptyName
+    if let base = NSImage(named: name)?.copy() as? NSImage {
+      base.size = NSSize(width: size, height: size)
+      return base
+    }
+    let fallback = NSImage(systemSymbolName: "trash", accessibilityDescription: L("ゴミ箱")) ?? NSImage()
+    fallback.size = NSSize(width: size, height: size)
+    return fallback
+  }
   func rebuildTabs() {
     for v in tabBar.arrangedSubviews {
       tabBar.removeArrangedSubview(v)
@@ -1189,9 +1200,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       if let tagID = tab.activeTagID {
         badge = TagStore.shared.tag(id: tagID)?.color.dotImage(diameter: 8)
       } else if tab.isTrash {
-        let img = NSImage(systemSymbolName: "trash", accessibilityDescription: L("ゴミ箱"))
-        img?.isTemplate = true
-        badge = img?.withSymbolConfiguration(.init(pointSize: 10, weight: .regular)) ?? img
+        badge = Self.nativeTrashIcon(full: trashHasItems, size: 14)
       } else {
         badge = nil
       }
@@ -1218,7 +1227,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       if let tagID = tab.activeTagID, let tag = TagStore.shared.tag(id: tagID) {
         item.image = tag.color.dotImage(diameter: 8)
       } else if tab.isTrash {
-        item.image = NSImage(systemSymbolName: "trash", accessibilityDescription: L("ゴミ箱"))
+        item.image = Self.nativeTrashIcon(full: trashHasItems, size: 16)
       }
       menu.addItem(item)
     }
@@ -1499,9 +1508,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       breadcrumbTagIDs = []
       let item = NSPathControlItem()
       item.title = L("ゴミ箱")
-      let img = NSImage(systemSymbolName: "trash", accessibilityDescription: L("ゴミ箱"))
-      img?.isTemplate = true
-      item.image = img
+      item.image = Self.nativeTrashIcon(full: trashHasItems, size: 16)
       item.attributedTitle = NSAttributedString(
         string: L("ゴミ箱"),
         attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: NSColor.labelColor])
@@ -2091,7 +2098,13 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
             return
           }
           trashActionRow.isHidden = true
+          let wasFull = trashHasItems
+          trashHasItems = !snapshot.entries.isEmpty
           allEntries = snapshot.entries
+          if wasFull != trashHasItems {
+            updateBreadcrumb()
+            rebuildTabs()
+          }
           updateActionButtons()
           applyFilter()
           let homeTrash = DirectoryService.homeTrashURL()
