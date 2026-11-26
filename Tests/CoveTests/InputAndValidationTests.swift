@@ -231,3 +231,52 @@ import Testing
   pane.updateBreadcrumb()
   #expect(pane.breadcrumb.url?.standardizedFileURL.path == child.standardizedFileURL.path)
 }
+
+@Test @MainActor func cmdLFocusPathKeepsFieldVisibleAndHandlesReinvokeSearchAndBlur() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent("cove-cmdl-\(UUID().uuidString)", isDirectory: true)
+  try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+  defer { try? FileManager.default.removeItem(at: root) }
+
+  let pane = PaneController(number: 1, saved: nil, initial: root)
+  let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 420),
+    styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+  window.isReleasedWhenClosed = false
+  window.contentViewController = pane
+  defer {
+    pane.teardown()
+    window.close()
+  }
+  window.makeFirstResponder(pane.fileView)
+
+  // Calling focusPath (⌘L) must keep pathField visible and actively editing with all text selected.
+  pane.focusPath()
+  #expect(!pane.pathField.isHidden)
+  #expect(pane.breadcrumb.isHidden)
+  #expect(pane.search.isHidden)
+  #expect(window.firstResponder is NSTextView)
+  let editor = try #require(pane.pathField.currentEditor())
+  #expect(editor.selectedRange == NSRange(location: 0, length: (root.standardizedFileURL.path as NSString).length))
+
+  // Pressing ⌘L again while already editing resets to the current path without hiding pathField.
+  editor.string = "/tmp/edited"
+  pane.focusPath()
+  #expect(!pane.pathField.isHidden)
+  #expect(pane.pathField.stringValue == root.standardizedFileURL.path)
+  #expect(pane.pathField.currentEditor()?.selectedRange.length == (root.standardizedFileURL.path as NSString).length)
+
+  // Switching from search (⌘F) to path (⌘L) and back works without prematurely ending editing.
+  pane.focusSearch()
+  #expect(!pane.search.isHidden)
+  #expect(pane.pathField.isHidden)
+  #expect(pane.search.currentEditor() != nil)
+
+  pane.focusPath()
+  #expect(!pane.pathField.isHidden)
+  #expect(pane.search.isHidden)
+  #expect(pane.pathField.currentEditor() != nil)
+
+  // Leaving pathField cleanly returns to breadcrumb mode.
+  window.makeFirstResponder(pane.fileView)
+  #expect(pane.pathField.isHidden)
+  #expect(!pane.breadcrumb.isHidden)
+}

@@ -190,3 +190,6 @@ Terminal画面への操作ツールアクセスは拒否されたため、別の
 - **GUI自動検証（新規2件＋翻訳監査）**: 隔離した一時ディレクトリ上の`TagStore`の永続化往復、`SidebarController.tagDropTarget`のタグ行ドロップ受け入れ／見出し・行間拒否、`PaneController`のネストタグ表示・`⌥←`/`⌥→`での親子タグ階層移動・`.standard`/`.popUp`両パンくず表示・非同期タグ項目読み込み・`SavedPane`の絶対パス互換、および追加した日英59組を含む全`L("...")`リテラルの翻訳キー・`%@`個数一致を確認した。
 - **隔離スモークテスト**: 専用一時ディレクトリと`--state-directory`へネスト済み`tags.json`（`仕事 → 進行中／レビュー`）と一時サンプルファイル2件を配置し、release版`build/Cove.app`の起動・`state.json`保存・`tags.json`保持・正常終了を確認した。ライブの`~/Library/Application Support/Cove/`およびユーザー写真には一切変更を加えていない。
 - **未検証**: 画面収録によるサイドバー／パンくず／タグチップの目視確認、実ポインターによるサイドバーおよびタグペインへのD&D、タグ作成・編集ダイアログと右クリックメニューのGUI実操作、VoiceOver。
+
+## ⌘L パス入力フォーカスの回帰修正（2026-11-26）
+`PaneController.focusPath()`内で`view.window?.makeFirstResponder(pathField)`の直後に`pathField.selectText(nil)`を呼んでいたため、AppKitが一度編集を終了して`controlTextDidEndEditing`を発火し、`locationMode == .path`の解除処理が直後に`pathField`を隠してパンくずへ戻す回帰が発生していた。`currentEditor()?.selectAll(nil)`へ切り替え（`focusSearch()`も同様に整理）、既に編集中に再度⌘Lを押した場合も現在パスで全選択状態を維持するよう修正した。`swift test`（29件成功、新規1件で⌘L初回／再実行／⌘F→⌘L切替／フォーカス離脱でのパンくず復帰を検証）、`swift build`、`./scripts/build-app.sh release`（警告0件）を確認済み。

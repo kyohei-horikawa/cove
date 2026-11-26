@@ -1236,16 +1236,26 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   func focusPath() {
     resetPathCompletion()
     owner?.activate(self)
+    if locationMode == .path, let editor = pathField.currentEditor() {
+      editor.string = url.path
+      pathField.stringValue = url.path
+      editor.selectAll(nil)
+      return
+    }
     pathField.stringValue = url.path
     setLocationMode(.path)
     view.window?.makeFirstResponder(pathField)
-    pathField.selectText(nil)
+    pathField.currentEditor()?.selectAll(nil)
   }
   @objc func focusSearch() {
     owner?.activate(self)
+    if locationMode == .search, let editor = search.currentEditor() {
+      editor.selectAll(nil)
+      return
+    }
     setLocationMode(.search)
     view.window?.makeFirstResponder(search)
-    search.selectText(nil)
+    search.currentEditor()?.selectAll(nil)
   }
   @objc func toggleSearch() {
     if locationMode == .search { cancelLocationEditing() } else { focusSearch() }
