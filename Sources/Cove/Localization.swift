@@ -44,6 +44,14 @@ enum LocalizedText {
     }
   }
   if let error = error as? WorkspaceError { return L(error.localizedDescription) }
+  if let error = error as? TagError {
+    switch error {
+    case .invalidName: return L("タグ名は1〜60文字で、/ や改行は使用できません。")
+    case .duplicateName(let name): return L("同じ階層に同名のタグが存在します: %@", name)
+    case .tagNotFound: return L("指定されたタグが見つかりません。")
+    case .invalidParent: return L("自分自身または子孫タグの下へ移動できません。")
+    }
+  }
   return error.localizedDescription
 }
 

@@ -34,6 +34,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   var statisticsTask: Task<Void, Never>?
   var previewURLs: [URL] = []
   nonisolated(unsafe) var volumeObservers: [NSObjectProtocol] = []
+  nonisolated(unsafe) var tagObserver: NSObjectProtocol?
+  lazy var fileTagMenuDelegate = TagAssignmentMenuDelegate(owner: self)
   var historyWindow: NSWindow?
   private var historyRawText = ""
   private var historyTextView: NSTextView?
@@ -104,6 +106,14 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     center.holdingPriority = .defaultLow
     rootSplit.addSplitViewItem(center)
     inspectorModel.onCopied = { [weak self] _ in self?.status(L("コピーしました")) }
+    inspectorModel.onOpenTag = { [weak self] tagID in
+      guard let self else { return }
+      self.activePane.openTag(tagID)
+      self.window?.makeFirstResponder(self.activePane.fileView)
+    }
+    inspectorModel.onCreateTagAndAssign = { [weak self] in
+      self?.createTagAndAssignToSelection(nil)
+    }
     let inspector = NSHostingController(rootView: InspectorView(model: inspectorModel))
     inspectorItem = NSSplitViewItem(viewController: inspector)
     inspectorItem.minimumThickness = 230
@@ -182,6 +192,18 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
           }
         })
     }
+    tagObserver = NotificationCenter.default.addObserver(
+      forName: TagStore.didChangeNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      Task { @MainActor [weak self] in
+        guard let self else { return }
+        self.sidebar.refresh()
+        for pane in self.panes where pane.isViewLoaded { pane.handleTagsChanged() }
+        self.inspectorModel.refresh()
+        self.window?.title = "Cove — " + self.activePane.tabDisplayTitle
+        self.updateToolbar()
+      }
+    }
     initializing = false
   }
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -189,13 +211,15 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     for observer in volumeObservers {
       NSWorkspace.shared.notificationCenter.removeObserver(observer)
     }
+    if let tagObserver {
+      NotificationCenter.default.removeObserver(tagObserver)
+    }
   }
   func activate(_ pane: PaneController) {
     if let i = panes.firstIndex(where: { $0 === pane }) { activeIndex = i }
     for p in panes { p.setActive(p === pane) }
-    sidebar.selectLocation(pane.url)
-    window?.title =
-      "Cove — " + (pane.url.lastPathComponent.isEmpty ? "/" : pane.url.lastPathComponent)
+    sidebar.selectTarget(pane.target)
+    window?.title = "Cove — " + pane.tabDisplayTitle
     updateInspector()
     syncQuickLook(for: pane.selection)
     updateToolbar()
@@ -400,8 +424,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       return
     }
     let ops = operations
+    let sourceURL = selected.url
     runOperation(L("名前を変更")) {
-      let renamed = try await ops.rename(selected.url, to: name)
+      let renamed = try await ops.rename(sourceURL, to: name)
+      await MainActor.run { TagStore.shared.migratePath(from: sourceURL.path, to: renamed.path) }
       return [renamed]
     }
   }
@@ -437,6 +463,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     let ops = operations
     runOperation(L("直前の安全な操作を取り消す")) {
       let outcome = try await ops.undoWithOutcome()
+      if let previous = outcome.previousURL, let revealed = outcome.revealedURL {
+        await MainActor.run { TagStore.shared.migratePath(from: previous.path, to: revealed.path) }
+      }
       return outcome.revealedURL.map { [$0] } ?? []
     }
   }
@@ -511,6 +540,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
         let target = destination.appendingPathComponent(source.lastPathComponent)
         if moving {
           try await ops.moveFile(source, to: target)
+          await MainActor.run { TagStore.shared.migratePath(from: source.path, to: target.path) }
         } else {
           try await ops.copy(source, to: target)
         }
@@ -518,6 +548,67 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       }
       return created
     }
+  }
+  @objc func newTag(_ sender: Any?) {
+    createTag(parentID: activePane.activeTagID)
+  }
+  func createTag(parentID: UUID? = nil, assignToPaths: [String] = []) {
+    let title = parentID == nil ? L("新しいタグを作成") : L("子タグを追加")
+    guard let result = TagEditorDialog.present(
+      title: title, confirmTitle: L("作成"), initialParentID: parentID)
+    else { return }
+    do {
+      let created = try TagStore.shared.createTag(
+        name: result.name, color: result.color, parentID: result.parentID)
+      if !assignToPaths.isEmpty {
+        _ = TagStore.shared.assign(tagID: created.id, to: assignToPaths)
+        status(L("タグ「%@」を作成して付与しました", created.name))
+      } else {
+        status(L("タグ「%@」を作成しました", created.name))
+      }
+    } catch { showError(error) }
+  }
+  func editTag(id: UUID) {
+    guard let existing = TagStore.shared.tag(id: id) else { return }
+    guard let result = TagEditorDialog.present(
+      title: L("タグを編集"), confirmTitle: L("保存"),
+      initialName: existing.name, initialColor: existing.color,
+      initialParentID: existing.parentID, excludingSubtreeOf: id)
+    else { return }
+    do {
+      try TagStore.shared.updateTag(
+        id: id, name: result.name, color: result.color, parentID: result.parentID)
+      status(L("タグ「%@」を更新しました", result.name.trimmingCharacters(in: .whitespacesAndNewlines)))
+    } catch { showError(error) }
+  }
+  func deleteTag(id: UUID) {
+    guard let existing = TagStore.shared.tag(id: id) else { return }
+    let subtreeCount = TagStore.shared.catalog.subtreeIDs(of: id).count
+    let detail = subtreeCount > 1
+      ? L("配下の%@個のタグも削除されます。ファイルとフォルダは削除されません。", String(subtreeCount - 1))
+      : L("ファイルとフォルダは削除されません。")
+    guard confirm(L("タグ「%@」を削除しますか？", existing.name), detail, button: L("タグを削除")) else { return }
+    _ = TagStore.shared.deleteTag(id: id)
+    status(L("タグ「%@」を削除しました", existing.name))
+  }
+  @objc func createTagAndAssignToSelection(_ sender: Any?) {
+    let paths = activePane.selection.map(\.url.path)
+    guard !paths.isEmpty else { return }
+    createTag(parentID: nil, assignToPaths: paths)
+  }
+  @objc func toggleTagOnSelection(_ sender: NSMenuItem) {
+    guard let raw = sender.representedObject as? String, let tagID = UUID(uuidString: raw),
+          let tag = TagStore.shared.tag(id: tagID) else { return }
+    let paths = activePane.selection.map(\.url.path)
+    guard !paths.isEmpty else { return }
+    let assigned = TagStore.shared.toggle(tagID: tagID, for: paths)
+    status(assigned ? L("タグ「%@」を付与しました", tag.name) : L("タグ「%@」を外しました", tag.name))
+  }
+  @objc func removeAllTagsFromSelection(_ sender: Any?) {
+    let paths = activePane.selection.map(\.url.path)
+    guard !paths.isEmpty else { return }
+    let cleared = TagStore.shared.removeAllTags(from: paths)
+    if cleared > 0 { status(L("タグをすべて外しました")) }
   }
   @objc func focusPath(_ sender: Any?) {
     activePane.focusPath()
@@ -935,12 +1026,15 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     }
     if a == #selector(chooseFavoriteFolders(_:)) { return window?.attachedSheet == nil }
     if a == #selector(addFavorite(_:)) {
-      item.state = StateStore.shared.state.favorites.contains(activePane.url.standardizedFileURL.path) ? .on : .off
-      return true
+      item.state = !activePane.isShowingTag
+        && StateStore.shared.state.favorites.contains(activePane.url.standardizedFileURL.path) ? .on : .off
+      return !activePane.isShowingTag
     }
+    if a == #selector(newFolder(_:)) { return !busy && !activePane.isShowingTag }
+    if a == #selector(showStatistics(_:)) { return !activePane.isShowingTag }
     if a == #selector(undo(_:)) || a == #selector(undoOperation(_:)) { return !busy && canUndo }
     if a == #selector(pasteFiles(_:)) || a == #selector(pasteAndMove(_:)) {
-      return !busy && hasPasteboardFileURLs
+      return !busy && !activePane.isShowingTag && hasPasteboardFileURLs
     }
     if a == #selector(trashSelectedImmediately(_:)) {
       return !busy && !activePane.selection.isEmpty && window?.firstResponder === activePane.fileView
@@ -1000,7 +1094,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
         item.title = a == #selector(copyToOther(_:)) ? L("ペイン%@へコピー", String(otherPane.number))
           : L("ペイン%@へ移動…", String(otherPane.number))
       }
-      return dualPane && !activePane.selection.isEmpty
+      return dualPane && otherPane?.isShowingTag == false && !activePane.selection.isEmpty
     }
     if a == #selector(renameSelected(_:)) { return activePane.selection.count == 1 }
     if a == #selector(openSelectedWithApp(_:)) {
@@ -1010,6 +1104,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     let selectionActions: [Selector] = [
       #selector(trashSelected(_:)), #selector(duplicateSelected(_:)), #selector(openSelected(_:)),
       #selector(openWith(_:)), #selector(quickLook(_:)), #selector(copyFiles(_:)),
+      #selector(toggleTagOnSelection(_:)), #selector(createTagAndAssignToSelection(_:)),
+      #selector(removeAllTagsFromSelection(_:)),
     ]
     if let a, selectionActions.contains(a) { return !activePane.selection.isEmpty }
     return true
@@ -1018,9 +1114,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     let id = item.itemIdentifier.rawValue
     let enabled: Bool
     switch id {
-    case "folder": enabled = !busy
+    case "folder": enabled = !busy && !activePane.isShowingTag
+    case "favorite": enabled = !activePane.isShowingTag
     case "panes", "rows": enabled = !busy
-    case "transfer": enabled = !busy && dualPane && !activePane.selection.isEmpty
+    case "transfer": enabled = !busy && dualPane && otherPane?.isShowingTag == false && !activePane.selection.isEmpty
     case "preview": enabled = !activePane.selection.isEmpty
     default: enabled = true
     }
@@ -1029,7 +1126,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       let selected: Bool
       switch id {
       case "sidebar": selected = !rootSplit.splitViewItems[0].isCollapsed
-      case "favorite": selected = StateStore.shared.state.favorites.contains(activePane.url.standardizedFileURL.path)
+      case "favorite":
+        selected = !activePane.isShowingTag
+          && StateStore.shared.state.favorites.contains(activePane.url.standardizedFileURL.path)
       case "panes": selected = layout.hasColumns
       case "rows": selected = layout.hasRows
       case "inspector": selected = !inspectorItem.isCollapsed

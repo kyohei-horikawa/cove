@@ -155,6 +155,7 @@ import CoveCore
   let thumbnail = ThumbnailImageView()
   private let name = NSTextField(labelWithString: "")
   private let detail = NSTextField(labelWithString: "")
+  private let tagDots = TagDotsView()
   private var entry: FileEntry?
   private var nameFontSize: CGFloat = 12
   private var nameHeight: NSLayoutConstraint!
@@ -175,12 +176,13 @@ import CoveCore
     detail.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
     detail.textColor = .secondaryLabelColor
     detail.alignment = .center
-    for item in [name, detail] { item.translatesAutoresizingMaskIntoConstraints = false }
+    let detailRow = horizontal([tagDots, detail], spacing: 4)
+    for item in [name, detailRow] { item.translatesAutoresizingMaskIntoConstraints = false }
     view.addSubview(thumbnail)
     view.addSubview(name)
-    view.addSubview(detail)
+    view.addSubview(detailRow)
     nameHeight = name.heightAnchor.constraint(equalToConstant: 18)
-    detailHeight = detail.heightAnchor.constraint(equalToConstant: 14)
+    detailHeight = detailRow.heightAnchor.constraint(equalToConstant: 14)
     NSLayoutConstraint.activate([
       thumbnail.topAnchor.constraint(equalTo: view.topAnchor, constant: 8),
       thumbnail.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
@@ -189,11 +191,11 @@ import CoveCore
       name.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
       name.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -8),
       nameHeight,
-      detail.topAnchor.constraint(equalTo: name.bottomAnchor, constant: 2),
-      detail.leadingAnchor.constraint(equalTo: name.leadingAnchor),
-      detail.trailingAnchor.constraint(equalTo: name.trailingAnchor),
+      detailRow.topAnchor.constraint(equalTo: name.bottomAnchor, constant: 2),
+      detailRow.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+      detailRow.widthAnchor.constraint(lessThanOrEqualTo: name.widthAnchor),
       detailHeight,
-      detail.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -8),
+      detailRow.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -8),
     ])
     imageView = thumbnail
     textField = name
@@ -211,10 +213,18 @@ import CoveCore
       entry.isSymbolicLink ? L("リンク")
       : entry.isDirectory ? L("フォルダ")
       : ByteCountFormatter.string(fromByteCount: entry.size, countStyle: .file)
-    view.toolTip = entry.url.path
     view.setAccessibilityLabel(entry.name)
     thumbnail.configure(entry, pixels: 512, automaticallyLoad: false)
+    refreshTags()
     updateSelection()
+  }
+  func refreshTags() {
+    guard let entry else { tagDots.colors = []; return }
+    let itemTags = TagStore.shared.tags(forPath: entry.url.path)
+    tagDots.colors = itemTags.map(\.color)
+    view.toolTip = itemTags.isEmpty
+      ? entry.url.path
+      : entry.url.path + "\n" + itemTags.map { TagStore.shared.fullPathName(of: $0.id) }.joined(separator: ", ")
   }
   override var isSelected: Bool { didSet { updateSelection() } }
   private func updateSelection() {

@@ -251,6 +251,7 @@ extension BrowserWindowController {
         (L("対向ペインへコピー"), "F5", "doc.on.doc", "copy transfer", #selector(copyToOther(_:))),
         (L("対向ペインへ移動…"), "F6", "arrow.right.doc.on.clipboard", "move transfer", #selector(moveToOther(_:))),
         (L("新規フォルダ…"), "⇧⌘N", "folder.badge.plus", "new folder", #selector(newFolder(_:))),
+        (L("新しいタグを作成…"), "⌃⌘T", "tag", "new tag create タグ", #selector(newTag(_:))),
         (L("名前を変更…"), "↩", "pencil", "rename", #selector(renameSelected(_:))),
         (L("複製"), "⌘D", "plus.square.on.square", "duplicate copy", #selector(duplicateSelected(_:))),
         (L("ゴミ箱に入れる…"), "⌘⌫", "trash", "trash delete remove", #selector(trashSelected(_:))),
@@ -355,7 +356,25 @@ extension BrowserWindowController {
       if let url = row.url { location(url, title: row.title, symbol: row.symbol, category: L("場所")) }
     }
     for pane in panes {
-      for tab in pane.tabs { location(tab.url, title: tab.url.lastPathComponent, symbol: "folder", category: L("開いているタブ")) }
+      for tab in pane.tabs {
+        if case .folder(let u) = tab.target {
+          location(u, title: u.lastPathComponent.isEmpty ? "/" : u.lastPathComponent, symbol: "folder", category: L("開いているタブ"))
+        }
+      }
+    }
+    let tagStore = TagStore.shared
+    for row in tagStore.flattenedRows(respectingExpansion: false) {
+      let fullPath = tagStore.fullPathName(of: row.tag.id)
+      entries.append(PaletteEntry(
+        title: row.tag.name,
+        detail: L("タグ") + " ・ " + fullPath + " (\(row.itemCount))",
+        symbol: "tag.fill",
+        keywords: "tag タグ " + fullPath,
+        run: { [weak self] in
+          guard let self else { return }
+          self.activePane.openTag(row.tag.id)
+          self.window?.makeFirstResponder(self.activePane.fileView)
+        }))
     }
     let controller = CommandPalette(title: locationsOnly ? L("フォルダへ移動") : L("コマンドと場所"), entries: entries,
       allowPaths: true, openPath: { [weak self] in self?.activePane.navigate($0) })

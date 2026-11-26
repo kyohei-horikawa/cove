@@ -1,14 +1,38 @@
 import AppKit
+import CoveCore
 
 @MainActor private final class SidebarTable: NSTableView {
   var openSelected: (() -> Void)?
+  var adjustSelectedTagExpansion: ((Bool) -> Bool)?
   override func keyDown(with event: NSEvent) {
     let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
     if (event.keyCode == 36 || event.keyCode == 76) && mods.isEmpty {
       openSelected?()
       return
     }
+    if mods.isEmpty, event.keyCode == 124, adjustSelectedTagExpansion?(true) == true {
+      return
+    }
+    if mods.isEmpty, event.keyCode == 123, adjustSelectedTagExpansion?(false) == true {
+      return
+    }
     super.keyDown(with: event)
+  }
+}
+
+@MainActor private final class SidebarTagRowView: NSTableRowView {
+  var tagAccentColor: NSColor?
+  override var interiorBackgroundStyle: NSView.BackgroundStyle {
+    tagAccentColor != nil ? .normal : super.interiorBackgroundStyle
+  }
+  override func drawSelection(in dirtyRect: NSRect) {
+    guard isSelected else { return }
+    if let color = tagAccentColor {
+      color.withAlphaComponent(0.22).setFill()
+      NSBezierPath(roundedRect: bounds.insetBy(dx: 4, dy: 1), xRadius: 6, yRadius: 6).fill()
+      return
+    }
+    super.drawSelection(in: dirtyRect)
   }
 }
 
@@ -21,6 +45,9 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     var offersFavoriteAddition = false
     var favoritePath: String?
     var isRecent = false
+    var offersTagHeader = false
+    var tagRow: FlattenedTagRow?
+    var isGroup: Bool { url == nil && tagRow == nil }
   }
   weak var owner: BrowserWindowController?
   let table: NSTableView = SidebarTable()
@@ -47,6 +74,29 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     table.target = self
     table.action = #selector(go)
     (table as? SidebarTable)?.openSelected = { [weak self] in self?.go() }
+    (table as? SidebarTable)?.adjustSelectedTagExpansion = { [weak self] expand in
+      guard let self else { return false }
+      let i = table.selectedRow
+      guard rows.indices.contains(i), let tagRow = rows[i].tagRow else { return false }
+      if expand {
+        if tagRow.hasChildren && !tagRow.isExpanded {
+          TagStore.shared.setExpanded(true, for: tagRow.tag.id)
+          return true
+        }
+        return false
+      } else {
+        if tagRow.hasChildren && tagRow.isExpanded {
+          TagStore.shared.setExpanded(false, for: tagRow.tag.id)
+          return true
+        }
+        if let parentID = tagRow.tag.parentID,
+           let parentIdx = rows.firstIndex(where: { $0.tagRow?.tag.id == parentID }) {
+          table.selectRowIndexes(IndexSet(integer: parentIdx), byExtendingSelection: false)
+          return true
+        }
+        return false
+      }
+    }
     table.registerForDraggedTypes([.fileURL])
     table.menu = NSMenu()
     table.menu?.delegate = self
@@ -78,6 +128,10 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
       rows.append(Row(title: url.lastPathComponent.isEmpty ? "/" : url.lastPathComponent,
                       symbol: "star", url: url, favoritePath: path))
     }
+    rows.append(Row(title: L("タグ"), symbol: "", url: nil, offersTagHeader: true))
+    for tagRow in TagStore.shared.flattenedRows(respectingExpansion: true) {
+      rows.append(Row(title: tagRow.tag.name, symbol: "", url: nil, tagRow: tagRow))
+    }
     rows.append(Row(title: L("場所"), symbol: "", url: nil))
     for volume in FileManager.default.mountedVolumeURLs(
       includingResourceValuesForKeys: [.volumeNameKey, .volumeIsInternalKey],
@@ -101,22 +155,41 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
       }
     }
     table.reloadData()
-    if let url = owner?.activePane.url { selectLocation(url) }
+    if let pane = owner?.activePane {
+      selectTarget(pane.target)
+    }
   }
   func selectLocation(_ url: URL) {
     let targetPath = url.standardizedFileURL.path
     let index = rows.firstIndex { $0.url?.standardizedFileURL.path == targetPath }
     table.selectRowIndexes(index.map { IndexSet(integer: $0) } ?? [], byExtendingSelection: false)
   }
+  func selectTag(_ tagID: UUID) {
+    let index = rows.firstIndex { $0.tagRow?.tag.id == tagID }
+    table.selectRowIndexes(index.map { IndexSet(integer: $0) } ?? [], byExtendingSelection: false)
+  }
+  func selectTarget(_ target: PaneTarget) {
+    switch target {
+    case .folder(let url): selectLocation(url)
+    case .tag(let id): selectTag(id)
+    }
+  }
   func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
-  func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool { rows[row].url == nil }
+  func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool { rows[row].isGroup }
   func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
-    rows[row].url != nil
+    !rows[row].isGroup
+  }
+  func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+    let rowView = SidebarTagRowView()
+    if rows.indices.contains(row), let tagRow = rows[row].tagRow {
+      rowView.tagAccentColor = tagRow.tag.color.nsColor
+    }
+    return rowView
   }
   func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView?
   {
     let data = rows[row]
-    if data.url == nil {
+    if data.isGroup {
       let text = NSTextField(labelWithString: data.title)
       text.font = .systemFont(ofSize: 11, weight: .semibold)
       text.textColor = .secondaryLabelColor
@@ -134,7 +207,27 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
         text.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         return horizontal([text, NSView(), add], spacing: 4)
       }
+      if data.offersTagHeader {
+        let add = symbolButton("plus", L("新しいタグを作成…"), target: self, action: #selector(createRootTag))
+        let more = symbolButton("ellipsis.circle", L("タグのオプション"), target: self, action: #selector(showTagOptionsMenu(_:)))
+        for button in [add, more] {
+          button.bezelStyle = .inline
+          button.showsBorderOnlyWhileMouseInside = true
+          button.symbolConfiguration = .init(pointSize: 11, weight: .medium)
+          button.contentTintColor = .secondaryLabelColor
+          button.translatesAutoresizingMaskIntoConstraints = false
+          NSLayoutConstraint.activate([
+            button.widthAnchor.constraint(equalToConstant: 22),
+            button.heightAnchor.constraint(equalToConstant: 22),
+          ])
+        }
+        text.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        return horizontal([text, NSView(), add, more], spacing: 2)
+      }
       return text
+    }
+    if let tagRow = data.tagRow {
+      return makeTagCell(tagRow)
     }
     let cell = NSTableCellView()
     cell.toolTip = data.url?.path
@@ -181,12 +274,144 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     ])
     return cell
   }
+  private func makeTagCell(_ tagRow: FlattenedTagRow) -> NSView {
+    let cell = NSTableCellView()
+    let fullPath = TagStore.shared.fullPathName(of: tagRow.tag.id)
+    cell.toolTip = fullPath + "\n" + L("ファイルをドロップしてタグを付与")
+    let indent: CGFloat = 4 + CGFloat(tagRow.depth) * 14
+
+    let dot = NSImageView(image: tagRow.tag.color.dotImage(diameter: 9))
+    dot.translatesAutoresizingMaskIntoConstraints = false
+    cell.addSubview(dot)
+
+    if tagRow.hasChildren {
+      let chevron = TagActionButton(
+        image: NSImage(
+          systemSymbolName: tagRow.isExpanded ? "chevron.down" : "chevron.right",
+          accessibilityDescription: tagRow.isExpanded ? L("折りたたむ") : L("展開")) ?? NSImage(),
+        target: self, action: #selector(toggleTagDisclosure(_:)))
+      chevron.tagID = tagRow.tag.id
+      chevron.isBordered = false
+      chevron.symbolConfiguration = .init(pointSize: 9, weight: .semibold)
+      chevron.contentTintColor = .secondaryLabelColor
+      chevron.translatesAutoresizingMaskIntoConstraints = false
+      cell.addSubview(chevron)
+      NSLayoutConstraint.activate([
+        chevron.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: indent),
+        chevron.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+        chevron.widthAnchor.constraint(equalToConstant: 14),
+        chevron.heightAnchor.constraint(equalToConstant: 18),
+      ])
+    }
+
+    let text = NSTextField(labelWithString: tagRow.tag.name)
+    text.font = .systemFont(ofSize: 13)
+    text.lineBreakMode = .byTruncatingTail
+    text.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    text.translatesAutoresizingMaskIntoConstraints = false
+    cell.addSubview(text)
+
+    let count = NSTextField(labelWithString: tagRow.itemCount.formatted())
+    count.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
+    count.textColor = tagRow.itemCount > 0 ? .secondaryLabelColor : .tertiaryLabelColor
+    count.alignment = .right
+    count.setContentHuggingPriority(.required, for: .horizontal)
+    count.setContentCompressionResistancePriority(.required, for: .horizontal)
+    count.translatesAutoresizingMaskIntoConstraints = false
+    cell.addSubview(count)
+
+    NSLayoutConstraint.activate([
+      dot.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: indent + 16),
+      dot.widthAnchor.constraint(equalToConstant: 11),
+      dot.heightAnchor.constraint(equalToConstant: 11),
+      dot.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+      text.leadingAnchor.constraint(equalTo: dot.trailingAnchor, constant: 7),
+      text.trailingAnchor.constraint(lessThanOrEqualTo: count.leadingAnchor, constant: -6),
+      text.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+      count.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -8),
+      count.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+    ])
+    cell.textField = text
+    cell.setAccessibilityLabel("\(fullPath), \(tagRow.itemCount)")
+    return cell
+  }
   @objc func go() {
     let i = table.selectedRow
-    if rows.indices.contains(i), let url = rows[i].url {
+    guard rows.indices.contains(i) else { return }
+    if let url = rows[i].url {
       owner?.activePane.navigate(url)
       if let pane = owner?.activePane { owner?.window?.makeFirstResponder(pane.fileView) }
+    } else if let tagRow = rows[i].tagRow {
+      owner?.activePane.openTag(tagRow.tag.id)
+      if let pane = owner?.activePane { owner?.window?.makeFirstResponder(pane.fileView) }
     }
+  }
+  @objc private func createRootTag() {
+    owner?.createTag(parentID: nil)
+  }
+  @objc private func toggleTagDisclosure(_ sender: TagActionButton) {
+    guard let id = sender.tagID else { return }
+    TagStore.shared.toggleExpanded(for: id)
+  }
+  @objc private func showTagOptionsMenu(_ sender: NSButton) {
+    let menu = NSMenu()
+    let create = NSMenuItem(title: L("新しいタグを作成…"), action: #selector(createRootTag), keyEquivalent: "")
+    create.target = self
+    menu.addItem(create)
+
+    menu.addItem(.separator())
+
+    let expandAll = NSMenuItem(title: L("すべて展開"), action: #selector(expandAllTags), keyEquivalent: "")
+    expandAll.target = self
+    menu.addItem(expandAll)
+
+    let collapseAll = NSMenuItem(title: L("すべて折りたたむ"), action: #selector(collapseAllTags), keyEquivalent: "")
+    collapseAll.target = self
+    menu.addItem(collapseAll)
+
+    menu.addItem(.separator())
+
+    let includeSub = NSMenuItem(title: L("子タグの項目も含める"), action: #selector(toggleIncludeSubtagItems), keyEquivalent: "")
+    includeSub.target = self
+    includeSub.state = TagStore.shared.catalog.includeSubtagItems ? .on : .off
+    menu.addItem(includeSub)
+
+    menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.minY), in: sender)
+  }
+  @objc private func expandAllTags() { TagStore.shared.expandAll() }
+  @objc private func collapseAllTags() { TagStore.shared.collapseAll() }
+  @objc private func toggleIncludeSubtagItems() {
+    TagStore.shared.setIncludeSubtagItems(!TagStore.shared.catalog.includeSubtagItems)
+  }
+  @objc private func openTagInNewTab(_ sender: NSMenuItem) {
+    guard let id = (sender.representedObject as? String).flatMap(UUID.init(uuidString:)),
+          let owner else { return }
+    owner.activePane.openTagInNewTab(id)
+    owner.window?.makeFirstResponder(owner.activePane.fileView)
+  }
+  @objc private func addSubtagMenuItem(_ sender: NSMenuItem) {
+    guard let id = (sender.representedObject as? String).flatMap(UUID.init(uuidString:)) else { return }
+    owner?.createTag(parentID: id)
+  }
+  @objc private func editTagMenuItem(_ sender: NSMenuItem) {
+    guard let id = (sender.representedObject as? String).flatMap(UUID.init(uuidString:)) else { return }
+    owner?.editTag(id: id)
+  }
+  @objc private func recolorTagMenuItem(_ sender: NSMenuItem) {
+    guard let payload = sender.representedObject as? (UUID, TagColor) else { return }
+    do { try TagStore.shared.recolorTag(id: payload.0, to: payload.1) }
+    catch { owner?.showError(error) }
+  }
+  @objc private func moveTagMenuItem(_ sender: NSMenuItem) {
+    guard let payload = sender.representedObject as? (UUID, UUID?) else { return }
+    do {
+      try TagStore.shared.moveTag(id: payload.0, toParent: payload.1)
+      owner?.status(L("タグの階層を変更しました"))
+    } catch { owner?.showError(error) }
+  }
+  @objc private func deleteTagMenuItem(_ sender: NSMenuItem) {
+    guard let id = (sender.representedObject as? String).flatMap(UUID.init(uuidString:)) else { return }
+    owner?.deleteTag(id: id)
   }
   @objc private func openRowInNewTab(_ sender: NSMenuItem) {
     guard let url = sender.representedObject as? URL, let owner else { return }
@@ -226,11 +451,23 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
 
   private var favoriteDropRows: ClosedRange<Int>? {
     guard let first = rows.firstIndex(where: { $0.offersFavoriteAddition }) else { return nil }
-    let end = rows[(first + 1)...].firstIndex(where: { $0.url == nil }) ?? rows.count
+    let end = rows[(first + 1)...].firstIndex(where: { $0.isGroup }) ?? rows.count
     return first...end
+  }
+  func tagDropTarget(pasteboard: NSPasteboard, sourceOperations: NSDragOperation,
+                     row: Int, operation: NSTableView.DropOperation) -> (tag: TagItem, urls: [URL])? {
+    guard operation == .on, rows.indices.contains(row), let tagRow = rows[row].tagRow,
+          sourceOperations.contains(.copy),
+          let urls = pasteboard.readObjects(forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty else { return nil }
+    return (tagRow.tag, urls)
   }
   func tableView(_ tableView: NSTableView, validateDrop info: any NSDraggingInfo,
                  proposedRow row: Int, proposedDropOperation operation: NSTableView.DropOperation) -> NSDragOperation {
+    if tagDropTarget(pasteboard: info.draggingPasteboard, sourceOperations: info.draggingSourceOperationMask,
+                     row: row, operation: operation) != nil {
+      return .copy
+    }
     guard let range = favoriteDropRows,
           favoriteDropURLs(info.draggingPasteboard, sourceOperations: info.draggingSourceOperationMask,
             row: row, operation: operation) != nil else { return [] }
@@ -248,8 +485,18 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
   }
   func tableView(_ tableView: NSTableView, acceptDrop info: any NSDraggingInfo,
                  row: Int, dropOperation: NSTableView.DropOperation) -> Bool {
-    guard let owner,
-          let urls = favoriteDropURLs(info.draggingPasteboard, sourceOperations: info.draggingSourceOperationMask,
+    guard let owner else { return false }
+    if let drop = tagDropTarget(pasteboard: info.draggingPasteboard, sourceOperations: info.draggingSourceOperationMask,
+                                row: row, operation: dropOperation) {
+      let added = TagStore.shared.assign(tagID: drop.tag.id, to: drop.urls.map(\.path))
+      if added > 0 {
+        owner.status(L("タグ「%@」を%@項目に付与しました", drop.tag.name, String(added)))
+      } else {
+        owner.status(L("選択項目にはすでにタグ「%@」が付与されています", drop.tag.name))
+      }
+      return true
+    }
+    guard let urls = favoriteDropURLs(info.draggingPasteboard, sourceOperations: info.draggingSourceOperationMask,
             row: row, operation: dropOperation) else { return false }
     owner.addFavoriteFolders(urls)
     return true
@@ -262,6 +509,67 @@ extension SidebarController: NSMenuDelegate {
     let row = table.clickedRow
     guard rows.indices.contains(row) else { return }
     let data = rows[row]
+    if let tagRow = data.tagRow {
+      let tag = tagRow.tag
+      let openTab = NSMenuItem(title: L("新しいタブで開く"), action: #selector(openTagInNewTab(_:)), keyEquivalent: "")
+      openTab.target = self
+      openTab.representedObject = tag.id.uuidString
+      menu.addItem(openTab)
+
+      let addChild = NSMenuItem(title: L("子タグを追加…"), action: #selector(addSubtagMenuItem(_:)), keyEquivalent: "")
+      addChild.target = self
+      addChild.representedObject = tag.id.uuidString
+      menu.addItem(addChild)
+
+      menu.addItem(.separator())
+
+      let edit = NSMenuItem(title: L("タグを編集…"), action: #selector(editTagMenuItem(_:)), keyEquivalent: "")
+      edit.target = self
+      edit.representedObject = tag.id.uuidString
+      menu.addItem(edit)
+
+      let colorRoot = NSMenuItem(title: L("色を変更"), action: nil, keyEquivalent: "")
+      let colorMenu = NSMenu(title: L("色を変更"))
+      for color in TagColor.allCases {
+        let item = NSMenuItem(title: color.title, action: #selector(recolorTagMenuItem(_:)), keyEquivalent: "")
+        item.target = self
+        item.representedObject = (tag.id, color)
+        item.image = color.dotImage(diameter: 9)
+        item.state = tag.color == color ? .on : .off
+        colorMenu.addItem(item)
+      }
+      colorRoot.submenu = colorMenu
+      menu.addItem(colorRoot)
+
+      let moveRoot = NSMenuItem(title: L("親タグを変更"), action: nil, keyEquivalent: "")
+      let moveMenu = NSMenu(title: L("親タグを変更"))
+      let toRoot = NSMenuItem(title: L("なし（トップレベル）"), action: #selector(moveTagMenuItem(_:)), keyEquivalent: "")
+      toRoot.target = self
+      toRoot.representedObject = (tag.id, Optional<UUID>.none)
+      toRoot.state = tag.parentID == nil ? .on : .off
+      moveMenu.addItem(toRoot)
+      let store = TagStore.shared
+      let subtree = store.catalog.subtreeIDs(of: tag.id)
+      for candidate in store.flattenedRows(respectingExpansion: false) where !subtree.contains(candidate.tag.id) {
+        let indent = String(repeating: "   ", count: candidate.depth)
+        let item = NSMenuItem(title: indent + candidate.tag.name, action: #selector(moveTagMenuItem(_:)), keyEquivalent: "")
+        item.target = self
+        item.representedObject = (tag.id, Optional(candidate.tag.id))
+        item.image = candidate.tag.color.dotImage(diameter: 8)
+        item.state = tag.parentID == candidate.tag.id ? .on : .off
+        moveMenu.addItem(item)
+      }
+      moveRoot.submenu = moveMenu
+      menu.addItem(moveRoot)
+
+      menu.addItem(.separator())
+
+      let del = NSMenuItem(title: L("タグを削除…"), action: #selector(deleteTagMenuItem(_:)), keyEquivalent: "")
+      del.target = self
+      del.representedObject = tag.id.uuidString
+      menu.addItem(del)
+      return
+    }
     if let url = data.url {
       let openTab = NSMenuItem(title: L("新しいタブで開く"), action: #selector(openRowInNewTab(_:)), keyEquivalent: "")
       openTab.target = self
@@ -296,4 +604,8 @@ extension SidebarController: NSMenuDelegate {
 
 @MainActor private final class FavoriteRemoveButton: NSButton {
   var favoritePath = ""
+}
+
+@MainActor private final class TagActionButton: NSButton {
+  var tagID: UUID?
 }

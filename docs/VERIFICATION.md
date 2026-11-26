@@ -182,3 +182,11 @@ Terminal画面への操作ツールアクセスは拒否されたため、別の
 
 ## パンくずの Option+←→ 移動（2026-11-26）
 `swift test`（26件成功、うち新規2件は`BreadcrumbTrail`の階層移動・枝切替リセット・`NSPathControl`の`.standard`配下トレイル保持と`.popUp`現在フォルダ表示を検証）、`swift build`、`./scripts/build-app.sh release`（警告0件）に成功。テキスト編集中は`validateMenuItem`で無効化し、単語単位カーソル移動（⌥←／⌥→）を妨げない構成とした。実キーボード操作の目視確認は未実施。
+
+## ネスト可能なタグシステム（2026-11-26）
+`swift test --package-path Packages/CoveCore`（32件成功）、`swift test`（28件成功）、`swift build`、`./scripts/build-app.sh release`（警告0件、adhoc署名）に成功。
+
+- **CoveCore自動検証（新規2件）**: `TagCatalog`の任意深度ネスト、兄弟レベルの重複名拒否と異なる親での同名許可、自身・子孫配下への循環移動防止、`includeSubtagItems`オン時の重複排除カウントとオフ時の直下カウント、リネーム／移動時のパス移行、親タグ削除時の子孫・紐付け一括掃除、JSON往復永続化、および`DirectoryService.taggedEntries(forPaths:)`による非同期解決と未検出パス件数の算出を確認した。
+- **GUI自動検証（新規2件＋翻訳監査）**: 隔離した一時ディレクトリ上の`TagStore`の永続化往復、`SidebarController.tagDropTarget`のタグ行ドロップ受け入れ／見出し・行間拒否、`PaneController`のネストタグ表示・`⌥←`/`⌥→`での親子タグ階層移動・`.standard`/`.popUp`両パンくず表示・非同期タグ項目読み込み・`SavedPane`の絶対パス互換、および追加した日英59組を含む全`L("...")`リテラルの翻訳キー・`%@`個数一致を確認した。
+- **隔離スモークテスト**: 専用一時ディレクトリと`--state-directory`へネスト済み`tags.json`（`仕事 → 進行中／レビュー`）と一時サンプルファイル2件を配置し、release版`build/Cove.app`の起動・`state.json`保存・`tags.json`保持・正常終了を確認した。ライブの`~/Library/Application Support/Cove/`およびユーザー写真には一切変更を加えていない。
+- **未検証**: 画面収録によるサイドバー／パンくず／タグチップの目視確認、実ポインターによるサイドバーおよびタグペインへのD&D、タグ作成・編集ダイアログと右クリックメニューのGUI実操作、VoiceOver。

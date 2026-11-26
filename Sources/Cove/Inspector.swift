@@ -14,7 +14,10 @@ import UniformTypeIdentifiers
   @Published var previewLoading = false
   @Published var fixedOpenWithAppName: String?
   @Published var symlinkTarget: String?
+  @Published var assignedTags: [TagItem] = []
   var onCopied: ((String) -> Void)?
+  var onOpenTag: ((UUID) -> Void)?
+  var onCreateTagAndAssign: (() -> Void)?
   private var previewRequest: ThumbnailRequest?
   private var task: Task<Void, Never>?
   private let service = MetadataService()
@@ -41,6 +44,7 @@ import UniformTypeIdentifiers
     return entries.allSatisfy { $0.url.deletingLastPathComponent().path == parent } ? parent : nil
   }
   func refresh() {
+    refreshTags()
     guard !entries.isEmpty,
           let ext = OpenWithPreferences.commonExtension(for: entries),
           let appPath = StateStore.shared.openWithPreferences.defaultApp(forExtension: ext) else {
@@ -48,6 +52,31 @@ import UniformTypeIdentifiers
       return
     }
     fixedOpenWithAppName = OpenWithHelper.appDisplayName(at: appPath)
+  }
+  private func refreshTags() {
+    guard !entries.isEmpty else {
+      assignedTags = []
+      return
+    }
+    let store = TagStore.shared
+    var seen = Set<UUID>()
+    var combined: [TagItem] = []
+    for item in entries {
+      for tag in store.tags(forPath: item.url.path) where seen.insert(tag.id).inserted {
+        combined.append(tag)
+      }
+    }
+    assignedTags = combined
+  }
+  func toggleTag(_ tagID: UUID) {
+    let paths = entries.map(\.url.path)
+    guard !paths.isEmpty else { return }
+    _ = TagStore.shared.toggle(tagID: tagID, for: paths)
+  }
+  func removeTag(_ tagID: UUID) {
+    let paths = entries.map(\.url.path)
+    guard !paths.isEmpty else { return }
+    _ = TagStore.shared.unassign(tagID: tagID, from: paths)
   }
   func clear() {
     task?.cancel()
@@ -170,6 +199,7 @@ struct InspectorView: View {
               if let fixedApp = model.fixedOpenWithAppName {
                 field(L("開くアプリ"), fixedApp)
               }
+              tagSection()
             } else {
               if !entry.isDirectory && !entry.isSymbolicLink {
                 field(L("容量"), ByteCountFormatter.string(fromByteCount: entry.size, countStyle: .file))
@@ -187,6 +217,7 @@ struct InspectorView: View {
               if let fixedApp = model.fixedOpenWithAppName {
                 field(L("開くアプリ"), fixedApp)
               }
+              tagSection()
               if model.showsPhotoMetadata {
                 Divider()
                 Text(L("撮影情報")).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
@@ -220,6 +251,78 @@ struct InspectorView: View {
       }
     }.frame(minWidth: 220, idealWidth: 260, maxWidth: .infinity, maxHeight: .infinity).background(
       Color(nsColor: .windowBackgroundColor))
+  }
+  @ViewBuilder
+  private func tagSection() -> some View {
+    let store = TagStore.shared
+    let allRows = store.flattenedRows(respectingExpansion: false)
+    let paths = model.entries.map(\.url.path)
+    Divider()
+    VStack(alignment: .leading, spacing: 8) {
+      HStack {
+        Text(L("タグ")).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+        Spacer()
+        Menu {
+          ForEach(allRows, id: \.tag.id) { row in
+            let state = store.selectionState(for: row.tag.id, paths: paths)
+            Button {
+              model.toggleTag(row.tag.id)
+            } label: {
+              let prefix = state == .all ? "✓ " : state == .mixed ? "− " : ""
+              let indent = String(repeating: "   ", count: row.depth)
+              Text(indent + prefix + row.tag.name)
+            }
+          }
+          if !allRows.isEmpty { Divider() }
+          Button(L("新しいタグを作成して付与…")) {
+            model.onCreateTagAndAssign?()
+          }
+        } label: {
+          Label(L("タグを追加"), systemImage: "plus")
+            .font(.system(size: 11))
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+      }
+      if model.assignedTags.isEmpty {
+        Text(L("タグなし")).font(.system(size: 11)).foregroundStyle(.tertiary)
+      } else {
+        VStack(alignment: .leading, spacing: 6) {
+          ForEach(model.assignedTags) { tag in
+            HStack(spacing: 6) {
+              Button {
+                model.onOpenTag?(tag.id)
+              } label: {
+                HStack(spacing: 5) {
+                  Circle().fill(tag.color.swiftUIColor).frame(width: 8, height: 8)
+                  Text(store.fullPathName(of: tag.id))
+                    .font(.system(size: 11.5))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                }
+              }
+              .buttonStyle(.plain)
+              Spacer(minLength: 4)
+              Button {
+                model.removeTag(tag.id)
+              } label: {
+                Image(systemName: "xmark")
+                  .font(.system(size: 9, weight: .semibold))
+                  .foregroundStyle(.secondary)
+              }
+              .buttonStyle(.plain)
+              .help(L("タグを外す"))
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(
+              RoundedRectangle(cornerRadius: 6)
+                .fill(tag.color.swiftUIColor.opacity(0.14))
+            )
+          }
+        }
+      }
+    }
   }
   private func field(_ title: String, _ value: String) -> some View {
     HStack(alignment: .top, spacing: 10) {

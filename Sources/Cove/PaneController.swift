@@ -1,6 +1,11 @@
 import AppKit
 import CoveCore
 
+enum PaneTarget: Equatable {
+  case folder(URL)
+  case tag(UUID)
+}
+
 enum BreadcrumbTrail {
   static func normalize(_ url: URL) -> URL {
     URL(fileURLWithPath: url.standardizedFileURL.path)
@@ -20,26 +25,84 @@ enum BreadcrumbTrail {
 }
 
 @MainActor final class BrowserTab {
-  var history: [URL]
+  var history: [PaneTarget]
   var index: Int = 0
-  var url: URL { history[index] }
+  var target: PaneTarget { history[index] }
+  var lastFolderURL: URL
+  var url: URL {
+    if case .folder(let u) = target { return u }
+    return lastFolderURL
+  }
+  var activeTagID: UUID? {
+    if case .tag(let id) = target { return id }
+    return nil
+  }
+  var isTag: Bool { activeTagID != nil }
   var breadcrumbTrail: URL
+  var tagTrail: UUID?
+
   init(url: URL) {
     let normalized = BreadcrumbTrail.normalize(url)
-    history = [normalized]
+    history = [.folder(normalized)]
+    lastFolderURL = normalized
     breadcrumbTrail = normalized
+    tagTrail = nil
   }
+
+  init(tagID: UUID, fallbackFolder: URL) {
+    let normalized = BreadcrumbTrail.normalize(fallbackFolder)
+    history = [.tag(tagID)]
+    lastFolderURL = normalized
+    breadcrumbTrail = normalized
+    tagTrail = tagID
+  }
+
+  var displayName: String {
+    switch target {
+    case .folder(let u): return u.lastPathComponent.isEmpty ? "/" : u.lastPathComponent
+    case .tag(let id): return TagStore.shared.tag(id: id)?.name ?? L("タグ")
+    }
+  }
+
+  var displayPath: String {
+    switch target {
+    case .folder(let u): return u.path
+    case .tag(let id): return TagStore.shared.fullPathName(of: id)
+    }
+  }
+
   func navigate(_ url: URL) {
     let next = BreadcrumbTrail.normalize(url)
-    if self.url.path == next.path { return }
+    if case .folder(let current) = target, current.path == next.path { return }
     history = Array(history.prefix(index + 1))
-    history.append(next)
+    history.append(.folder(next))
+    index += 1
+    lastFolderURL = next
+    syncBreadcrumbTrail()
+  }
+
+  func navigateTag(_ id: UUID) {
+    if case .tag(let current) = target, current == id { return }
+    history = Array(history.prefix(index + 1))
+    history.append(.tag(id))
     index += 1
     syncBreadcrumbTrail()
   }
+
   func syncBreadcrumbTrail() {
-    if !BreadcrumbTrail.isAncestor(url, of: breadcrumbTrail) {
-      breadcrumbTrail = BreadcrumbTrail.normalize(url)
+    switch target {
+    case .folder(let current):
+      lastFolderURL = current
+      if !BreadcrumbTrail.isAncestor(current, of: breadcrumbTrail) {
+        breadcrumbTrail = BreadcrumbTrail.normalize(current)
+      }
+      tagTrail = nil
+    case .tag(let id):
+      if let trail = tagTrail,
+         TagStore.shared.lineage(of: trail).contains(where: { $0.id == id }) {
+        return
+      }
+      tagTrail = id
     }
   }
 }
@@ -59,15 +122,30 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   var restoringSelection = false
   private var pendingSessionSelection: Set<URL>?
   var fileView: NSView { viewMode == .list ? table : grid }
+  var target: PaneTarget { tabs[tabIndex].target }
   var url: URL { tabs[tabIndex].url }
+  var activeTagID: UUID? { tabs[tabIndex].activeTagID }
+  var isShowingTag: Bool { activeTagID != nil }
+  var tabDisplayTitle: String { tabs[tabIndex].displayName }
   var canGoBack: Bool { tabs[tabIndex].index > 0 }
   var canGoForward: Bool { tabs[tabIndex].index + 1 < tabs[tabIndex].history.count }
-  var canGoUp: Bool { url.standardizedFileURL.path != "/" }
+  var canGoUp: Bool {
+    switch target {
+    case .folder(let u): return u.standardizedFileURL.path != "/"
+    case .tag(let id): return TagStore.shared.tag(id: id)?.parentID != nil
+    }
+  }
   var canBreadcrumbLeft: Bool { canGoUp }
   var canBreadcrumbRight: Bool {
-    BreadcrumbTrail.nextSegment(from: url, along: tabs[tabIndex].breadcrumbTrail) != nil
-      || (selection.count == 1 && selection[0].isDirectory)
+    switch target {
+    case .folder(let u):
+      return BreadcrumbTrail.nextSegment(from: u, along: tabs[tabIndex].breadcrumbTrail) != nil
+        || (selection.count == 1 && selection[0].isDirectory)
+    case .tag(let id):
+      return nextTagInTrail(from: id) != nil || (selection.count == 1 && selection[0].isDirectory)
+    }
   }
+  private var missingTaggedCount = 0
   var currentSortKey: String { table.sortDescriptors.first?.key ?? "name" }
   var currentSortAscending: Bool { table.sortDescriptors.first?.ascending ?? true }
   var selection: [FileEntry] {
@@ -92,6 +170,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   let pathField = NSTextField()
   let search = NSSearchField()
   let breadcrumb = NSPathControl()
+  private var breadcrumbTagIDs: [UUID] = []
   let footer = NSTextField(labelWithString: L("読み込み中…"))
   let emptyOverlay = NSStackView()
   let emptyIcon = NSImageView()
@@ -108,6 +187,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   private var searchButton: NSButton!
   private var copyPathButton: NSButton!
   private var newFolderButton: NSButton?
+  private var terminalButton: NSButton?
   private var locationMode: LocationMode = .breadcrumb
   private enum LocationMode { case breadcrumb, path, search }
   private let monitor = PaneFolderMonitor()
@@ -117,6 +197,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   private var pathCompletionTask: Task<Void, Never>?
   private var pathCompletions: (values: [String], index: Int, lastValue: String)?
   private lazy var openWithMenuDelegate = OpenWithMenuDelegate(pane: self)
+  private lazy var tagMenuDelegate = TagAssignmentMenuDelegate(pane: self)
   private let service = DirectoryService()
   private var backButton: NSButton!
   private var forwardButton: NSButton!
@@ -292,6 +373,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     let terminal = symbolButton("terminal", L("現在のフォルダをGhosttyで開く"), target: self,
       action: #selector(openCurrentFolderInGhostty(_:)))
     terminal.setAccessibilityLabel(L("Ghosttyで開く ペイン%@", String(number)))
+    terminalButton = terminal
     for button in [createFolder, terminal] {
       button.isBordered = false
       button.contentTintColor = .secondaryLabelColor
@@ -421,7 +503,11 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     grid.selectionChanged = { [weak self] in self?.gridSelectionChanged() }
     grid.receiveFiles = { [weak self] urls in
       guard let self else { return }
-      self.owner?.transfer(urls, to: self.url, moving: false)
+      if let tagID = self.activeTagID {
+        self.assignDroppedURLs(urls, toTag: tagID)
+      } else {
+        self.owner?.transfer(urls, to: self.url, moving: false)
+      }
     }
     grid.registerForDraggedTypes([.fileURL])
     grid.setDraggingSourceOperationMask(.copy, forLocal: true)
@@ -594,10 +680,36 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     owner.activate(target)
     owner.window?.makeFirstResponder(target.fileView)
   }
+  @objc private func revealSelectedParentFolder(_ sender: Any?) {
+    guard selection.count == 1, let first = selection.first else { return }
+    let parent = first.url.deletingLastPathComponent()
+    setPendingSelection([first.url])
+    navigate(parent)
+  }
+  @objc private func removeSelectionFromActiveTag(_ sender: Any?) {
+    guard let tagID = activeTagID, !selection.isEmpty else { return }
+    let removed = TagStore.shared.unassign(tagID: tagID, from: selection.map(\.url.path))
+    if removed > 0, let tag = TagStore.shared.tag(id: tagID) {
+      owner?.status(L("タグ「%@」を外しました", tag.name))
+    }
+  }
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
-    if item.action == #selector(newFolderHere(_:)) { return owner?.busy == false }
+    if item.action == #selector(newFolderHere(_:)) { return owner?.busy == false && !isShowingTag }
     if item.action == #selector(pasteHere(_:)) || item.action == #selector(pasteAndMoveHere(_:)) {
-      return owner?.busy == false && owner?.hasPasteboardFileURLs == true
+      return owner?.busy == false && !isShowingTag && owner?.hasPasteboardFileURLs == true
+    }
+    if item.action == #selector(showStatisticsHere(_:)) || item.action == #selector(openCurrentFolderInGhostty(_:)) {
+      return !isShowingTag
+    }
+    if item.action == #selector(revealSelectedParentFolder(_:)) {
+      let ok = isShowingTag && selection.count == 1
+      item.isHidden = !ok
+      return ok
+    }
+    if item.action == #selector(removeSelectionFromActiveTag(_:)) {
+      let ok = isShowingTag && !selection.isEmpty
+      item.isHidden = !ok
+      return ok
     }
     if item.action == #selector(openSelectedFolderInNewTab(_:)) {
       let ok = selection.count == 1 && selection[0].isDirectory
@@ -715,7 +827,9 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     owner?.showStatistics(sender)
   }
   func updateActionButtons() {
-    newFolderButton?.isEnabled = owner?.busy == false
+    newFolderButton?.isEnabled = owner?.busy == false && !isShowingTag
+    terminalButton?.isEnabled = !isShowingTag
+    copyPathButton?.isEnabled = !isShowingTag
   }
   @objc private func newFolderHere(_ sender: Any?) {
     owner?.activate(self)
@@ -746,11 +860,25 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     openOtherPane.target = self
     menu.addItem(openOtherPane)
 
+    let revealParent = NSMenuItem(title: L("親フォルダを開く"), action: #selector(revealSelectedParentFolder(_:)), keyEquivalent: "")
+    revealParent.target = self
+    menu.addItem(revealParent)
+
+    let removeTag = NSMenuItem(title: L("このタグから外す"), action: #selector(removeSelectionFromActiveTag(_:)), keyEquivalent: "")
+    removeTag.target = self
+    menu.addItem(removeTag)
+
     let openWithItem = NSMenuItem(title: L("このアプリケーションで開く"), action: nil, keyEquivalent: "")
     let openWithMenu = NSMenu(title: L("このアプリケーションで開く"))
     openWithMenu.delegate = openWithMenuDelegate
     openWithItem.submenu = openWithMenu
     menu.addItem(openWithItem)
+
+    let tagItem = NSMenuItem(title: L("タグ"), action: nil, keyEquivalent: "")
+    let tagMenu = NSMenu(title: L("タグ"))
+    tagMenu.delegate = tagMenuDelegate
+    tagItem.submenu = tagMenu
+    menu.addItem(tagItem)
 
     let quickLookItem = NSMenuItem(title: "Quick Look", action: #selector(BrowserWindowController.quickLook(_:)), keyEquivalent: "")
     quickLookItem.target = owner
@@ -803,8 +931,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       v.removeFromSuperview()
     }
     for (i, tab) in tabs.enumerated() {
-      let name = tab.url.lastPathComponent.isEmpty ? "/" : tab.url.lastPathComponent
-      let item = BrowserTabView(name: name, path: tab.url.path, index: i,
+      let item = BrowserTabView(name: tab.displayName, path: tab.displayPath, index: i,
                                 selected: i == tabIndex, canClose: tabs.count > 1, target: self)
       item.paneActive = isActive
       tabBar.addArrangedSubview(item)
@@ -817,27 +944,62 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   @objc func showTabMenu(_ sender: NSButton) {
     let menu = NSMenu()
     for (i, tab) in tabs.enumerated() {
-      let item = NSMenuItem(title: tab.url.lastPathComponent.isEmpty ? "/" : tab.url.lastPathComponent,
+      let item = NSMenuItem(title: tab.displayName,
                             action: #selector(selectTab(_:)), keyEquivalent: "")
       item.tag = i
       item.target = self
       item.state = i == tabIndex ? .on : .off
-      item.toolTip = tab.url.path
+      item.toolTip = tab.displayPath
+      if let tagID = tab.activeTagID, let tag = TagStore.shared.tag(id: tagID) {
+        item.image = tag.color.dotImage(diameter: 8)
+      }
       menu.addItem(item)
     }
     menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.minY), in: sender)
   }
   @objc func newTab() {
-    openInNewTab(url)
+    if let tagID = activeTagID {
+      openTagInNewTab(tagID)
+    } else {
+      openInNewTab(url)
+    }
   }
   func openInNewTab(_ folder: URL) {
     tabs.append(BrowserTab(url: folder.standardizedFileURL))
     tabIndex = tabs.count - 1
     changeTab()
   }
+  func openTag(_ id: UUID) {
+    guard TagStore.shared.tag(id: id) != nil else { return }
+    if case .tag(let current) = target, current == id {
+      setLocationMode(search.stringValue.isEmpty ? .breadcrumb : .search)
+      owner?.activate(self)
+      reload()
+      return
+    }
+    tabs[tabIndex].navigateTag(id)
+    search.stringValue = ""
+    setLocationMode(.breadcrumb)
+    allEntries = []
+    rows = []
+    reloadFileViews()
+    rebuildTabs()
+    reload()
+    owner?.activate(self)
+    owner?.saveState()
+  }
+  func openTagInNewTab(_ id: UUID) {
+    guard TagStore.shared.tag(id: id) != nil else { return }
+    tabs.append(BrowserTab(tagID: id, fallbackFolder: url))
+    tabIndex = tabs.count - 1
+    changeTab()
+  }
   func duplicateTab(at index: Int) {
     guard tabs.indices.contains(index) else { return }
-    tabs.insert(BrowserTab(url: tabs[index].url), at: index + 1)
+    let source = tabs[index]
+    let copy = source.activeTagID.map { BrowserTab(tagID: $0, fallbackFolder: source.lastFolderURL) }
+      ?? BrowserTab(url: source.url)
+    tabs.insert(copy, at: index + 1)
     tabIndex = index + 1
     changeTab()
   }
@@ -928,8 +1090,8 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     owner?.saveState()
   }
   func navigate(_ folder: URL) {
-    let target = URL(fileURLWithPath: folder.standardizedFileURL.path)
-    if target.path == url.standardizedFileURL.path {
+    let dest = URL(fileURLWithPath: folder.standardizedFileURL.path)
+    if case .folder(let current) = target, dest.path == current.standardizedFileURL.path {
       setLocationMode(search.stringValue.isEmpty ? .breadcrumb : .search)
       owner?.activate(self)
       if pendingSessionSelection != nil {
@@ -939,7 +1101,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       }
       return
     }
-    tabs[tabIndex].navigate(target)
+    tabs[tabIndex].navigate(dest)
     search.stringValue = ""
     setLocationMode(.breadcrumb)
     allEntries = []
@@ -949,6 +1111,14 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     reload()
     owner?.activate(self)
     owner?.didNavigate(self)
+  }
+  private func nextTagInTrail(from currentID: UUID) -> UUID? {
+    guard let trailID = tabs[tabIndex].tagTrail else { return nil }
+    let chain = TagStore.shared.lineage(of: trailID)
+    guard let idx = chain.firstIndex(where: { $0.id == currentID }), idx + 1 < chain.count else {
+      return nil
+    }
+    return chain[idx + 1].id
   }
   @objc func back() {
     guard tabs[tabIndex].index > 0 else { return }
@@ -964,25 +1134,70 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   }
   @objc func up() {
     guard canGoUp else { return }
-    let leaving = URL(fileURLWithPath: url.standardizedFileURL.path)
-    setPendingSelection([leaving])
-    navigate(leaving.deletingLastPathComponent())
+    switch target {
+    case .folder(let current):
+      let leaving = URL(fileURLWithPath: current.standardizedFileURL.path)
+      setPendingSelection([leaving])
+      navigate(leaving.deletingLastPathComponent())
+    case .tag(let id):
+      if let parentID = TagStore.shared.tag(id: id)?.parentID {
+        openTag(parentID)
+      }
+    }
   }
   @objc func breadcrumbLeft() {
     up()
   }
   @objc func breadcrumbRight() {
-    let trail = tabs[tabIndex].breadcrumbTrail
-    if let next = BreadcrumbTrail.nextSegment(from: url, along: trail) {
-      if let deeper = BreadcrumbTrail.nextSegment(from: next, along: trail) {
-        setPendingSelection([deeper])
+    switch target {
+    case .folder(let current):
+      let trail = tabs[tabIndex].breadcrumbTrail
+      if let next = BreadcrumbTrail.nextSegment(from: current, along: trail) {
+        if let deeper = BreadcrumbTrail.nextSegment(from: next, along: trail) {
+          setPendingSelection([deeper])
+        }
+        navigate(next)
+      } else if selection.count == 1, let folder = selection.first, folder.isDirectory {
+        navigate(folder.url)
       }
-      navigate(next)
-    } else if selection.count == 1, let folder = selection.first, folder.isDirectory {
-      navigate(folder.url)
+    case .tag(let id):
+      if let nextTag = nextTagInTrail(from: id) {
+        openTag(nextTag)
+      } else if selection.count == 1, let folder = selection.first, folder.isDirectory {
+        navigate(folder.url)
+      }
     }
   }
   func updateBreadcrumb() {
+    if case .tag(let tagID) = target {
+      let store = TagStore.shared
+      let displayTrailID = tabs[tabIndex].tagTrail ?? tagID
+      let chain = store.lineage(of: displayTrailID)
+      let currentChain = store.lineage(of: tagID)
+      let useTrail = breadcrumb.pathStyle == .standard && chain.contains(where: { $0.id == tagID })
+      let shown = useTrail ? chain : currentChain
+      breadcrumbTagIDs = shown.map(\.id)
+      let currentIndex = shown.firstIndex(where: { $0.id == tagID }) ?? (shown.count - 1)
+      let items: [NSPathControlItem] = shown.enumerated().map { index, tag in
+        let item = TagPathControlItem()
+        item.tagID = tag.id
+        item.title = tag.name
+        item.image = tag.color.dotImage(diameter: 10)
+        let weight: NSFont.Weight = index == currentIndex ? .semibold : .regular
+        let color: NSColor =
+          index == currentIndex ? .labelColor
+          : index < currentIndex ? .secondaryLabelColor
+          : .tertiaryLabelColor
+        item.attributedTitle = NSAttributedString(
+          string: tag.name,
+          attributes: [.font: NSFont.systemFont(ofSize: 12, weight: weight), .foregroundColor: color])
+        return item
+      }
+      breadcrumb.pathItems = items
+      breadcrumb.toolTip = store.fullPathName(of: tagID) + L("\n⌘Lでパスを編集 ・ ⌥←／⌥→でパンくず移動")
+      return
+    }
+    breadcrumbTagIDs = []
     let folder = BreadcrumbTrail.normalize(url)
     let trail = BreadcrumbTrail.normalize(tabs[tabIndex].breadcrumbTrail)
     breadcrumb.toolTip = folder.path + L("\n⌘Lでパスを編集 ・ ⌥←／⌥→でパンくず移動")
@@ -1127,7 +1342,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   }
   func openLocation(_ location: OpenLocation) {
     _ = view
-    if let index = tabs.firstIndex(where: { $0.url.standardizedFileURL.path == location.folder.path }) { tabIndex = index }
+    if let index = tabs.firstIndex(where: { !$0.isTag && $0.url.standardizedFileURL.path == location.folder.path }) { tabIndex = index }
     else { tabs.append(BrowserTab(url: location.folder)); tabIndex = tabs.count - 1 }
     if !location.selection.isEmpty {
       kindFilter = .all
@@ -1165,10 +1380,19 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     }
   }
   @objc func breadcrumbClicked() {
-    if let path = breadcrumb.clickedPathItem?.url {
-      navigate(path)
-      view.window?.makeFirstResponder(fileView)
+    guard let clicked = breadcrumb.clickedPathItem else { return }
+    if isShowingTag {
+      if let tagID = (clicked as? TagPathControlItem)?.tagID {
+        openTag(tagID)
+      } else if let index = breadcrumb.pathItems.firstIndex(where: { $0 === clicked })
+        ?? breadcrumb.pathItems.firstIndex(where: { $0.title == clicked.title }),
+        breadcrumbTagIDs.indices.contains(index) {
+        openTag(breadcrumbTagIDs[index])
+      }
+    } else if let clickedURL = clicked.url {
+      navigate(clickedURL)
     }
+    view.window?.makeFirstResponder(fileView)
   }
   @objc func copyFolderPath() {
     owner?.activate(self)
@@ -1204,6 +1428,44 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     watchRefreshTask = nil
     pendingWatchRefresh = false
     loadTask?.cancel()
+    if case .tag(let tagID) = target {
+      monitorTask?.cancel()
+      snapshotFolder = nil
+      searchTask?.cancel()
+      revision += 1
+      let token = revision
+      updateBreadcrumb()
+      updateActionButtons()
+      backButton.isEnabled = tabs[tabIndex].index > 0
+      forwardButton.isEnabled = tabs[tabIndex].index + 1 < tabs[tabIndex].history.count
+      listingLoading = true
+      backgroundRefreshing = false
+      activity.startAnimation(nil)
+      emptyOverlay.isHidden = true
+      footer.stringValue = L("読み込み中…")
+      let taggedPaths = TagStore.shared.paths(matching: tagID)
+      loadTask = Task { [weak self] in
+        guard let self else { return }
+        do {
+          let snapshot = try await DirectoryService().taggedEntries(forPaths: taggedPaths)
+          guard !Task.isCancelled && token == revision else { return }
+          missingTaggedCount = snapshot.missingPaths.count
+          finishWatchRefresh()
+          allEntries = snapshot.entries
+          applyFilter()
+        } catch {
+          guard !Task.isCancelled && token == revision else { return }
+          finishWatchRefresh()
+          allEntries = []
+          rows = []
+          reloadFileViews()
+          footer.stringValue = errorText(error)
+        }
+      }
+      return
+    }
+    missingTaggedCount = 0
+    updateActionButtons()
     let folder = url
     let hidden = showHidden
     let quiet = background && snapshotFolder == folder && snapshotShowHidden == hidden
@@ -1316,9 +1578,10 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
         }
         let isFiltered = !query.isEmpty || kind != .all
         emptyIcon.image = NSImage(
-          systemSymbolName: isFiltered ? "line.3.horizontal.decrease.circle" : "folder",
+          systemSymbolName: isFiltered ? "line.3.horizontal.decrease.circle" : (isShowingTag ? "tag" : "folder"),
           accessibilityDescription: nil)
-        emptyLabel.stringValue = isFiltered ? L("一致する項目がありません") : L("このフォルダは空です")
+        emptyLabel.stringValue = isFiltered ? L("一致する項目がありません")
+          : (isShowingTag ? L("このタグに項目がありません") : L("このフォルダは空です"))
         clearFilterButton.isHidden = !isFiltered
         emptyOverlay.isHidden = !rows.isEmpty
         updateFooter()
@@ -1334,14 +1597,53 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     let countText = isFiltered && rows.count != allEntries.count
       ? L("%@ / %@項目", rows.count.formatted(), allEntries.count.formatted())
       : L("%@項目", rows.count.formatted())
+    let tagSuffix: String
+    if let tagID = activeTagID, let tag = TagStore.shared.tag(id: tagID) {
+      let missing = missingTaggedCount > 0 ? L(" ・ %@件見つかりません", String(missingTaggedCount)) : ""
+      tagSuffix = " · " + L("タグ: %@", tag.name) + missing
+    } else {
+      tagSuffix = ""
+    }
     footer.stringValue =
       countText
       + (items.isEmpty
         ? ""
         : L(" ・ %@選択 ・ %@", String(items.count), ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)))
-      + (showHidden ? L(" ・ 隠し項目表示") : "")
+      + (showHidden && !isShowingTag ? L(" ・ 隠し項目表示") : "")
       + (kindFilter == .all ? "" : " · " + L(kindFilter.title))
+      + tagSuffix
     footer.toolTip = footer.stringValue
+  }
+  func handleTagsChanged() {
+    guard isViewLoaded else { return }
+    if let tagID = activeTagID {
+      if TagStore.shared.tag(id: tagID) == nil {
+        navigate(tabs[tabIndex].lastFolderURL)
+        return
+      }
+      rebuildTabs()
+      reload()
+      return
+    }
+    if tabs.contains(where: { $0.activeTagID != nil }) { rebuildTabs() }
+    refreshVisibleTagDots()
+  }
+  private func refreshVisibleTagDots() {
+    let store = TagStore.shared
+    table.enumerateAvailableRowViews { [weak self] rowView, row in
+      guard let self, self.rows.indices.contains(row) else { return }
+      let entry = self.rows[row]
+      let itemTags = store.tags(forPath: entry.url.path)
+      for cell in rowView.subviews.compactMap({ $0 as? NameTableCellView }) {
+        cell.tagDots.colors = itemTags.map(\.color)
+        cell.toolTip = itemTags.isEmpty
+          ? entry.url.path
+          : entry.url.path + "\n" + itemTags.map { store.fullPathName(of: $0.id) }.joined(separator: ", ")
+      }
+    }
+    for item in grid.visibleItems() {
+      (item as? FileTile)?.refreshTags()
+    }
   }
   func tableView(
     _ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]
@@ -1364,12 +1666,14 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     cell.textField?.font = id.rawValue == "name" ? .systemFont(ofSize: nameSize)
       : monospaced ? .monospacedDigitSystemFont(ofSize: detailSize, weight: .regular)
       : .systemFont(ofSize: detailSize)
+    let itemTags = id.rawValue == "name" ? TagStore.shared.tags(forPath: e.url.path) : []
     switch id.rawValue {
     case "name":
       cell.textField?.stringValue = e.name
       if let nameCell = cell as? NameTableCellView {
         let iconSize: CGFloat = table.rowHeight < 30 ? 16 : table.rowHeight > 30 ? 26 : 20
         nameCell.setIconSize(iconSize)
+        nameCell.tagDots.colors = itemTags.map(\.color)
       }
       (cell.imageView as? ThumbnailImageView)?.configure(e)
     case "size":
@@ -1383,6 +1687,9 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     }
     if id.rawValue == "created" || id.rawValue == "modified" {
       cell.toolTip = "\(id.rawValue == "created" ? L("作成日時") : L("更新日時")): \(cell.textField?.stringValue ?? "—")\n\(e.url.path)"
+    } else if !itemTags.isEmpty {
+      let names = itemTags.map { TagStore.shared.fullPathName(of: $0.id) }.joined(separator: ", ")
+      cell.toolTip = e.url.path + "\n" + names
     } else { cell.toolTip = e.url.path }
     return cell
   }
@@ -1416,12 +1723,21 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       let height = icon.heightAnchor.constraint(equalToConstant: 20)
       nameCell.iconWidth = width
       nameCell.iconHeight = height
+      let dots = nameCell.tagDots
+      dots.translatesAutoresizingMaskIntoConstraints = false
+      dots.setContentHuggingPriority(.required, for: .horizontal)
+      dots.setContentCompressionResistancePriority(.required, for: .horizontal)
+      cell.addSubview(dots)
       NSLayoutConstraint.activate([
         icon.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2),
         width,
         height,
         icon.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
         label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 6),
+        dots.leadingAnchor.constraint(greaterThanOrEqualTo: label.trailingAnchor, constant: 4),
+        dots.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -4),
+        dots.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+        label.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
       ])
     } else {
       label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2).isActive = true
@@ -1430,11 +1746,11 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
         label.alignment = .right
         label.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
       } else { label.font = .systemFont(ofSize: 12) }
+      NSLayoutConstraint.activate([
+        label.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -4),
+        label.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+      ])
     }
-    NSLayoutConstraint.activate([
-      label.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -4),
-      label.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-    ])
     return cell
   }
   func tableViewSelectionDidChange(_ notification: Notification) {
@@ -1474,12 +1790,22 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   { rows[row].url as NSURL }
   func shouldAcceptDrop(_ urls: [URL], into target: URL) -> Bool {
     guard owner?.busy != true, !urls.isEmpty else { return false }
+    if isShowingTag { return true }
     let destinationPath = target.standardizedFileURL.path
     // Refuse drops where any source is the destination itself or every item already lives in destination.
     let standardized = urls.map(\.standardizedFileURL)
     if standardized.contains(where: { $0.path == destinationPath }) { return false }
     if standardized.allSatisfy({ $0.deletingLastPathComponent().path == destinationPath }) { return false }
     return true
+  }
+  private func assignDroppedURLs(_ urls: [URL], toTag tagID: UUID) {
+    guard let tag = TagStore.shared.tag(id: tagID) else { return }
+    let added = TagStore.shared.assign(tagID: tagID, to: urls.map(\.path))
+    if added > 0 {
+      owner?.status(L("タグ「%@」を%@項目に付与しました", tag.name, String(added)))
+    } else {
+      owner?.status(L("選択項目にはすでにタグ「%@」が付与されています", tag.name))
+    }
   }
   func tableView(
     _ tableView: NSTableView, validateDrop info: any NSDraggingInfo, proposedRow row: Int,
@@ -1488,6 +1814,10 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     guard let urls = info.draggingPasteboard.readObjects(
       forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty
     else { return [] }
+    if isShowingTag {
+      tableView.setDropRow(-1, dropOperation: .above)
+      return owner?.busy == true ? [] : .copy
+    }
     if dropOperation == .on, rows.indices.contains(row), rows[row].isDirectory {
       return shouldAcceptDrop(urls, into: rows[row].url) ? .copy : []
     }
@@ -1502,6 +1832,11 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       let urls = info.draggingPasteboard.readObjects(
         forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty
     else { return false }
+    if let tagID = activeTagID {
+      owner?.activate(self)
+      assignDroppedURLs(urls, toTag: tagID)
+      return true
+    }
     let destination =
       (dropOperation == .on && rows.indices.contains(row) && rows[row].isDirectory)
       ? rows[row].url : url
@@ -1616,7 +1951,12 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   }
 }
 
+@MainActor private final class TagPathControlItem: NSPathControlItem {
+  var tagID: UUID?
+}
+
 @MainActor private final class NameTableCellView: NSTableCellView {
+  let tagDots = TagDotsView()
   var iconWidth: NSLayoutConstraint?
   var iconHeight: NSLayoutConstraint?
   func setIconSize(_ size: CGFloat) {

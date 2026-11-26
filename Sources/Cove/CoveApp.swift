@@ -104,6 +104,12 @@ import Carbon
       file, L("開く"), #selector(BrowserWindowController.openSelected(_:)),
       String(UnicodeScalar(NSDownArrowFunctionKey)!), .command)
     add(file, L("新規フォルダ…"), #selector(BrowserWindowController.newFolder(_:)), "n", [.command, .shift])
+    add(file, L("新しいタグを作成…"), #selector(BrowserWindowController.newTag(_:)), "t", [.command, .control])
+    let fileTagItem = NSMenuItem(title: L("タグ"), action: nil, keyEquivalent: "")
+    let fileTagMenu = NSMenu(title: L("タグ"))
+    fileTagMenu.delegate = browser.fileTagMenuDelegate
+    fileTagItem.submenu = fileTagMenu
+    file.addItem(fileTagItem)
     file.addItem(.separator())
     add(file, L("新規タブ"), #selector(BrowserWindowController.newTab(_:)), "t")
     add(file, L("タブを閉じる"), #selector(BrowserWindowController.closeTab(_:)), "w")
