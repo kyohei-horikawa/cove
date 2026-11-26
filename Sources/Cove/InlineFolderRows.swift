@@ -18,6 +18,27 @@ struct InlineFolderRows {
   var depths: [URL: Int] = [:]
   var listings: [URL: InlineFolderListing] = [:]
 
+  mutating func retainMatches(_ kind: FileKindFilter) throws -> Int {
+    var parents: Set<String> = []
+    var matchingCount = 0
+    var retained: [FileEntry] = []
+    for entry in entries.reversed() {
+      try Task.checkCancellation()
+      let matches = kind.includes(entry)
+      if matches { matchingCount += 1 }
+      guard matches || parents.contains(entry.url.path) else {
+        depths.removeValue(forKey: entry.url)
+        continue
+      }
+      retained.append(entry)
+      if depths[entry.url] != nil {
+        parents.insert(entry.url.deletingLastPathComponent().path)
+      }
+    }
+    entries = retained.reversed()
+    return matchingCount
+  }
+
   static func build(
     roots: [FileEntry], rootFolder: URL, expanded: Set<URL>, cached: [URL: InlineFolderListing],
     service: DirectoryService, includingHidden: Bool, sortKey: String?, ascending: Bool,

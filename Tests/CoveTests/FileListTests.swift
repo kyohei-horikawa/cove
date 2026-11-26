@@ -160,3 +160,60 @@ import Testing
   #expect(pane.url.path == root.path)
   #expect(other.rows.map(\.name) == branch)
 }
+
+@Test @MainActor func fileListKindFilterUsesExpandedBranchesAndRetainsTheirState() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+  let nested = root.appendingPathComponent("Photos/Set", isDirectory: true)
+  let unopened = root.appendingPathComponent("Photos/Unopened", isDirectory: true)
+  let fm = FileManager.default
+  try fm.createDirectory(at: nested, withIntermediateDirectories: true)
+  defer { try? fm.removeItem(at: root) }
+  try fm.createDirectory(at: unopened, withIntermediateDirectories: true)
+  try Data().write(to: nested.appendingPathComponent("raw.ARW"))
+  try Data().write(to: nested.appendingPathComponent("preview.jpg"))
+  try Data().write(to: unopened.appendingPathComponent("unseen.ARW"))
+
+  let pane = PaneController(number: 1, saved: nil, initial: root)
+  pane.loadViewIfNeeded()
+  defer { pane.teardown() }
+  pane.reload()
+
+  func waitForRows(_ expected: [String]) async throws {
+    for _ in 0..<100 where pane.rows.map(\.name) != expected {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    try #require(pane.rows.map(\.name) == expected)
+  }
+  try await waitForRows(["Photos"])
+  for row in 0...1 {
+    pane.table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+    #expect(pane.table.navigateDisclosure?(true) == true)
+    if row == 0 { try await waitForRows(["Photos", "Set", "Unopened"]) }
+  }
+  let allRows = ["Photos", "Set", "preview.jpg", "raw.ARW", "Unopened"]
+  try await waitForRows(allRows)
+  pane.table.selectRowIndexes(IndexSet(integer: 3), byExtendingSelection: false)
+
+  pane.setKindFilter(.raw)
+  try await waitForRows(["Photos", "Set", "raw.ARW"])
+  #expect(pane.selection.map(\.name) == ["raw.ARW"])
+  #expect(pane.table.navigateDisclosure?(false) == true)
+  #expect(pane.selection.map(\.name) == ["Set"])
+  pane.setKindFilter(.all)
+  try await waitForRows(allRows)
+  #expect(pane.selection.map(\.name) == ["Set"])
+
+  pane.setKindFilter(.videos)
+  try await waitForRows([])
+  #expect(!pane.emptyOverlay.isHidden)
+  #expect(pane.selection.isEmpty)
+  pane.setKindFilter(.jpeg)
+  try await waitForRows(["Photos", "Set", "preview.jpg"])
+  pane.setKindFilter(.all)
+  try await waitForRows(allRows)
+  #expect(pane.selection.isEmpty)
+
+  pane.setViewMode(.tiles)
+  pane.setKindFilter(.raw)
+  try await waitForRows([])
+}

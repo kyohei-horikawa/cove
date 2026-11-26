@@ -247,9 +247,10 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   }
   private var childListings: [URL: InlineFolderListing] = [:]
   private var rowDepths: [URL: Int] = [:]
+  private var inlineKindFilterCounts: (matches: Int, total: Int)?
   private var requestedDisclosure: URL?
   private var showsFolderDisclosure: Bool {
-    viewMode == .list && !isVirtualLocation && search.stringValue.isEmpty && kindFilter == .all
+    viewMode == .list && !isVirtualLocation && search.stringValue.isEmpty
   }
   var revision = 0
   var filterRevision = 0
@@ -2471,7 +2472,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       }
       guard let self else { return }
       do {
-        let filtered = try await service.filtered(in: entries, query: query, kind: kind)
+        let filtered = showTree ? entries : try await service.filtered(in: entries, query: query, kind: kind)
         let sorted: [FileEntry]
         if let sortKey, !(sortKey == "name" && ascending) {
           sorted = try await service.sorted(
@@ -2479,10 +2480,16 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
         } else {
           sorted = filtered
         }
-        let tree = try await InlineFolderRows.build(
+        var tree = try await InlineFolderRows.build(
           roots: sorted, rootFolder: rootFolder, expanded: expanded, cached: cached, service: service,
           includingHidden: hidden, sortKey: sortKey, ascending: ascending, folderSizes: sizesForSort)
+        var counts: (matches: Int, total: Int)?
+        if showTree, kind != .all {
+          let total = tree.entries.count
+          counts = (try tree.retainMatches(kind), total)
+        }
         guard !Task.isCancelled && token == filterRevision else { return }
+        inlineKindFilterCounts = counts
         if showTree {
           expandedFolders = Set(tree.listings.keys)
           childListings = tree.listings
@@ -2541,9 +2548,11 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       return total + item.size
     }
     let isFiltered = !search.stringValue.isEmpty || kindFilter != .all
-    let countText = isFiltered && rows.count != allEntries.count
-      ? L("%@ / %@項目", rows.count.formatted(), allEntries.count.formatted())
-      : L("%@項目", rows.count.formatted())
+    let matches = inlineKindFilterCounts?.matches ?? rows.count
+    let total = inlineKindFilterCounts?.total ?? allEntries.count
+    let countText = isFiltered && matches != total
+      ? L("%@ / %@項目", matches.formatted(), total.formatted())
+      : L("%@項目", matches.formatted())
     let tagSuffix: String
     if let tagID = activeTagID, let tag = TagStore.shared.tag(id: tagID) {
       let missing = missingTaggedCount > 0 ? L(" ・ %@件見つかりません", String(missingTaggedCount)) : ""
@@ -2629,6 +2638,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     expandedFolders.removeAll()
     childListings.removeAll()
     rowDepths.removeAll()
+    inlineKindFilterCounts = nil
     requestedDisclosure = nil
   }
   func canRevealListedItem(_ item: URL) -> Bool {
