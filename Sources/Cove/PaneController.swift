@@ -1,5 +1,6 @@
 import AppKit
 import CoveCore
+import os
 
 enum PaneTarget: Equatable {
   case folder(URL)
@@ -215,8 +216,41 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     let indices = viewMode == .list ? Array(table.selectedRowIndexes) : grid.selectionIndexPaths.map(\.item).sorted()
     return indices.compactMap { rows.indices.contains($0) ? rows[$0] : nil }
   }
+  var trashSelectionURLs: [URL] {
+    let selected = selection
+    guard !rowDepths.isEmpty else { return selected.map(\.url) }
+    let selectedFolders = Set(selected.filter(\.isDirectory).map { $0.url.path })
+    // Moving a selected parent to Trash already moves any selected rows below it.
+    return selected.compactMap { entry in
+      let depth = rowDepths[entry.url] ?? 0
+      var parent = entry.url
+      for _ in 0..<depth {
+        parent.deleteLastPathComponent()
+        if selectedFolders.contains(parent.path) { return nil }
+      }
+      return entry.url
+    }
+  }
   var allEntries: [FileEntry] = []
   var rows: [FileEntry] = []
+  private let watchedChildFolders = OSAllocatedUnfairLock(initialState: Set<String>())
+  private var expandedFolders: Set<URL> = [] {
+    didSet {
+      guard oldValue != expandedFolders else { return }
+      let root = url.standardizedFileURL.path
+      let prefix = root == "/" ? "/" : root + "/"
+      let relative = Set(expandedFolders.compactMap { folder in
+        folder.path.hasPrefix(prefix) ? String(folder.path.dropFirst(prefix.count)) : nil
+      })
+      watchedChildFolders.withLock { $0 = relative }
+    }
+  }
+  private var childListings: [URL: InlineFolderListing] = [:]
+  private var rowDepths: [URL: Int] = [:]
+  private var requestedDisclosure: URL?
+  private var showsFolderDisclosure: Bool {
+    viewMode == .list && !isVirtualLocation && search.stringValue.isEmpty && kindFilter == .all
+  }
   var revision = 0
   var filterRevision = 0
   private var listingLoading = false
@@ -382,7 +416,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     scroll.borderType = .noBorder
     scroll.contentView.menu = makeBackgroundMenu()
     table.headerView = NSTableHeaderView()
-    table.usesAlternatingRowBackgroundColors = false
+    table.usesAlternatingRowBackgroundColors = true
     table.style = .inset
     table.rowHeight = 24
     table.intercellSpacing = NSSize(width: 12, height: 2)
@@ -412,6 +446,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     table.preview = { [weak self] in self?.owner?.quickLook(nil) }
     table.renameItem = { [weak self] in self?.owner?.renameSelected(nil) }
     table.openItem = { [weak self] in self?.openSelected() }
+    table.navigateDisclosure = { [weak self] expand in self?.navigateDisclosure(expand: expand) ?? false }
     table.copyFiles = { [weak self] in self?.copyToPasteboard() }
     table.pasteFiles = { [weak self] in self?.owner?.pasteFiles(nil) }
     table.undoFiles = { [weak self] in self?.owner?.undoOperation(nil) }
@@ -726,7 +761,12 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     guard mode != viewMode else { return }
     let selected = Set(selection.map(\.url))
     suspendVisibleThumbnails()
+    if mode == .tiles {
+      rows.removeAll { rowDepths[$0.url] != nil }
+      resetDisclosure()
+    }
     viewMode = mode
+    applyFilter()
     viewModeControl.selectedSegment = mode == .list ? 0 : 1
     contentScroll.hasHorizontalScroller = mode == .list
     contentScroll.documentView = fileView
@@ -1382,8 +1422,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     search.stringValue = ""
     setLocationMode(.breadcrumb)
     if hadLocationFocus { view.window?.makeFirstResponder(fileView) }
-    allEntries = []
-    rows = []
+    clearFileRows()
     reloadFileViews()
     rebuildTabs()
     reload()
@@ -1414,8 +1453,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     search.stringValue = ""
     setLocationMode(.breadcrumb)
     if hadLocationFocus { view.window?.makeFirstResponder(fileView) }
-    allEntries = []
-    rows = []
+    clearFileRows()
     reloadFileViews()
     rebuildTabs()
     reload()
@@ -1534,8 +1572,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     search.stringValue = ""
     setLocationMode(.breadcrumb)
     if hadLocationFocus { view.window?.makeFirstResponder(fileView) }
-    allEntries = []
-    rows = []
+    clearFileRows()
     reloadFileViews()
     rebuildTabs()
     reload()
@@ -1560,8 +1597,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     search.stringValue = ""
     setLocationMode(.breadcrumb)
     if hadLocationFocus { view.window?.makeFirstResponder(fileView) }
-    allEntries = []
-    rows = []
+    clearFileRows()
     reloadFileViews()
     rebuildTabs()
     reload()
@@ -2000,7 +2036,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       return
     }
 
-    let validPaths = Set(allEntries.map(\.url.path))
+    let validPaths = Set(allEntries.map(\.url.path)).union(rowDepths.keys.map(\.path))
     folderSizeResolved = folderSizeResolved.filter { validPaths.contains($0.key) }
 
     var visibleIndices = IndexSet()
@@ -2214,8 +2250,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
           finishWatchRefresh()
           if snapshot.permissionDenied {
             stopMonitoring()
-            allEntries = []
-            rows = []
+            clearFileRows()
             reloadFileViews()
             emptyIcon.image = NSImage(systemSymbolName: "lock.shield", accessibilityDescription: nil)
             emptyLabel.stringValue = L("ゴミ箱を表示するには、システム設定の「フルディスクアクセス」左下の「＋」からCove.appを追加して許可し、再起動してください。")
@@ -2261,8 +2296,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
           guard !Task.isCancelled && token == revision else { return }
           stopMonitoring()
           finishWatchRefresh()
-          allEntries = []
-          rows = []
+          clearFileRows()
           reloadFileViews()
           emptyIcon.image = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: nil)
           emptyLabel.stringValue = L("ゴミ箱を読み込めません")
@@ -2307,8 +2341,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
         } catch {
           guard !Task.isCancelled && token == revision else { return }
           finishWatchRefresh()
-          allEntries = []
-          rows = []
+          clearFileRows()
           reloadFileViews()
           footer.stringValue = errorText(error)
         }
@@ -2342,9 +2375,10 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     }
     monitorTask?.cancel()
     let monitor = monitor
+    let watchedChildFolders = watchedChildFolders
     monitorTask = Task { [weak self] in
       do {
-        try await monitor.watch(folder) { [weak self] in
+        try await monitor.watch(folder, expandedRelativePaths: { watchedChildFolders.withLock { $0 } }) { [weak self] in
           Task { @MainActor [weak self] in
             guard let self, case .folder(let current) = self.target, current == folder else { return }
             self.scheduleWatchRefresh()
@@ -2366,22 +2400,28 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
           entries = try await service.entries(at: folder, includingHidden: hidden)
         }
         guard !Task.isCancelled && token == revision else { return }
+        if !expandedFolders.isEmpty {
+          await FolderSizeService.shared.invalidate(affecting: [folder])
+          guard !Task.isCancelled && token == revision else { return }
+          clearFolderSizeCache()
+        } else if quiet, entries != nil {
+          Task { await FolderSizeService.shared.invalidate(affecting: [folder]) }
+        }
         snapshotFolder = folder
         snapshotShowHidden = hidden
         finishWatchRefresh()
-        if let entries {
-          if quiet {
-            Task { await FolderSizeService.shared.invalidate(affecting: [folder]) }
-          }
-          allEntries = entries
+        if let entries { allEntries = entries }
+        childListings.removeAll()
+        if entries != nil || !expandedFolders.isEmpty {
           applyFilter()
-        } else { updateFooter() }
+        } else {
+          updateFooter()
+        }
       } catch {
         guard !Task.isCancelled && token == revision else { return }
         snapshotFolder = nil
         finishWatchRefresh()
-        allEntries = []
-        rows = []
+        clearFileRows()
         reloadFileViews()
         let trashDenied = DirectoryService.isPathInTrash(folder) && DirectoryService.isTrashPermissionError(error)
         emptyIcon.image = NSImage(
@@ -2418,6 +2458,11 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     let kind = kindFilter
     let sortKey = table.sortDescriptors.first?.key
     let ascending = table.sortDescriptors.first?.ascending ?? true
+    let showTree = showsFolderDisclosure
+    let expanded = showTree ? expandedFolders : []
+    let cached = childListings
+    let rootFolder = url
+    let hidden = showHidden
     let sizesForSort: [String: Int64] = StateStore.shared.state.showsFolderSizes
       ? folderSizeResults.mapValues(\.bytes) : [:]
     searchTask = Task { [weak self] in
@@ -2434,12 +2479,24 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
         } else {
           sorted = filtered
         }
+        let tree = try await InlineFolderRows.build(
+          roots: sorted, rootFolder: rootFolder, expanded: expanded, cached: cached, service: service,
+          includingHidden: hidden, sortKey: sortKey, ascending: ascending, folderSizes: sizesForSort)
         guard !Task.isCancelled && token == filterRevision else { return }
+        if showTree {
+          expandedFolders = Set(tree.listings.keys)
+          childListings = tree.listings
+          if let folder = requestedDisclosure, let listing = tree.listings[folder] {
+            if let status = listing.statusKey { owner?.status(folder.lastPathComponent + " · " + L(status)) }
+            requestedDisclosure = nil
+          }
+        }
         let stillInitialLoading = listingLoading && !backgroundRefreshing
         let reveal = !stillInitialLoading && pendingSessionSelection != nil
         let selected = stillInitialLoading ? Set(selection.map(\.url)) : (pendingSessionSelection ?? Set(selection.map(\.url)))
         if !stillInitialLoading { pendingSessionSelection = nil }
-        rows = sorted
+        rows = tree.entries
+        rowDepths = tree.depths
         reloadFileViews(preserving: selected)
         if reveal, let index = rows.firstIndex(where: { selected.contains($0.url) }) {
           scrollToRow(index)
@@ -2522,8 +2579,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     if activeTargetChanged {
       search.stringValue = ""
       setLocationMode(.breadcrumb)
-      allEntries = []
-      rows = []
+      clearFileRows()
       reloadFileViews()
       rebuildTabs()
       if isVisible { reload() } else { stopMonitoring() }
@@ -2563,6 +2619,97 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       (item as? FileTile)?.refreshTags()
     }
   }
+  private func clearFileRows() {
+    searchTask?.cancel()
+    allEntries = []
+    rows = []
+    resetDisclosure()
+  }
+  private func resetDisclosure() {
+    expandedFolders.removeAll()
+    childListings.removeAll()
+    rowDepths.removeAll()
+    requestedDisclosure = nil
+  }
+  func canRevealListedItem(_ item: URL) -> Bool {
+    let parent = item.deletingLastPathComponent().path
+    return parent == url.standardizedFileURL.path
+      || (showsFolderDisclosure && expandedFolders.contains { $0.path == parent })
+  }
+  private func selectListedRow(_ index: Int) {
+    table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
+    table.scrollRowToVisible(index)
+  }
+  private func navigateDisclosure(expand: Bool) -> Bool {
+    guard showsFolderDisclosure, table.selectedRowIndexes.count == 1,
+          rows.indices.contains(table.selectedRow) else { return false }
+    let index = table.selectedRow
+    let entry = rows[index]
+    let depth = rowDepths[entry.url] ?? 0
+    if expand {
+      guard entry.isDirectory, !entry.isSymbolicLink else { return false }
+      if !expandedFolders.contains(entry.url) {
+        toggleDisclosure(entry.url)
+      } else if rows.indices.contains(index + 1), rowDepths[rows[index + 1].url] == depth + 1 {
+        selectListedRow(index + 1)
+      }
+    } else if expandedFolders.contains(entry.url) {
+      toggleDisclosure(entry.url)
+    } else {
+      let parentPath = entry.url.deletingLastPathComponent().path
+      guard depth > 0, let parent = rows[..<index].lastIndex(where: { $0.url.path == parentPath }) else { return false }
+      selectListedRow(parent)
+    }
+    return true
+  }
+  private func toggleDisclosure(_ folder: URL) {
+    guard showsFolderDisclosure, !folderIsEjecting,
+          let index = rows.firstIndex(where: { $0.url == folder && $0.isDirectory && !$0.isSymbolicLink }) else { return }
+    view.window?.makeFirstResponder(table)
+    if expandedFolders.remove(folder) != nil {
+      let prefix = folder.path + "/"
+      expandedFolders = expandedFolders.filter { !$0.path.hasPrefix(prefix) }
+      childListings = childListings.filter { $0.key != folder && !$0.key.path.hasPrefix(prefix) }
+      requestedDisclosure = nil
+      let end = rows[(index + 1)...].firstIndex { (rowDepths[$0.url] ?? 0) <= (rowDepths[folder] ?? 0) } ?? rows.endIndex
+      if index + 1 < end {
+        var selected = Set(selection.map(\.url))
+        let selectedCount = selected.count
+        for row in rows[(index + 1)..<end] {
+          selected.remove(row.url)
+          rowDepths.removeValue(forKey: row.url)
+        }
+        if selected.count < selectedCount { selected.insert(folder) }
+        rows.removeSubrange((index + 1)..<end)
+        reloadFileViews(preserving: selected)
+        updateFooter()
+        owner?.selectionChanged(self)
+      }
+    } else {
+      expandedFolders.insert(folder)
+      requestedDisclosure = folder
+    }
+    if let column = table.tableColumns.firstIndex(where: { $0.identifier.rawValue == "name" }),
+       let cell = table.view(atColumn: column, row: index, makeIfNecessary: false) as? NameTableCellView {
+      configureDisclosure(cell, entry: rows[index])
+    }
+    applyFilter()
+  }
+  private func configureDisclosure(_ cell: NameTableCellView, entry: FileEntry) {
+    let expandable = showsFolderDisclosure && entry.isDirectory && !entry.isSymbolicLink
+    let expanded = expandable && expandedFolders.contains(entry.url)
+    let label = expanded ? L("フォルダを閉じる: %@", entry.name) : L("フォルダを展開: %@", entry.name)
+    let loading = expanded && childListings[entry.url] == nil
+    let status = loading ? "読み込み中…" : expanded ? childListings[entry.url]?.statusKey : nil
+    cell.disclosureInset?.constant = showsFolderDisclosure ? CGFloat(2 + min(rowDepths[entry.url] ?? 0, 5) * 12) : -14
+    cell.disclosure.isHidden = !expandable
+    let symbol = loading ? "ellipsis" : expanded ? "chevron.down" : "chevron.right"
+    cell.disclosure.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+    cell.disclosure.setAccessibilityLabel(label)
+    cell.disclosure.toolTip = status.map { L($0) } ?? label
+    cell.disclosure.setAccessibilityHelp(cell.disclosure.toolTip)
+    cell.toggleDisclosure = expandable ? { [weak self] in self?.toggleDisclosure(entry.url) } : nil
+  }
   func tableView(
     _ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]
   ) {
@@ -2595,6 +2742,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       if let nameCell = cell as? NameTableCellView {
         let iconSize: CGFloat = density < 30 ? 16 : density > 30 ? 26 : 20
         nameCell.setIconSize(iconSize)
+        configureDisclosure(nameCell, entry: e)
         nameCell.tagDots.colors = itemTags.map(\.color)
       }
       (cell.imageView as? ThumbnailImageView)?.configure(e)
@@ -2669,13 +2817,22 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       let height = icon.heightAnchor.constraint(equalToConstant: 20)
       nameCell.iconWidth = width
       nameCell.iconHeight = height
+      let disclosure = nameCell.disclosure
+      disclosure.translatesAutoresizingMaskIntoConstraints = false
+      cell.addSubview(disclosure)
+      let inset = disclosure.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2)
+      nameCell.disclosureInset = inset
       let dots = nameCell.tagDots
       dots.translatesAutoresizingMaskIntoConstraints = false
       dots.setContentHuggingPriority(.required, for: .horizontal)
       dots.setContentCompressionResistancePriority(.required, for: .horizontal)
       cell.addSubview(dots)
       NSLayoutConstraint.activate([
-        icon.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2),
+        inset,
+        disclosure.widthAnchor.constraint(equalToConstant: 16),
+        disclosure.heightAnchor.constraint(equalToConstant: 16),
+        disclosure.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+        icon.leadingAnchor.constraint(equalTo: disclosure.trailingAnchor),
         width,
         height,
         icon.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
@@ -2902,7 +3059,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     suspendVisibleThumbnails()
     searchTask?.cancel()
     filterRevision += 1
-    allEntries = []; rows = []
+    clearFileRows()
     tabs = restoredTabs
     tabIndex = restoredIndex
     closedTabs = []
@@ -2952,6 +3109,19 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
 
 @MainActor private final class NameTableCellView: NSTableCellView {
   let tagDots = TagDotsView()
+  let disclosure = NSButton()
+  var disclosureInset: NSLayoutConstraint?
+  var toggleDisclosure: (() -> Void)?
+  override init(frame frameRect: NSRect) {
+    super.init(frame: frameRect)
+    disclosure.isBordered = false
+    disclosure.imagePosition = .imageOnly
+    disclosure.symbolConfiguration = .init(pointSize: 9, weight: .semibold)
+    disclosure.target = self
+    disclosure.action = #selector(toggleFolder)
+  }
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+  @objc private func toggleFolder() { toggleDisclosure?() }
   var iconWidth: NSLayoutConstraint?
   var iconHeight: NSLayoutConstraint?
   func setIconSize(_ size: CGFloat) {
@@ -2966,12 +3136,15 @@ private actor PaneFolderMonitor {
   private var folder: URL?
   private var watcher: FolderWatcher?
 
-  func watch(_ url: URL, onChange: @escaping @Sendable () -> Void) throws {
+  func watch(
+    _ url: URL, expandedRelativePaths: @escaping @Sendable () -> Set<String> = { [] },
+    onChange: @escaping @Sendable () -> Void
+  ) throws {
     try Task.checkCancellation()
     if folder == url, watcher != nil { return }
     watcher = nil
     folder = nil
-    watcher = try FolderWatcher(url: url, onChange: onChange)
+    watcher = try FolderWatcher(url: url, expandedRelativePaths: expandedRelativePaths, onChange: onChange)
     folder = url
   }
 

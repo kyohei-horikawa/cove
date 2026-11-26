@@ -465,10 +465,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
             }
             if !matching.isEmpty { pane.setPendingSelection(Set(matching)) }
           } else {
-            let folderPath = pane.url.standardizedFileURL.path
             let matching = revealed.compactMap { url -> URL? in
               let std = url.standardizedFileURL
-              guard std.deletingLastPathComponent().path == folderPath else { return nil }
+              guard pane.canRevealListedItem(std) else { return nil }
               return URL(fileURLWithPath: std.path)
             }
             if !matching.isEmpty { pane.setPendingSelection(Set(matching)) }
@@ -557,7 +556,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     trashSelection(requiresConfirmation: false)
   }
   private func trashSelection(requiresConfirmation: Bool) {
-    let urls = activePane.selection.map(\.url)
+    let urls = activePane.trashSelectionURLs
     guard !busy, !urls.isEmpty, !activePane.isShowingTrash,
           !urls.contains(where: { DirectoryService.isPathInTrash($0) }) else { return }
     trashURLs(urls, requiresConfirmation: requiresConfirmation)

@@ -21,6 +21,21 @@ struct DirectoryEventScope: Sendable {
     guard normalized != "/", let slash = normalized.lastIndex(of: "/") else { return "/" }
     return slash == normalized.startIndex ? "/" : String(normalized[..<slash])
   }
+  func affectsExpandedListing(
+    eventPath: String, flags: FSEventStreamEventFlags, expandedRelativePaths: Set<String>
+  ) -> Bool {
+    guard !expandedRelativePaths.isEmpty,
+          flags & FSEventStreamEventFlags(kFSEventStreamEventFlagHistoryDone) == 0 else { return false }
+    let prefix = path == "/" ? "/" : path + "/"
+    let event = Self.normalize(eventPath)
+    guard event.hasPrefix(prefix) else { return false }
+    let relative = String(event.dropFirst(prefix.count))
+    if expandedRelativePaths.contains(relative) { return true }
+    if let separator = relative.lastIndex(of: "/"),
+       expandedRelativePaths.contains(String(relative[..<separator])) { return true }
+    guard flags & FSEventStreamEventFlags(kFSEventStreamEventFlagMustScanSubDirs) != 0 else { return false }
+    return expandedRelativePaths.contains { $0.hasPrefix(relative + "/") }
+  }
   func affectsListing(eventPath: String, flags: FSEventStreamEventFlags) -> Bool {
     let lost = kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagKernelDropped
       | kFSEventStreamEventFlagEventIdsWrapped | kFSEventStreamEventFlagRootChanged
@@ -43,8 +58,11 @@ public final class FolderWatcher: @unchecked Sendable {
   private final class CallbackBox {
     let callback: @Sendable () -> Void
     let scope: DirectoryEventScope
-    init(path: String, callback: @escaping @Sendable () -> Void) {
+    let expandedRelativePaths: @Sendable () -> Set<String>
+    init(path: String, expandedRelativePaths: @escaping @Sendable () -> Set<String>,
+         callback: @escaping @Sendable () -> Void) {
       scope = DirectoryEventScope(path: path)
+      self.expandedRelativePaths = expandedRelativePaths
       self.callback = callback
     }
   }
@@ -63,9 +81,12 @@ public final class FolderWatcher: @unchecked Sendable {
     }
     return url.resolvingSymlinksInPath().standardizedFileURL.path
   }
-  public init(url: URL, onChange: @escaping @Sendable () -> Void) throws {
+  public init(
+    url: URL, expandedRelativePaths: @escaping @Sendable () -> Set<String> = { [] },
+    onChange: @escaping @Sendable () -> Void
+  ) throws {
     let path = Self.resolvedWatchPath(for: url)
-    let box = CallbackBox(path: path, callback: onChange)
+    let box = CallbackBox(path: path, expandedRelativePaths: expandedRelativePaths, callback: onChange)
     let flags = FSEventStreamCreateFlags(
       kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagWatchRoot
         | kFSEventStreamCreateFlagUseCFTypes)
@@ -86,8 +107,11 @@ public final class FolderWatcher: @unchecked Sendable {
           let box = Unmanaged<CallbackBox>.fromOpaque(info).takeUnretainedValue()
           let paths = unsafeBitCast(eventPaths, to: NSArray.self)
           for index in 0..<min(count, paths.count) {
-            if let path = paths[index] as? String,
-               box.scope.affectsListing(eventPath: path, flags: eventFlags[index]) {
+            guard let path = paths[index] as? String else { continue }
+            let flags = eventFlags[index]
+            if box.scope.affectsListing(eventPath: path, flags: flags)
+              || box.scope.affectsExpandedListing(
+                eventPath: path, flags: flags, expandedRelativePaths: box.expandedRelativePaths()) {
               box.callback()
               break
             }

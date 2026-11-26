@@ -35,6 +35,25 @@ public actor DirectoryService: DirectoryListing, FileSearching {
       return result
     }
   }
+  /// The pane's root can be a user-chosen link. Inline expansion never traverses links below it.
+  public func entries(inChildFolder folder: URL, of root: URL, includingHidden: Bool) throws -> [FileEntry] {
+    let rootPath = root.standardizedFileURL.path
+    let folderPath = folder.standardizedFileURL.path
+    let prefix = rootPath == "/" ? "/" : rootPath + "/"
+    guard folderPath != rootPath, folderPath.hasPrefix(prefix) else {
+      throw CoveError.unsupported("フォルダを指定してください。")
+    }
+    var directory = URL(fileURLWithPath: rootPath)
+    for component in folderPath.dropFirst(prefix.count).split(separator: "/") {
+      try Task.checkCancellation()
+      directory.appendPathComponent(String(component), isDirectory: true)
+      let values = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+      guard values.isDirectory == true, values.isSymbolicLink != true else {
+        throw CoveError.unsupported("フォルダを指定してください。")
+      }
+    }
+    return try entries(at: folder, includingHidden: includingHidden)
+  }
   /// Keep snapshot comparison off the UI thread, including for large directories.
   public func changedEntries(at folder: URL, includingHidden: Bool = false, previous: [FileEntry]) throws -> [FileEntry]? {
     let current = try entries(at: folder, includingHidden: includingHidden)
