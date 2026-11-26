@@ -76,4 +76,39 @@ struct PresetSystemTests {
     let sidebarPresets = browser.sidebar.rows.compactMap(\.preset)
     #expect(sidebarPresets.map(\.id) == [twoPane.id, fourPane.id])
   }
+
+  @Test @MainActor func presetEditorSizesForFourPanesAndAvoidsEnglishTruncationAndNameCollisions() {
+    let originalLanguage = StateStore.shared.state.language
+    StateStore.shared.state.language = AppLanguage.english.rawValue
+    defer { StateStore.shared.state.language = originalLanguage }
+
+    let editor = PresetEditorView(
+      initialName: "Test",
+      initialLayout: .single,
+      initialPaths: ["/tmp", "/usr", "/var", "/"],
+      currentSnapshot: (.grid, ["/tmp", "/usr", "/var", "/"]))
+
+    #expect(editor.rowViews[0].isHidden == false)
+    #expect(editor.rowViews[3].isHidden == true)
+
+    // Switching from 1 pane to 4 panes inside an already-sized alert accessory must not clip row 4.
+    editor.selectLayout(.grid)
+    editor.layoutSubtreeIfNeeded()
+    #expect(editor.rowViews[3].isHidden == false)
+    let row4InEditor = editor.convert(editor.rowViews[3].bounds, from: editor.rowViews[3])
+    #expect(row4InEditor.minY >= -0.5)
+    #expect(row4InEditor.maxY <= editor.bounds.height + 0.5)
+    #expect(row4InEditor.height >= 18)
+
+    // English labels ("Pane 4 (Bottom Right)") and "Choose…" buttons fit within their widths.
+    let label4 = editor.slotLabels[3]
+    #expect(label4.intrinsicContentSize.width <= label4.frame.width + 0.5)
+    let choose0 = editor.chooseButtons[0]
+    #expect(choose0.intrinsicContentSize.width <= choose0.frame.width + 0.5)
+
+    // Suggested preset name avoids case-insensitive duplicates cleanly.
+    #expect(
+      BrowserWindowController.nextAvailablePresetName(
+        base: "RAW / Selected", existingNames: ["raw / selected", "RAW / Selected 2"]) == "RAW / Selected 3")
+  }
 }

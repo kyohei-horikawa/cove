@@ -138,7 +138,7 @@ enum BreadcrumbTrail {
 }
 @MainActor
 final class PaneController: NSViewController, NSTableViewDataSource, NSTableViewDelegate,
-  NSSearchFieldDelegate, NSTextFieldDelegate, NSMenuItemValidation
+  NSSearchFieldDelegate, NSTextFieldDelegate, NSPathControlDelegate, NSMenuItemValidation
 {
   weak var owner: BrowserWindowController?
   let number: Int
@@ -293,6 +293,8 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     search.sendsSearchStringImmediately = true
     search.setAccessibilityLabel(L("名前検索 ペイン%@", String(number)))
     breadcrumb.pathStyle = .standard
+    breadcrumb.isEditable = false
+    breadcrumb.delegate = self
     breadcrumb.clipsToBounds = true
     location.clipsToBounds = true
     breadcrumb.font = .systemFont(ofSize: 12)
@@ -370,6 +372,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     table.parent = { [weak self] in self?.up() }
     table.breadcrumbLeft = { [weak self] in self?.breadcrumbLeft() }
     table.breadcrumbRight = { [weak self] in self?.breadcrumbRight() }
+    table.cancelSearch = { [weak self] in self?.cancelActiveLocationEditing() ?? false }
     table.registerForDraggedTypes([.fileURL])
     table.setDraggingSourceOperationMask(.copy, forLocal: true)
     table.setDraggingSourceOperationMask(.copy, forLocal: false)
@@ -549,6 +552,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     grid.parent = { [weak self] in self?.up() }
     grid.breadcrumbLeft = { [weak self] in self?.breadcrumbLeft() }
     grid.breadcrumbRight = { [weak self] in self?.breadcrumbRight() }
+    grid.cancelSearch = { [weak self] in self?.cancelActiveLocationEditing() ?? false }
     grid.selectionChanged = { [weak self] in self?.gridSelectionChanged() }
     grid.receiveFiles = { [weak self] urls in
       guard let self else { return }
@@ -639,8 +643,14 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       table.scrollRowToVisible(index)
     } else {
       grid.layoutSubtreeIfNeeded()
-      if index < grid.numberOfItems(inSection: 0) {
-        grid.scrollToItems(at: [IndexPath(item: index, section: 0)], scrollPosition: .top)
+      guard index < grid.numberOfItems(inSection: 0) else { return }
+      let path = IndexPath(item: index, section: 0)
+      if let frame = grid.collectionViewLayout?.layoutAttributesForItem(at: path)?.frame {
+        if !grid.visibleRect.contains(frame) {
+          _ = grid.scrollToVisible(frame.insetBy(dx: -8, dy: -8))
+        }
+      } else {
+        grid.scrollToItems(at: [path], scrollPosition: .nearestHorizontalEdge)
       }
     }
   }
@@ -1059,8 +1069,10 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   }
   func openTag(_ id: UUID) {
     guard TagStore.shared.tag(id: id) != nil else { return }
+    let hadLocationFocus = pathField.currentEditor() != nil || search.currentEditor() != nil
     if case .tag(let current) = target, current == id {
       setLocationMode(search.stringValue.isEmpty ? .breadcrumb : .search)
+      if hadLocationFocus && locationMode == .breadcrumb { view.window?.makeFirstResponder(fileView) }
       owner?.activate(self)
       reload()
       return
@@ -1068,6 +1080,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     tabs[tabIndex].navigateTag(id)
     search.stringValue = ""
     setLocationMode(.breadcrumb)
+    if hadLocationFocus { view.window?.makeFirstResponder(fileView) }
     allEntries = []
     rows = []
     reloadFileViews()
@@ -1150,7 +1163,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     } else {
       let path = IndexPath(item: index, section: 0)
       grid.selectionIndexPaths = [path]
-      grid.scrollToItems(at: [path], scrollPosition: .top)
+      scrollToRow(index)
       gridSelectionChanged()
     }
   }
@@ -1176,8 +1189,10 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     changeTab()
   }
   func changeTab() {
+    let hadLocationFocus = pathField.currentEditor() != nil || search.currentEditor() != nil
     search.stringValue = ""
     setLocationMode(.breadcrumb)
+    if hadLocationFocus { view.window?.makeFirstResponder(fileView) }
     allEntries = []
     rows = []
     reloadFileViews()
@@ -1188,8 +1203,10 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   }
   func navigate(_ folder: URL) {
     let dest = URL(fileURLWithPath: folder.standardizedFileURL.path)
+    let hadLocationFocus = pathField.currentEditor() != nil || search.currentEditor() != nil
     if case .folder(let current) = target, dest.path == current.standardizedFileURL.path {
       setLocationMode(search.stringValue.isEmpty ? .breadcrumb : .search)
+      if hadLocationFocus && locationMode == .breadcrumb { view.window?.makeFirstResponder(fileView) }
       owner?.activate(self)
       if pendingSessionSelection != nil {
         if !listingLoading { applyFilter() }
@@ -1201,6 +1218,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     tabs[tabIndex].navigate(dest)
     search.stringValue = ""
     setLocationMode(.breadcrumb)
+    if hadLocationFocus { view.window?.makeFirstResponder(fileView) }
     allEntries = []
     rows = []
     reloadFileViews()
@@ -1290,6 +1308,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
           attributes: [.font: NSFont.systemFont(ofSize: 12, weight: weight), .foregroundColor: color])
         return item
       }
+      breadcrumb.url = nil
       breadcrumb.pathItems = items
       breadcrumb.toolTip = store.fullPathName(of: tagID) + L("\n⌘Lでパスを編集 ・ ⌥←／⌥→でパンくず移動")
       return
@@ -1359,7 +1378,13 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   }
   @objc func finishSearch() { view.window?.makeFirstResponder(fileView) }
   override func cancelOperation(_ sender: Any?) {
-    if locationMode != .breadcrumb { cancelLocationEditing() }
+    _ = cancelActiveLocationEditing()
+  }
+  @discardableResult
+  func cancelActiveLocationEditing() -> Bool {
+    guard locationMode != .breadcrumb else { return false }
+    cancelLocationEditing()
+    return true
   }
   private func setLocationMode(_ mode: LocationMode) {
     if mode != .path { resetPathCompletion() }
@@ -1461,30 +1486,65 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     changeTab()
   }
   @objc func goPath() {
-    let raw = pathField.stringValue
-    guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+    let trimmed = pathField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else {
       cancelLocationEditing()
       return
     }
-    let path = NSString(string: raw).expandingTildeInPath
+    let path = NSString(string: trimmed).expandingTildeInPath
     let target = (path.hasPrefix("/") ? URL(fileURLWithPath: path) : url.appendingPathComponent(path)).standardizedFileURL
     setLocationMode(.breadcrumb)
     view.window?.makeFirstResponder(fileView)
+    openDirectPath(target)
+  }
+  func openDirectPath(_ target: URL) {
     let expectedTab = tabIndex
     let expectedFolder = url
+    let expectedTag = activeTagID
     Task { [weak self] in
       guard let self else { return }
-      if let locations = try? await service.openLocations(for: [target]), let first = locations.first, !first.selection.isEmpty {
-        guard tabIndex == expectedTab, url == expectedFolder else { return }
+      if let locations = try? await service.openLocations(for: [target]),
+         let first = locations.first, !first.selection.isEmpty
+      {
+        guard tabIndex == expectedTab, url == expectedFolder, activeTagID == expectedTag else { return }
+        search.stringValue = ""
         resetKindFilter()
         if first.selection.contains(where: { $0.lastPathComponent.hasPrefix(".") }) { showHidden = true }
         pendingSessionSelection = Set(first.selection)
         navigate(first.folder)
       } else {
-        guard tabIndex == expectedTab, url == expectedFolder else { return }
+        guard tabIndex == expectedTab, url == expectedFolder, activeTagID == expectedTag else { return }
         navigate(target)
       }
     }
+  }
+  func pathControl(_ pathControl: NSPathControl, willPopUp menu: NSMenu) {
+    guard pathControl === breadcrumb else { return }
+    if case .tag(let tagID) = target {
+      menu.removeAllItems()
+      let chain = TagStore.shared.lineage(of: tagID)
+      for tag in chain.reversed() {
+        let item = NSMenuItem(
+          title: tag.name,
+          action: #selector(breadcrumbTagMenuSelected(_:)),
+          keyEquivalent: "")
+        item.target = self
+        item.representedObject = tag.id.uuidString
+        item.image = tag.color.dotImage(diameter: 10)
+        item.state = tag.id == tagID ? .on : .off
+        menu.addItem(item)
+      }
+      return
+    }
+    let chooseSelector = NSSelectorFromString("_chooseClicked:")
+    for item in menu.items where item.action == chooseSelector {
+      menu.removeItem(item)
+    }
+  }
+  @objc private func breadcrumbTagMenuSelected(_ sender: NSMenuItem) {
+    guard let raw = sender.representedObject as? String, let id = UUID(uuidString: raw) else { return }
+    openTag(id)
+    view.window?.makeFirstResponder(fileView)
   }
   @objc func breadcrumbClicked() {
     guard let clicked = breadcrumb.clickedPathItem else { return }
@@ -1686,22 +1746,28 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
           sorted = filtered
         }
         guard !Task.isCancelled && token == filterRevision else { return }
-        let reveal = pendingSessionSelection != nil
-        let selected = pendingSessionSelection ?? Set(selection.map(\.url))
-        pendingSessionSelection = nil
+        let stillInitialLoading = listingLoading && !backgroundRefreshing
+        let reveal = !stillInitialLoading && pendingSessionSelection != nil
+        let selected = stillInitialLoading ? Set(selection.map(\.url)) : (pendingSessionSelection ?? Set(selection.map(\.url)))
+        if !stillInitialLoading { pendingSessionSelection = nil }
         rows = sorted
         reloadFileViews(preserving: selected)
         if reveal, let index = rows.firstIndex(where: { selected.contains($0.url) }) {
           scrollToRow(index)
         }
         let isFiltered = !query.isEmpty || kind != .all
-        emptyIcon.image = NSImage(
-          systemSymbolName: isFiltered ? "line.3.horizontal.decrease.circle" : (isShowingTag ? "tag" : "folder"),
-          accessibilityDescription: nil)
-        emptyLabel.stringValue = isFiltered ? L("一致する項目がありません")
-          : (isShowingTag ? L("このタグに項目がありません") : L("このフォルダは空です"))
+        if isShowingTag && !isFiltered && rows.isEmpty && missingTaggedCount > 0 {
+          emptyIcon.image = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: nil)
+          emptyLabel.stringValue = L("タグ付けされた%@件の項目が見つかりません", String(missingTaggedCount))
+        } else {
+          emptyIcon.image = NSImage(
+            systemSymbolName: isFiltered ? "line.3.horizontal.decrease.circle" : (isShowingTag ? "tag" : "folder"),
+            accessibilityDescription: nil)
+          emptyLabel.stringValue = isFiltered ? L("一致する項目がありません")
+            : (isShowingTag ? L("このタグに項目がありません") : L("このフォルダは空です"))
+        }
         clearFilterButton.isHidden = !isFiltered
-        emptyOverlay.isHidden = !rows.isEmpty
+        emptyOverlay.isHidden = stillInitialLoading || !rows.isEmpty
         updateFooter()
         owner?.selectionChanged(self)
       } catch { if !Task.isCancelled { footer.stringValue = errorText(error) } }
@@ -2030,7 +2096,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     stopMonitoring()
     if isViewLoaded { suspendVisibleThumbnails() }
   }
-  func restoreSession(from old: PaneController) {
+  func restoreSession(from old: PaneController, isVisible: Bool = true) {
     tabs = old.tabs
     tabIndex = min(max(0, old.tabIndex), max(0, tabs.count - 1))
     closedTabs = old.closedTabs
@@ -2041,7 +2107,15 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     pendingSessionSelection = oldSelection.isEmpty ? nil : oldSelection
     setLocationMode(old.locationMode == .search ? .search : .breadcrumb)
     rebuildTabs()
-    reload()
+    if isVisible {
+      reload()
+    } else {
+      loadTask?.cancel()
+      stopMonitoring()
+      snapshotFolder = nil
+      updateBreadcrumb()
+      updateActionButtons()
+    }
   }
   func applySaved(_ saved: SavedPane, loadIfHidden: Bool = true) {
     let fallback = FileManager.default.homeDirectoryForCurrentUser
@@ -2086,7 +2160,15 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     }
     reloadFileViews()
     rebuildTabs()
-    reload()
+    if loadIfHidden {
+      reload()
+    } else {
+      loadTask?.cancel()
+      stopMonitoring()
+      snapshotFolder = nil
+      updateBreadcrumb()
+      updateActionButtons()
+    }
   }
   var saved: SavedPane {
     SavedPane(paths: tabs.map { $0.url.path }, selectedTab: tabIndex, showHidden: showHidden,

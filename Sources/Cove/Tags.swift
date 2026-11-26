@@ -414,8 +414,14 @@ extension TagColor {
     let targetOwner = pane?.owner ?? owner
     let targetPane = pane ?? targetOwner?.activePane
     guard let targetOwner, let targetPane else { return }
-    let paths = targetPane.selection.map(\.url.path)
-    guard !paths.isEmpty else { return }
+    let paths = (pane != nil || targetOwner.window?.isKeyWindow == true)
+      ? targetPane.selection.map(\.url.path) : []
+    guard !paths.isEmpty else {
+      let empty = NSMenuItem(title: L("項目を選択"), action: nil, keyEquivalent: "")
+      empty.isEnabled = false
+      menu.addItem(empty)
+      return
+    }
 
     let store = TagStore.shared
     let rows = store.flattenedRows(respectingExpansion: false)

@@ -152,18 +152,19 @@ struct TagSystemTests {
   TagStore.shared = TagStore(fileURL: root.appendingPathComponent("tags.json"))
   defer { TagStore.shared = originalStore }
 
-  var flags: [Bool] = []
+  final class FlagBox: @unchecked Sendable { var values: [Bool] = [] }
+  let flags = FlagBox()
   let observer = NotificationCenter.default.addObserver(
     forName: TagStore.didChangeNotification, object: TagStore.shared, queue: nil
   ) { note in
-    flags.append((note.userInfo?[TagStore.expansionOnlyKey] as? Bool) == true)
+    flags.values.append((note.userInfo?[TagStore.expansionOnlyKey] as? Bool) == true)
   }
   defer { NotificationCenter.default.removeObserver(observer) }
 
   let work = try TagStore.shared.createTag(name: "仕事", color: .orange)
   let child = try TagStore.shared.createTag(name: "進行中", color: .yellow, parentID: work.id)
   TagStore.shared.setExpanded(false, for: work.id)
-  #expect(flags == [false, false, true])
+  #expect(flags.values == [false, false, true])
 
   let e1 = try FileEntry(url: f1)
   let e2 = try FileEntry(url: f2)

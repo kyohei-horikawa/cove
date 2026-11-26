@@ -123,12 +123,13 @@ extension PanePreset {
   }
 }
 
-@MainActor private final class PresetEditorView: NSView {
+@MainActor final class PresetEditorView: NSView {
   let nameField = NSTextField()
   let layoutControl = NSSegmentedControl()
-  private var rowViews: [NSStackView] = []
-  private var slotLabels: [NSTextField] = []
-  private var pathFields: [NSTextField] = []
+  private(set) var rowViews: [NSStackView] = []
+  private(set) var slotLabels: [NSTextField] = []
+  private(set) var pathFields: [NSTextField] = []
+  private(set) var chooseButtons: [NSButton] = []
   private let currentSnapshot: (layout: PaneLayout, paths: [String])?
   private let layouts: [PaneLayout] = [.single, .columns, .rows, .grid]
 
@@ -144,7 +145,8 @@ extension PanePreset {
     currentSnapshot: (layout: PaneLayout, paths: [String])?
   ) {
     self.currentSnapshot = currentSnapshot
-    super.init(frame: NSRect(x: 0, y: 0, width: 460, height: 260))
+    let contentWidth: CGFloat = 508
+    super.init(frame: NSRect(x: 0, y: 0, width: contentWidth + 4, height: 260))
 
     let nameTitle = NSTextField(labelWithString: L("プリセット名"))
     nameTitle.font = .systemFont(ofSize: 11, weight: .medium)
@@ -152,7 +154,7 @@ extension PanePreset {
     nameField.stringValue = initialName
     nameField.placeholderString = L("プリセット名を入力")
     nameField.translatesAutoresizingMaskIntoConstraints = false
-    nameField.widthAnchor.constraint(equalToConstant: 452).isActive = true
+    nameField.widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
 
     let layoutTitle = NSTextField(labelWithString: L("ペイン構成"))
     layoutTitle.font = .systemFont(ofSize: 11, weight: .medium)
@@ -166,7 +168,7 @@ extension PanePreset {
       layoutControl.setImage(
         NSImage(systemSymbolName: item.symbol, accessibilityDescription: item.localizedTitle),
         forSegment: i)
-      layoutControl.setWidth(110, forSegment: i)
+      layoutControl.setWidth(122, forSegment: i)
     }
     layoutControl.selectedSegment = layouts.firstIndex(of: initialLayout) ?? 0
     layoutControl.target = self
@@ -186,7 +188,7 @@ extension PanePreset {
     }
     let foldersHeaderRow = horizontal(headerItems, spacing: 8)
     foldersHeaderRow.translatesAutoresizingMaskIntoConstraints = false
-    foldersHeaderRow.widthAnchor.constraint(equalToConstant: 452).isActive = true
+    foldersHeaderRow.widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
 
     let fallback = FileManager.default.homeDirectoryForCurrentUser.path
     let rowsStack = NSStackView()
@@ -196,28 +198,33 @@ extension PanePreset {
     rowsStack.translatesAutoresizingMaskIntoConstraints = false
 
     for slot in 0..<4 {
-      let label = NSTextField(labelWithString: "")
+      let label = NSTextField(labelWithString: PaneLayout.grid.slotLabel(at: slot))
       label.font = .systemFont(ofSize: 12)
       label.textColor = .secondaryLabelColor
+      label.lineBreakMode = .byTruncatingTail
       label.translatesAutoresizingMaskIntoConstraints = false
-      label.widthAnchor.constraint(equalToConstant: 116).isActive = true
+      label.setContentCompressionResistancePriority(.required, for: .horizontal)
+      label.widthAnchor.constraint(equalToConstant: 140).isActive = true
 
       let field = NSTextField(string: initialPaths.indices.contains(slot) ? initialPaths[slot] : fallback)
       field.font = .systemFont(ofSize: 12)
       field.placeholderString = "/Users/..."
       field.translatesAutoresizingMaskIntoConstraints = false
-      field.widthAnchor.constraint(equalToConstant: 262).isActive = true
+      field.widthAnchor.constraint(equalToConstant: 276).isActive = true
 
       let choose = NSButton(title: L("選択…"), target: self, action: #selector(chooseFolder(_:)))
       choose.tag = slot
       choose.bezelStyle = .rounded
       choose.controlSize = .small
       choose.translatesAutoresizingMaskIntoConstraints = false
-      choose.widthAnchor.constraint(equalToConstant: 62).isActive = true
+      choose.setContentHuggingPriority(.required, for: .horizontal)
+      choose.setContentCompressionResistancePriority(.required, for: .horizontal)
+      choose.widthAnchor.constraint(greaterThanOrEqualToConstant: 78).isActive = true
 
       let row = horizontal([label, field, choose], spacing: 6)
       slotLabels.append(label)
       pathFields.append(field)
+      chooseButtons.append(choose)
       rowViews.append(row)
       rowsStack.addArrangedSubview(row)
     }
@@ -236,15 +243,25 @@ extension PanePreset {
     NSLayoutConstraint.activate([
       root.topAnchor.constraint(equalTo: topAnchor),
       root.leadingAnchor.constraint(equalTo: leadingAnchor),
-      root.trailingAnchor.constraint(equalTo: trailingAnchor),
-      root.bottomAnchor.constraint(equalTo: bottomAnchor),
+      root.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
+      root.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor),
     ])
 
+    // Measure with all 4 rows visible so switching 1/2 -> 4 panes inside NSAlert never clips row 4.
+    let fullSize = root.fittingSize
+    let width = max(contentWidth + 4, ceil(fullSize.width))
+    let height = max(256, ceil(fullSize.height))
+    frame = NSRect(origin: .zero, size: NSSize(width: width, height: height))
     syncLayoutUI()
-    frame = NSRect(origin: .zero, size: NSSize(width: 460, height: max(220, fittingSize.height)))
+    layoutSubtreeIfNeeded()
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  func selectLayout(_ layout: PaneLayout) {
+    layoutControl.selectedSegment = layouts.firstIndex(of: layout) ?? 0
+    syncLayoutUI()
+  }
 
   @objc private func layoutChanged() {
     syncLayoutUI()
@@ -406,6 +423,7 @@ extension BrowserWindowController {
 
   func applyPreset(_ preset: PanePreset, openInNewTabs: Bool = false) {
     guard !busy else { NSSound.beep(); return }
+    presetStatusTask?.cancel()
     let wasRestoring = restoringWorkspace
     previousWorkspace = captureWorkspace(name: L("直前の配置"))
     restoringWorkspace = true
@@ -418,6 +436,7 @@ extension BrowserWindowController {
     }
     for (paneIndex, path) in preset.paneMappings where panes.indices.contains(paneIndex) {
       let url = URL(fileURLWithPath: path)
+      panes[paneIndex].loadViewIfNeeded()
       if openInNewTabs {
         panes[paneIndex].openInNewTab(url)
       } else {
@@ -432,7 +451,7 @@ extension BrowserWindowController {
 
     let presetName = preset.name
     let checkPaths = preset.folderPaths
-    Task { [weak self] in
+    presetStatusTask = Task { [weak self] in
       let missingCount = await Task.detached(priority: .utility) { () -> Int in
         let fm = FileManager.default
         return checkPaths.filter { path in
@@ -440,12 +459,35 @@ extension BrowserWindowController {
           return !(fm.fileExists(atPath: path, isDirectory: &isDir) && isDir.boolValue)
         }.count
       }.value
-      guard let self else { return }
+      guard let self, !Task.isCancelled, !self.busy else { return }
       if missingCount > 0 {
         status(L("プリセット「%@」を開きました（%@件のフォルダが見つかりません）", presetName, String(missingCount)))
       } else {
         status(L("プリセット「%@」を開きました", presetName))
       }
+    }
+  }
+
+  static func nextAvailablePresetName(base: String, existingNames: [String]) -> String {
+    let trimmed = String(base.trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
+    let seed = trimmed.isEmpty ? L("プリセット") : trimmed
+    let lowered = Set(existingNames.map { $0.lowercased() })
+    if !lowered.contains(seed.lowercased()) { return seed }
+    for n in 2...1000 {
+      let suffix = " \(n)"
+      let stem = String(seed.prefix(max(1, 60 - suffix.count)))
+      let candidate = stem + suffix
+      if !lowered.contains(candidate.lowercased()) { return candidate }
+    }
+    return seed
+  }
+
+  private static func mergedDraftPaths(_ previous: [String], with submitted: [String]) -> [String] {
+    let fallback = FileManager.default.homeDirectoryForCurrentUser.path
+    return (0..<4).map { slot in
+      if submitted.indices.contains(slot) { return submitted[slot] }
+      if previous.indices.contains(slot) { return previous[slot] }
+      return fallback
     }
   }
 
@@ -457,37 +499,57 @@ extension BrowserWindowController {
       let n = URL(fileURLWithPath: $0).lastPathComponent
       return n.isEmpty ? "/" : n
     }.joined(separator: " / ")
-    guard let result = PresetEditorDialog.present(
-      title: L("現在のペインをプリセットに保存"),
-      confirmTitle: L("保存"),
-      initialName: String(suggested.prefix(40)),
-      initialLayout: snapshot.layout,
-      initialPaths: snapshot.paths,
-      currentSnapshot: snapshot)
-    else { return }
-    do {
-      let created = try PresetStore.shared.createPreset(
-        name: result.name, layout: result.layout, folderPaths: result.folderPaths)
-      status(L("プリセット「%@」を保存しました", created.name))
-    } catch { showError(error) }
+    var draftName = Self.nextAvailablePresetName(
+      base: String(suggested.prefix(40)),
+      existingNames: PresetStore.shared.presets.map(\.name))
+    var draftLayout = snapshot.layout
+    var draftPaths = snapshot.paths
+    while true {
+      guard let result = PresetEditorDialog.present(
+        title: L("現在のペインをプリセットに保存"),
+        confirmTitle: L("保存"),
+        initialName: draftName,
+        initialLayout: draftLayout,
+        initialPaths: draftPaths,
+        currentSnapshot: snapshot)
+      else { return }
+      draftName = result.name
+      draftLayout = result.layout
+      draftPaths = Self.mergedDraftPaths(draftPaths, with: result.folderPaths)
+      do {
+        let created = try PresetStore.shared.createPreset(
+          name: result.name, layout: result.layout, folderPaths: result.folderPaths)
+        status(L("プリセット「%@」を保存しました", created.name))
+        return
+      } catch { showError(error) }
+    }
   }
 
   @objc func createNewPreset(_ sender: Any?) {
     guard !busy else { return }
     let snapshot = currentPanePathsSnapshot()
-    guard let result = PresetEditorDialog.present(
-      title: L("新しいプリセットを作成"),
-      confirmTitle: L("作成"),
-      initialName: "",
-      initialLayout: snapshot.layout,
-      initialPaths: snapshot.paths,
-      currentSnapshot: snapshot)
-    else { return }
-    do {
-      let created = try PresetStore.shared.createPreset(
-        name: result.name, layout: result.layout, folderPaths: result.folderPaths)
-      status(L("プリセット「%@」を作成しました", created.name))
-    } catch { showError(error) }
+    var draftName = ""
+    var draftLayout = snapshot.layout
+    var draftPaths = snapshot.paths
+    while true {
+      guard let result = PresetEditorDialog.present(
+        title: L("新しいプリセットを作成"),
+        confirmTitle: L("作成"),
+        initialName: draftName,
+        initialLayout: draftLayout,
+        initialPaths: draftPaths,
+        currentSnapshot: snapshot)
+      else { return }
+      draftName = result.name
+      draftLayout = result.layout
+      draftPaths = Self.mergedDraftPaths(draftPaths, with: result.folderPaths)
+      do {
+        let created = try PresetStore.shared.createPreset(
+          name: result.name, layout: result.layout, folderPaths: result.folderPaths)
+        status(L("プリセット「%@」を作成しました", created.name))
+        return
+      } catch { showError(error) }
+    }
   }
 
   func editPreset(id: UUID) {
@@ -497,19 +559,28 @@ extension BrowserWindowController {
     for i in paddedPaths.count..<4 {
       paddedPaths.append(snapshot.paths.indices.contains(i) ? snapshot.paths[i] : FileManager.default.homeDirectoryForCurrentUser.path)
     }
-    guard let result = PresetEditorDialog.present(
-      title: L("プリセットを編集"),
-      confirmTitle: L("保存"),
-      initialName: existing.name,
-      initialLayout: existing.layout,
-      initialPaths: paddedPaths,
-      currentSnapshot: snapshot)
-    else { return }
-    do {
-      let updated = try PresetStore.shared.updatePreset(
-        id: id, name: result.name, layout: result.layout, folderPaths: result.folderPaths)
-      status(L("プリセット「%@」を更新しました", updated.name))
-    } catch { showError(error) }
+    var draftName = existing.name
+    var draftLayout = existing.layout
+    var draftPaths = paddedPaths
+    while true {
+      guard let result = PresetEditorDialog.present(
+        title: L("プリセットを編集"),
+        confirmTitle: L("保存"),
+        initialName: draftName,
+        initialLayout: draftLayout,
+        initialPaths: draftPaths,
+        currentSnapshot: snapshot)
+      else { return }
+      draftName = result.name
+      draftLayout = result.layout
+      draftPaths = Self.mergedDraftPaths(draftPaths, with: result.folderPaths)
+      do {
+        let updated = try PresetStore.shared.updatePreset(
+          id: id, name: result.name, layout: result.layout, folderPaths: result.folderPaths)
+        status(L("プリセット「%@」を更新しました", updated.name))
+        return
+      } catch { showError(error) }
+    }
   }
 
   func updatePresetFromCurrentPanes(id: UUID) {

@@ -51,6 +51,7 @@ enum PaletteMatcher {
   private var matches: [PaletteEntry] = []
   private let allowPaths: Bool
   private let openPath: (URL) -> Void
+  var onClose: (() -> Void)?
   init(title: String, entries: [PaletteEntry], allowPaths: Bool, openPath: @escaping (URL) -> Void) {
     self.entries = entries; self.allowPaths = allowPaths; self.openPath = openPath
     let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 620, height: 460),
@@ -79,7 +80,7 @@ enum PaletteMatcher {
     table.intercellSpacing = NSSize(width: 0, height: 2)
     table.addTableColumn(NSTableColumn(identifier: .init("result")))
     table.dataSource = self; table.delegate = self
-    table.target = self; table.doubleAction = #selector(executeSelected)
+    table.target = self; table.doubleAction = #selector(tableDoubleClicked)
     table.setAccessibilityLabel(L("候補"))
     table.execute = { [weak self] in self?.executeSelected() }
     table.dismiss = { [weak self] in self?.close() }
@@ -128,6 +129,7 @@ enum PaletteMatcher {
   func windowDidResignKey(_ notification: Notification) { close() }
   func windowWillClose(_ notification: Notification) {
     if let window, let parent = window.parent { parent.removeChildWindow(window) }
+    onClose?()
   }
   override func cancelOperation(_ sender: Any?) { close() }
   func controlTextDidChange(_ obj: Notification) { filter() }
@@ -168,6 +170,10 @@ enum PaletteMatcher {
       return true
     }
     return false
+  }
+  @objc private func tableDoubleClicked() {
+    guard table.clickedRow >= 0 else { return }
+    executeSelected()
   }
   @objc private func executeSelected() {
     guard matches.indices.contains(table.selectedRow) else { NSSound.beep(); return }
@@ -246,6 +252,7 @@ extension BrowserWindowController {
         (L("お気に入りを切り替え"), "⇧⌘D", "star", "favorite bookmark", #selector(addFavorite(_:))),
         (L("お気に入りフォルダを追加…"), L("フォルダを選択"), "folder.badge.plus", "favorite add folder", #selector(chooseFavoriteFolders(_:))),
         (L("現在のペインをプリセットに保存…"), "⌃⌘S", "rectangle.split.2x1", "preset save pane layout プリセット 保存 ペイン", #selector(saveCurrentPanesAsPreset(_:))),
+        (L("新しいプリセットを作成…"), "", "plus.rectangle.on.rectangle", "preset new create pane layout プリセット 作成 ペイン", #selector(createNewPreset(_:))),
         (L("現在の状態をワークスペースに保存…"), "⇧⌘S", "rectangle.3.group", "workspace save", #selector(saveWorkspace(_:))),
         (L("直前の配置に戻す"), L("ワークスペース切替を戻す"), "arrow.uturn.backward", "workspace undo", #selector(restorePreviousWorkspace(_:))),
         (L("フォルダ統計…"), "⇧⌘I", "chart.bar", "statistics size 容量", #selector(showStatistics(_:))),
@@ -351,7 +358,11 @@ extension BrowserWindowController {
       let url = url.standardizedFileURL
       guard paths.insert(url.path).inserted else { return }
       entries.append(PaletteEntry(title: title, detail: category + " ・ " + url.path, symbol: symbol,
-        keywords: keywords, run: { [weak self] in self?.activePane.navigate(url) }))
+        keywords: keywords, run: { [weak self] in
+          guard let self else { return }
+          self.activePane.navigate(url)
+          self.window?.makeFirstResponder(self.activePane.fileView)
+        }))
     }
     for path in StateStore.shared.state.favorites {
       let url = URL(fileURLWithPath: path)
@@ -394,7 +405,14 @@ extension BrowserWindowController {
         }))
     }
     let controller = CommandPalette(title: locationsOnly ? L("フォルダへ移動") : L("コマンドと場所"), entries: entries,
-      allowPaths: true, openPath: { [weak self] in self?.activePane.navigate($0) })
+      allowPaths: true, openPath: { [weak self] url in
+        guard let self else { return }
+        self.activePane.openDirectPath(url)
+        self.window?.makeFirstResponder(self.activePane.fileView)
+      })
+    controller.onClose = { [weak self, weak controller] in
+      if self?.palette === controller { self?.palette = nil }
+    }
     palette = controller
     controller.present(relativeTo: window)
   }

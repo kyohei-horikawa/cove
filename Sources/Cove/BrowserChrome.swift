@@ -207,12 +207,19 @@ import AppKit
     let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
     addTrackingArea(area)
     hoverArea = area
+    hovered = window.map {
+      let point = convert($0.mouseLocationOutsideOfEventStream, from: nil)
+      return visibleRect.contains(point) && $0.isKeyWindow
+    } ?? false
   }
   override func mouseEntered(with event: NSEvent) { hovered = true }
   override func mouseExited(with event: NSEvent) { hovered = false }
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
     if window == nil { hovered = false }
+  }
+  override func mouseDown(with event: NSEvent) {
+    pane?.selectTab(selectButton)
   }
   override func otherMouseDown(with event: NSEvent) {
     if event.buttonNumber == 2, canClose {

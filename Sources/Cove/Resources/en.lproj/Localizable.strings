@@ -372,6 +372,7 @@
 "タグ「%@」を外しました" = "Removed tag “%@”";
 "タグ「%@」を付与しました" = "Assigned tag “%@”";
 "このタグに項目がありません" = "No items with this tag";
+"タグ付けされた%@件の項目が見つかりません" = "%@ tagged items could not be found";
 " ・ %@件見つかりません" = " · %@ missing";
 "タグ: %@" = "Tag: %@";
 "作成" = "Create";

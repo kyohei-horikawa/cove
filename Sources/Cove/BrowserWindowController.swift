@@ -3,6 +3,25 @@ import CoveCore
 import QuickLookUI
 import SwiftUI
 
+@MainActor final class BrowserWindow: NSWindow {
+  override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+    if item.action == #selector(BrowserWindowController.undo(_:)), !(firstResponder is NSTextView),
+       let controller = windowController as? BrowserWindowController
+    {
+      return attachedSheet == nil && !controller.busy && controller.canUndo
+    }
+    return super.validateUserInterfaceItem(item)
+  }
+
+  @objc func undo(_ sender: Any?) {
+    if !(firstResponder is NSTextView), let controller = windowController as? BrowserWindowController {
+      controller.undo(sender)
+      return
+    }
+    undoManager?.undo()
+  }
+}
+
 @MainActor
 final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate,
   NSMenuItemValidation, NSToolbarItemValidation, @preconcurrency QLPreviewPanelDataSource,
@@ -34,14 +53,16 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   var operationTask: Task<Void, Never>?
   var statisticsTask: Task<Void, Never>?
   var historyTask: Task<Void, Never>?
+  var presetStatusTask: Task<Void, Never>?
   var statisticsRunning = false
+  private var statisticsRevision = 0
   var previewURLs: [URL] = []
   nonisolated(unsafe) var volumeObservers: [NSObjectProtocol] = []
   nonisolated(unsafe) var tagObserver: NSObjectProtocol?
   nonisolated(unsafe) var presetObserver: NSObjectProtocol?
   nonisolated(unsafe) var splitObserver: NSObjectProtocol?
-  private var lastSidebarCollapsed = false
-  private var lastInspectorCollapsed = false
+  var lastSidebarCollapsed = false
+  var lastInspectorCollapsed = false
   lazy var fileTagMenuDelegate = TagAssignmentMenuDelegate(owner: self)
   lazy var presetMenuDelegate = PresetMenuDelegate(owner: self)
   var presetMenu: NSMenu?
@@ -61,7 +82,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     let initialLayout = store.state.paneLayout ?? (store.state.dualPane ? (store.state.splitVertical == false ? .rows : .columns) : .single)
     layout = initialLayout
     lastSplitLayout = initialLayout == .single ? .columns : initialLayout
-    let window = NSWindow(
+    let window = BrowserWindow(
       contentRect: NSRect(x: 0, y: 0, width: 1400, height: 820),
       styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false
     )
@@ -303,6 +324,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   }
   func didNavigate(_ pane: PaneController) {
     StateStore.shared.visit(pane.url)
+    guard !restoringWorkspace else { return }
     sidebar.refresh()
     saveState()
   }
@@ -322,6 +344,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   func windowWillClose(_ notification: Notification) {
     statisticsTask?.cancel()
     historyTask?.cancel()
+    statusDismissTask?.cancel()
+    presetStatusTask?.cancel()
     hideQuickLookIfVisible()
     saveState()
   }
@@ -341,7 +365,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   func status(_ text: String) {
     statusLabel.stringValue = text
     statusLabel.toolTip = text
-    operationSpinner.isHidden = !busy
+    let spinning = busy || statisticsRunning
+    operationSpinner.isHidden = !spinning
+    if spinning { operationSpinner.startAnimation(nil) } else { operationSpinner.stopAnimation(nil) }
     statusNotice.isHidden = false
     scheduleStatusDismiss()
   }
@@ -645,32 +671,51 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   }
   func createTag(parentID: UUID? = nil, assignToPaths: [String] = []) {
     let title = parentID == nil ? L("新しいタグを作成") : L("子タグを追加")
-    guard let result = TagEditorDialog.present(
-      title: title, confirmTitle: L("作成"), initialParentID: parentID)
-    else { return }
-    do {
-      let created = try TagStore.shared.createTag(
-        name: result.name, color: result.color, parentID: result.parentID)
-      if !assignToPaths.isEmpty {
-        _ = TagStore.shared.assign(tagID: created.id, to: assignToPaths)
-        status(L("タグ「%@」を作成して付与しました", created.name))
-      } else {
-        status(L("タグ「%@」を作成しました", created.name))
-      }
-    } catch { showError(error) }
+    var draftName = ""
+    var draftColor: TagColor = .blue
+    var draftParentID = parentID
+    while true {
+      guard let result = TagEditorDialog.present(
+        title: title, confirmTitle: L("作成"),
+        initialName: draftName, initialColor: draftColor, initialParentID: draftParentID)
+      else { return }
+      draftName = result.name
+      draftColor = result.color
+      draftParentID = result.parentID
+      do {
+        let created = try TagStore.shared.createTag(
+          name: result.name, color: result.color, parentID: result.parentID)
+        if !assignToPaths.isEmpty {
+          _ = TagStore.shared.assign(tagID: created.id, to: assignToPaths)
+          status(L("タグ「%@」を作成して付与しました", created.name))
+        } else {
+          status(L("タグ「%@」を作成しました", created.name))
+        }
+        return
+      } catch { showError(error) }
+    }
   }
   func editTag(id: UUID) {
     guard let existing = TagStore.shared.tag(id: id) else { return }
-    guard let result = TagEditorDialog.present(
-      title: L("タグを編集"), confirmTitle: L("保存"),
-      initialName: existing.name, initialColor: existing.color,
-      initialParentID: existing.parentID, excludingSubtreeOf: id)
-    else { return }
-    do {
-      try TagStore.shared.updateTag(
-        id: id, name: result.name, color: result.color, parentID: result.parentID)
-      status(L("タグ「%@」を更新しました", result.name.trimmingCharacters(in: .whitespacesAndNewlines)))
-    } catch { showError(error) }
+    var draftName = existing.name
+    var draftColor = existing.color
+    var draftParentID = existing.parentID
+    while true {
+      guard let result = TagEditorDialog.present(
+        title: L("タグを編集"), confirmTitle: L("保存"),
+        initialName: draftName, initialColor: draftColor,
+        initialParentID: draftParentID, excludingSubtreeOf: id)
+      else { return }
+      draftName = result.name
+      draftColor = result.color
+      draftParentID = result.parentID
+      do {
+        try TagStore.shared.updateTag(
+          id: id, name: result.name, color: result.color, parentID: result.parentID)
+        status(L("タグ「%@」を更新しました", result.name.trimmingCharacters(in: .whitespacesAndNewlines)))
+        return
+      } catch { showError(error) }
+    }
   }
   func deleteTag(id: UUID) {
     guard let existing = TagStore.shared.tag(id: id) else { return }
@@ -943,6 +988,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   @objc func showStatistics(_ sender: Any?) {
     guard !activePane.isShowingTag else { return }
     statisticsTask?.cancel()
+    statisticsRevision += 1
+    let rev = statisticsRevision
     let folder = activePane.url
     statisticsRunning = true
     status(L("フォルダ容量を計算中…"))
@@ -950,8 +997,16 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       let service = DirectoryService()
       do {
         let stats = try await service.statistics(at: folder)
-        guard let self, !Task.isCancelled else { return }
+        guard let self, !Task.isCancelled, self.statisticsRevision == rev else { return }
         statisticsRunning = false
+        if !busy {
+          operationSpinner.stopAnimation(nil)
+          operationSpinner.isHidden = true
+        }
+        guard window?.isVisible == true, window?.attachedSheet == nil else {
+          scheduleStatusDismiss()
+          return
+        }
         let summary = Self.formatStatisticsSummary(stats)
         let alert = NSAlert()
         alert.messageText = (folder.lastPathComponent.isEmpty ? "/" : folder.lastPathComponent) + L(" の統計")
@@ -980,13 +1035,22 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
         }
       } catch is CancellationError {
         await MainActor.run { [weak self] in
-          self?.statisticsRunning = false
-          self?.scheduleStatusDismiss()
+          guard let self, self.statisticsRevision == rev else { return }
+          self.statisticsRunning = false
+          if !self.busy {
+            self.operationSpinner.stopAnimation(nil)
+            self.operationSpinner.isHidden = true
+          }
+          self.scheduleStatusDismiss()
         }
         return
       } catch {
-        guard let self, !Task.isCancelled else { return }
+        guard let self, !Task.isCancelled, self.statisticsRevision == rev else { return }
         statisticsRunning = false
+        if !busy {
+          operationSpinner.stopAnimation(nil)
+          operationSpinner.isHidden = true
+        }
         scheduleStatusDismiss()
         showError(error)
       }
@@ -1136,19 +1200,28 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   }
   func previewPanel(_ panel: QLPreviewPanel!, handle event: NSEvent!) -> Bool {
     guard let event, event.type == .keyDown,
+          event.modifierFlags.intersection([.command, .option, .control]).isEmpty,
           [123, 124, 125, 126].contains(event.keyCode) else { return false }
     activePane.fileView.keyDown(with: event)
     return true
   }
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
     let a = item.action
-    let mainWindowKey = window?.isKeyWindow == true
+    let mainWindowKey = window?.isKeyWindow == true && window?.attachedSheet == nil
     let editingText = NSApp.keyWindow?.firstResponder is NSTextView
     if a == #selector(closeTab(_:)) {
       if let keyWindow = NSApp.keyWindow, keyWindow !== window {
         return keyWindow.styleMask.contains(.closable)
       }
       return window?.isVisible == true
+    }
+    if a == #selector(showHistory(_:)) { return true }
+    if a == #selector(setAppearance(_:)) {
+      let names: [NSAppearance.Name?] = [nil, .aqua, .darkAqua]
+      if names.indices.contains(item.tag) {
+        item.state = StateStore.shared.state.appearance == names[item.tag]?.rawValue ? .on : .off
+      }
+      return true
     }
     if a == #selector(selectPane(_:)) {
       item.state = item.tag == activeIndex ? .on : .off
@@ -1170,7 +1243,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     if a == #selector(selectPreviousTab(_:)) || a == #selector(selectNextTab(_:)) {
       return mainWindowKey && activePane.tabs.count > 1
     }
-    if a == #selector(chooseFavoriteFolders(_:)) { return window?.attachedSheet == nil }
+    if a == #selector(chooseFavoriteFolders(_:)) { return mainWindowKey }
     if a == #selector(addFavorite(_:)) {
       item.state = !activePane.isShowingTag
         && StateStore.shared.state.favorites.contains(activePane.url.standardizedFileURL.path) ? .on : .off
@@ -1189,12 +1262,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     if a == #selector(copyPaths(_:)) {
       return mainWindowKey && (!activePane.selection.isEmpty || !activePane.isShowingTag)
     }
-    if a == #selector(toggleColumns(_:)) { item.state = layout.hasColumns ? .on : .off; return !busy }
-    if a == #selector(toggleRows(_:)) { item.state = layout.hasRows ? .on : .off; return !busy }
-    if a == #selector(showFourPanes(_:)) { item.state = layout == .grid ? .on : .off; return !busy }
-    if a == #selector(toggleOrientation(_:)) { return !busy && layout.paneCount == 2 }
+    if a == #selector(toggleColumns(_:)) { item.state = layout.hasColumns ? .on : .off; return mainWindowKey && !busy }
+    if a == #selector(toggleRows(_:)) { item.state = layout.hasRows ? .on : .off; return mainWindowKey && !busy }
+    if a == #selector(showFourPanes(_:)) { item.state = layout == .grid ? .on : .off; return mainWindowKey && !busy }
+    if a == #selector(toggleOrientation(_:)) { return mainWindowKey && !busy && layout.paneCount == 2 }
     if a == #selector(saveWorkspace(_:)) || a == #selector(openWorkspace(_:))
-      || a == #selector(renameWorkspace(_:)) || a == #selector(deleteWorkspace(_:)) { return !busy }
+      || a == #selector(renameWorkspace(_:)) || a == #selector(deleteWorkspace(_:)) { return mainWindowKey && !busy }
     if a == #selector(saveCurrentPanesAsPreset(_:)) || a == #selector(createNewPreset(_:))
       || a == #selector(openPresetFromMenu(_:)) || a == #selector(openPresetInNewTabsFromMenu(_:))
       || a == #selector(editPresetFromMenu(_:)) || a == #selector(updatePresetFromCurrentPanesMenu(_:))
@@ -1202,44 +1275,40 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     {
       return mainWindowKey && !busy
     }
-    if a == #selector(restorePreviousWorkspace(_:)) { return !busy && previousWorkspace != nil }
-    if a == #selector(showList(_:)) { item.state = activePane.viewMode == .list ? .on : .off }
-    if a == #selector(showTiles(_:)) { item.state = activePane.viewMode == .tiles ? .on : .off }
-    if a == #selector(setAppearance(_:)) {
-      let names: [NSAppearance.Name?] = [nil, .aqua, .darkAqua]
-      if names.indices.contains(item.tag) {
-        item.state = StateStore.shared.state.appearance == names[item.tag]?.rawValue ? .on : .off
-      }
-    }
+    if a == #selector(restorePreviousWorkspace(_:)) { return mainWindowKey && !busy && previousWorkspace != nil }
+    if a == #selector(showList(_:)) { item.state = activePane.viewMode == .list ? .on : .off; return mainWindowKey }
+    if a == #selector(showTiles(_:)) { item.state = activePane.viewMode == .tiles ? .on : .off; return mainWindowKey }
     if a == #selector(showDateColumns(_:)) {
       let modifiedShown = activePane.table.tableColumn(withIdentifier: .init("modified"))?.isHidden == false
       let createdShown = activePane.table.tableColumn(withIdentifier: .init("created"))?.isHidden == false
       item.state = activePane.viewMode == .list && modifiedShown && createdShown ? .on : .off
+      return mainWindowKey
     }
     if a == #selector(toggleColumn(_:)) {
       guard let id = item.representedObject as? String,
             let column = activePane.table.tableColumn(withIdentifier: .init(id)) else { return false }
       item.state = column.isHidden ? .off : .on
-      return id != "name" && activePane.viewMode == .list
+      return mainWindowKey && id != "name" && activePane.viewMode == .list
     }
     if a == #selector(sortByColumn(_:)) {
       guard let id = item.representedObject as? String else { return false }
       item.state = activePane.currentSortKey == id ? .on : .off
-      return true
+      return mainWindowKey
     }
     if a == #selector(setSortOrder(_:)) {
       item.state = (activePane.currentSortAscending ? 1 : 0) == item.tag ? .on : .off
-      return true
+      return mainWindowKey
     }
-    if a == #selector(increaseDisplaySize(_:)) { return activePane.table.rowHeight < 38 }
-    if a == #selector(decreaseDisplaySize(_:)) { return activePane.table.rowHeight > 24 }
+    if a == #selector(increaseDisplaySize(_:)) { return mainWindowKey && activePane.table.rowHeight < 38 }
+    if a == #selector(decreaseDisplaySize(_:)) { return mainWindowKey && activePane.table.rowHeight > 24 }
     if a == #selector(setDensity(_:)) {
       item.state = Int(activePane.table.rowHeight) == item.tag ? .on : .off
+      return mainWindowKey
     }
-    if a == #selector(toggleHidden(_:)) { item.state = activePane.showHidden ? .on : .off }
-    if a == #selector(togglePanes(_:)) { item.state = dualPane ? .on : .off; return !busy }
-    if a == #selector(toggleSidebar(_:)) { item.state = rootSplit.splitViewItems[0].isCollapsed ? .off : .on }
-    if a == #selector(toggleInspector(_:)) { item.state = inspectorItem.isCollapsed ? .off : .on }
+    if a == #selector(toggleHidden(_:)) { item.state = activePane.showHidden ? .on : .off; return mainWindowKey }
+    if a == #selector(togglePanes(_:)) { item.state = dualPane ? .on : .off; return mainWindowKey && !busy }
+    if a == #selector(toggleSidebar(_:)) { item.state = rootSplit.splitViewItems[0].isCollapsed ? .off : .on; return mainWindowKey }
+    if a == #selector(toggleInspector(_:)) { item.state = inspectorItem.isCollapsed ? .off : .on; return mainWindowKey }
     let mutations: [Selector] = [
       #selector(newFolder(_:)), #selector(renameSelected(_:)), #selector(trashSelected(_:)),
       #selector(duplicateSelected(_:)), #selector(pasteFiles(_:)), #selector(undoOperation(_:)),
@@ -1265,7 +1334,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       #selector(removeAllTagsFromSelection(_:)),
     ]
     if let a, selectionActions.contains(a) { return mainWindowKey && !activePane.selection.isEmpty }
-    return true
+    return mainWindowKey
   }
   func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
     let id = item.itemIdentifier.rawValue

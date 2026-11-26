@@ -82,6 +82,12 @@ extension AppDelegate {
     StateStore.shared.save()
     let previous = browser!
     previous.statisticsTask?.cancel()
+    previous.historyTask?.cancel()
+    previous.statusDismissTask?.cancel()
+    previous.presetStatusTask?.cancel()
+    previous.inspectorModel.clear()
+    let queuedOpens = previous.externalOpenQueue
+    previous.externalOpenQueue = []
     previous.panes.forEach { $0.teardown() }
     previous.palette?.close()
     previous.historyWindow?.close()
@@ -90,12 +96,14 @@ extension AppDelegate {
     browser = BrowserWindowController(initial: nil, operations: previous.operations)
     browser.canUndo = previous.canUndo
     browser.previousWorkspace = previous.previousWorkspace
-    for (old, pane) in zip(previous.panes, browser.panes) {
-      pane.restoreSession(from: old)
+    let visible = Set(browser.layout.visibleIndices)
+    for (index, (old, pane)) in zip(previous.panes, browser.panes).enumerated() {
+      pane.restoreSession(from: old, isVisible: visible.contains(index))
     }
     browser.activate(browser.activePane)
     makeMenu()
     browser.showWindow(nil)
     browser.window?.makeFirstResponder(browser.activePane.fileView)
+    for request in queuedOpens { browser.enqueueExternalOpen(request) }
   }
 }

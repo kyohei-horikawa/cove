@@ -101,6 +101,7 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
         if let parentID = tagRow.tag.parentID,
            let parentIdx = rows.firstIndex(where: { $0.tagRow?.tag.id == parentID }) {
           table.selectRowIndexes(IndexSet(integer: parentIdx), byExtendingSelection: false)
+          table.scrollRowToVisible(parentIdx)
           return true
         }
         return false
@@ -245,6 +246,7 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
         add.bezelStyle = .inline
         add.showsBorderOnlyWhileMouseInside = true
         add.symbolConfiguration = .init(pointSize: 11, weight: .medium)
+        add.contentTintColor = .secondaryLabelColor
         add.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
           add.widthAnchor.constraint(equalToConstant: 22),
@@ -292,7 +294,7 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     if let tagRow = data.tagRow {
       return makeTagCell(tagRow)
     }
-    let cell = NSTableCellView()
+    let cell = SidebarCellView()
     cell.toolTip = data.url?.path
     let icon = NSImageView(
       image: NSImage(systemSymbolName: data.symbol, accessibilityDescription: nil) ?? NSImage())
@@ -304,6 +306,8 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     text.translatesAutoresizingMaskIntoConstraints = false
     cell.addSubview(icon)
     cell.addSubview(text)
+    cell.imageView = icon
+    cell.textField = text
     var textTrailing = cell.trailingAnchor
     if let path = data.favoritePath {
       let remove = FavoriteRemoveButton(
@@ -319,6 +323,7 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
       remove.contentTintColor = .secondaryLabelColor
       remove.translatesAutoresizingMaskIntoConstraints = false
       cell.addSubview(remove)
+      cell.accessoryButton = remove
       NSLayoutConstraint.activate([
         remove.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -2),
         remove.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
@@ -338,7 +343,7 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     return cell
   }
   private func makePresetCell(_ preset: PanePreset) -> NSView {
-    let cell = NSTableCellView()
+    let cell = SidebarCellView()
     cell.toolTip = preset.detailedToolTip
     let icon = NSImageView(
       image: NSImage(systemSymbolName: preset.layout.symbol, accessibilityDescription: preset.layout.localizedTitle) ?? NSImage())
@@ -372,7 +377,9 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
       count.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -8),
       count.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
     ])
+    cell.imageView = icon
     cell.textField = text
+    cell.secondaryLabel = count
     cell.setAccessibilityLabel("\(preset.name), \(preset.layout.localizedTitle), \(preset.folderSummary)")
     return cell
   }
@@ -380,7 +387,7 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     let cell = NSTableCellView()
     let fullPath = TagStore.shared.fullPathName(of: tagRow.tag.id)
     cell.toolTip = fullPath + "\n" + L("ファイルをドロップしてタグを付与")
-    let indent: CGFloat = 4 + CGFloat(tagRow.depth) * 14
+    let indent: CGFloat = 4 + CGFloat(min(tagRow.depth, 5)) * 14
 
     let dot = NSImageView(image: tagRow.tag.color.dotImage(diameter: 9))
     dot.translatesAutoresizingMaskIntoConstraints = false
@@ -608,7 +615,7 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
   }
   func tagDropTarget(pasteboard: NSPasteboard, sourceOperations: NSDragOperation,
                      row: Int, operation: NSTableView.DropOperation) -> (tag: TagItem, urls: [URL])? {
-    guard operation == .on, rows.indices.contains(row), let tagRow = rows[row].tagRow,
+    guard owner?.busy != true, operation == .on, rows.indices.contains(row), let tagRow = rows[row].tagRow,
           sourceOperations.contains(.copy),
           let urls = pasteboard.readObjects(forClasses: [NSURL.self],
             options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty else { return nil }
@@ -835,6 +842,20 @@ extension SidebarController: NSMenuDelegate {
       let clear = NSMenuItem(title: L("最近のフォルダをクリア"), action: #selector(clearRecentFolders(_:)), keyEquivalent: "")
       clear.target = self
       menu.addItem(clear)
+    }
+  }
+}
+
+@MainActor private final class SidebarCellView: NSTableCellView {
+  weak var secondaryLabel: NSTextField?
+  weak var accessoryButton: NSButton?
+  override var backgroundStyle: NSView.BackgroundStyle {
+    didSet {
+      let emphasized = backgroundStyle == .emphasized
+      imageView?.contentTintColor = emphasized ? .alternateSelectedControlTextColor : .controlAccentColor
+      secondaryLabel?.textColor = emphasized
+        ? NSColor.alternateSelectedControlTextColor.withAlphaComponent(0.85) : .tertiaryLabelColor
+      accessoryButton?.contentTintColor = emphasized ? .alternateSelectedControlTextColor : .secondaryLabelColor
     }
   }
 }

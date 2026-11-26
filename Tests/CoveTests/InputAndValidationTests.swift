@@ -320,12 +320,121 @@ import Testing
     #selector(BrowserWindowController.duplicateSelected(_:)),
     #selector(BrowserWindowController.newFolder(_:)),
     #selector(BrowserWindowController.focusPath(_:)),
+    #selector(BrowserWindowController.toggleColumns(_:)),
+    #selector(BrowserWindowController.saveWorkspace(_:)),
+    #selector(BrowserWindowController.showList(_:)),
+    #selector(BrowserWindowController.toggleHidden(_:)),
+    #selector(BrowserWindowController.openFolder(_:)),
+    #selector(BrowserWindowController.showCommandPalette(_:)),
+    #selector(BrowserWindowController.chooseFavoriteFolders(_:)),
   ] {
     let item = NSMenuItem(title: "", action: selector, keyEquivalent: "")
     #expect(!browser.validateMenuItem(item))
   }
+  // App-wide utility actions remain enabled even when main window is not key.
+  #expect(browser.validateMenuItem(NSMenuItem(title: "", action: #selector(BrowserWindowController.showHistory(_:)), keyEquivalent: "")))
+  #expect(browser.validateMenuItem(NSMenuItem(title: "", action: #selector(BrowserWindowController.setAppearance(_:)), keyEquivalent: "")))
   // Collapsed pane cannot become active even if activate(_:) is invoked directly.
   browser.setPaneLayout(.single)
   browser.activate(browser.panes[1])
   #expect(browser.activeIndex == 0)
+}
+
+@Test @MainActor func browserWindowUndoEscSearchBreadcrumbAndTagFallbackBehaveSafely() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent("cove-ux-fixes-\(UUID().uuidString)", isDirectory: true)
+  try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+  let targetFile = root.appendingPathComponent("alpha.txt")
+  try Data("ok".utf8).write(to: targetFile)
+  defer { try? FileManager.default.removeItem(at: root) }
+
+  let originalTagStore = TagStore.shared
+  let originalRecent = StateStore.shared.state.recent
+  TagStore.shared = TagStore(fileURL: root.appendingPathComponent("tags.json"))
+  defer {
+    TagStore.shared = originalTagStore
+    StateStore.shared.state.recent = originalRecent
+  }
+
+  let browser = BrowserWindowController(
+    initial: root,
+    operations: FileOperations(journalURL: root.appendingPathComponent("ops.jsonl")))
+  browser.restoringWorkspace = true
+  defer {
+    browser.restoringWorkspace = true
+    browser.panes.forEach { $0.teardown() }
+    browser.window?.close()
+  }
+
+  // 1. BrowserWindow routes Undo to BrowserWindowController when sidebar (non-text) has focus.
+  let win = try #require(browser.window as? BrowserWindow)
+  let undoItem = NSMenuItem(title: "Undo", action: #selector(BrowserWindowController.undo(_:)), keyEquivalent: "z")
+  win.makeFirstResponder(browser.sidebar.table)
+  browser.canUndo = false
+  #expect(!win.validateUserInterfaceItem(undoItem))
+  browser.canUndo = true
+  #expect(win.validateUserInterfaceItem(undoItem))
+  browser.busy = true
+  #expect(!win.validateUserInterfaceItem(undoItem))
+  browser.busy = false
+
+  // 2. Esc closes active search from both FileTable and FileGrid.
+  let pane = browser.activePane
+  pane.focusSearch()
+  pane.search.stringValue = "alpha"
+  pane.finishSearch()
+  #expect(!pane.search.isHidden)
+  let esc = try #require(NSEvent.keyEvent(
+    with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+    windowNumber: win.windowNumber, context: nil, characters: "\u{1B}",
+    charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53))
+  pane.table.keyDown(with: esc)
+  #expect(pane.search.isHidden)
+  #expect(pane.search.stringValue.isEmpty)
+
+  pane.setViewMode(.tiles)
+  pane.focusSearch()
+  pane.search.stringValue = "alpha"
+  pane.finishSearch()
+  #expect(!pane.search.isHidden)
+  pane.grid.keyDown(with: esc)
+  #expect(pane.search.isHidden)
+  #expect(pane.search.stringValue.isEmpty)
+  pane.setViewMode(.list)
+
+  // 3. Breadcrumb is non-editable, clears url in tag mode, and populates tag lineage in popup menu.
+  #expect(!pane.breadcrumb.isEditable)
+  let parentTag = try TagStore.shared.createTag(name: "Work", color: .orange)
+  let childTag = try TagStore.shared.createTag(name: "Work", color: .blue, parentID: parentTag.id)
+  pane.openTag(childTag.id)
+  #expect(pane.breadcrumb.url == nil)
+  let popupMenu = NSMenu()
+  pane.pathControl(pane.breadcrumb, willPopUp: popupMenu)
+  #expect(popupMenu.items.count == 2)
+  #expect(popupMenu.items[0].representedObject as? String == childTag.id.uuidString)
+  #expect(popupMenu.items[1].representedObject as? String == parentTag.id.uuidString)
+
+  // 4. File > Tags submenu shows a disabled placeholder item instead of an empty menu when nothing is selected.
+  let fileTagsMenu = NSMenu()
+  browser.fileTagMenuDelegate.menuNeedsUpdate(fileTagsMenu)
+  #expect(fileTagsMenu.items.count == 1)
+  #expect(fileTagsMenu.items[0].isEnabled == false)
+
+  // 5. openDirectPath reveals a regular file in its folder even if a search filter was active.
+  pane.navigate(root)
+  for _ in 0..<50 where pane.rows.isEmpty {
+    try await Task.sleep(for: .milliseconds(10))
+  }
+  pane.focusSearch()
+  pane.search.stringValue = "nonexistent-filter"
+  pane.openDirectPath(targetFile)
+  for _ in 0..<50 where pane.selection.first?.url.standardizedFileURL.path != targetFile.standardizedFileURL.path {
+    try await Task.sleep(for: .milliseconds(10))
+  }
+  #expect(pane.search.stringValue.isEmpty)
+  #expect(pane.selection.map(\.name) == ["alpha.txt"])
+
+  // 6. applySaved(loadIfHidden: false) on an already-loaded pane does not trigger a reload/watcher.
+  let revBefore = pane.revision
+  pane.applySaved(SavedPane(paths: [root.path], selectedTab: 0, showHidden: false), loadIfHidden: false)
+  #expect(pane.revision == revBefore)
 }

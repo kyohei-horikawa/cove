@@ -13,14 +13,20 @@ extension BrowserWindowController: NSMenuDelegate {
     previousWorkspace = captureWorkspace(name: L("直前の配置"))
     restoringWorkspace = true
     let targetLayout = snapshot.resolvedLayout
+    let visible = Set(targetLayout.visibleIndices)
     for (index, (pane, saved)) in zip(panes, snapshot.panes).enumerated() {
-      pane.applySaved(saved, loadIfHidden: targetLayout.visibleIndices.contains(index))
+      pane.applySaved(saved, loadIfHidden: visible.contains(index))
+    }
+    for index in panes.indices where !visible.contains(index) && panes[index].isViewLoaded {
+      panes[index].stopMonitoring()
     }
     layout = targetLayout
     if layout != .single { lastSplitLayout = layout }
     applyPaneLayout(balance: true)
     rootSplit.splitViewItems[0].isCollapsed = !snapshot.sidebarVisible
     inspectorItem.isCollapsed = !snapshot.inspectorVisible
+    lastSidebarCollapsed = rootSplit.splitViewItems[0].isCollapsed
+    lastInspectorCollapsed = inspectorItem.isCollapsed
     activate(panes[snapshot.activePane])
     window?.makeFirstResponder(activePane.fileView)
     restoringWorkspace = false

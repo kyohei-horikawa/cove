@@ -128,11 +128,11 @@ import UniformTypeIdentifiers
     guard selectionCount == 1, let entry = entries.first else { return }
     if entry.isSymbolicLink {
       let path = entry.url.path
-      task = Task {
+      task = Task { [weak self] in
         let target = await Task.detached(priority: .utility) {
           try? FileManager.default.destinationOfSymbolicLink(atPath: path)
         }.value
-        guard !Task.isCancelled else { return }
+        guard let self, !Task.isCancelled else { return }
         self.symlinkTarget = target
       }
       return
@@ -145,7 +145,8 @@ import UniformTypeIdentifiers
       self?.previewLoading = false
       self?.previewRequest = nil
     }
-    task = Task {
+    task = Task { [weak self] in
+      guard let self else { return }
       do {
         let result = try await service.metadata(at: entry.url)
         guard !Task.isCancelled else { return }

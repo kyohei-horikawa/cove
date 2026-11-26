@@ -20,6 +20,7 @@ import CoveCore
   var parent: (() -> Void)?
   var breadcrumbLeft: (() -> Void)?
   var breadcrumbRight: (() -> Void)?
+  var cancelSearch: (() -> Bool)?
   var receiveFiles: (([URL]) -> Void)?
   var receiveFilesAt: (([URL], URL?) -> Void)?
   var selectionChanged: (() -> Void)?
@@ -57,12 +58,21 @@ import CoveCore
   }
   override func keyDown(with event: NSEvent) {
     let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+    if event.keyCode == 53 && mods.isEmpty, cancelSearch?() == true {
+      return
+    }
     if mods.isEmpty, selectionIndexPaths.isEmpty, [123, 124, 125, 126, 115, 119].contains(event.keyCode),
        numberOfItems(inSection: 0) > 0 {
       let index = event.keyCode == 119 ? numberOfItems(inSection: 0) - 1 : 0
       let path = IndexPath(item: index, section: 0)
       selectionIndexPaths = [path]
-      scrollToItems(at: [path], scrollPosition: .top)
+      if let frame = collectionViewLayout?.layoutAttributesForItem(at: path)?.frame {
+        if !visibleRect.contains(frame) {
+          _ = scrollToVisible(frame.insetBy(dx: -8, dy: -8))
+        }
+      } else {
+        scrollToItems(at: [path], scrollPosition: .nearestHorizontalEdge)
+      }
       selectionChanged?()
       return
     }

@@ -50,6 +50,7 @@ import AppKit
   var parent: (() -> Void)?
   var breadcrumbLeft: (() -> Void)?
   var breadcrumbRight: (() -> Void)?
+  var cancelSearch: (() -> Bool)?
   override func becomeFirstResponder() -> Bool {
     activate?()
     return super.becomeFirstResponder()
@@ -73,6 +74,9 @@ import AppKit
   }
   override func keyDown(with event: NSEvent) {
     let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+    if event.keyCode == 53 && mods.isEmpty, cancelSearch?() == true {
+      return
+    }
     if event.keyCode == 49 && mods.isEmpty {
       preview?()
       return

@@ -72,7 +72,10 @@ struct FileBrowserBackup: Codable {
         let previous = backup?.folderApplication.flatMap { Bundle(url: URL(fileURLWithPath: $0))?.bundleIdentifier }
         try? setFolderHandler(backup?.folderHandler ?? previous ?? "com.apple.finder")
       }
-      if isEnabled { try setViewer(backup?.fileViewer) }
+      if isEnabled {
+        let restoredViewer = backup?.fileViewer == identifier ? nil : backup?.fileViewer
+        try setViewer(restoredViewer)
+      }
       store.state.fileBrowserBackup = nil
       store.save()
       return true
