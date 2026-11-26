@@ -52,3 +52,25 @@ extension SharedStoreTests {
     #expect(!browser.validateMenuItem(ejectItem))
   }
 }
+
+extension SharedStoreTests {
+  @Test @MainActor func interruptedListingResumesWatchingAfterFailedEject() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let pane = PaneController(number: 1, saved: nil, initial: folder)
+    _ = pane.view
+    defer { pane.teardown() }
+    pane.reload()
+    await pane.releaseVolumeHandles().value
+    pane.reload(background: true)
+
+    let item = folder.appendingPathComponent("after-release.txt")
+    try Data().write(to: item)
+    let deadline = ContinuousClock.now + .seconds(5)
+    while !pane.rows.contains(where: { $0.url == item }) && ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    #expect(pane.rows.contains { $0.url == item })
+  }
+}

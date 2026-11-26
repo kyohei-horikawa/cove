@@ -526,3 +526,4 @@
 "「%@」を取り出しています…" = "Ejecting “%@”…";
 "「%@」を取り出しました" = "Ejected “%@”";
 "「%@」を取り出せませんでした" = "Could not eject “%@”";
+"このドライブは使用中です。ファイル操作の完了を待ち、開いている書類やこのドライブを使用するターミナルを閉じてから、もう一度取り出してください。" = "This drive is in use. Wait for file operations to finish, close documents and terminal sessions using the drive, then try ejecting it again.";
