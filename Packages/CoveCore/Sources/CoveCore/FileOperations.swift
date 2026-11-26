@@ -514,6 +514,223 @@ public actor FileOperations: FileOperating {
       inaccessibleDirectories: inaccessible,
       permissionDenied: sawPermissionDenied && scannedCount == 0)
   }
+
+  /// Resolves the original location of a trashed item using:
+  /// 1. In-memory Undo history
+  /// 2. Persistent Cove audit journal (`operations.jsonl`, survives restarts)
+  /// 3. Read-only Finder `.DS_Store` (`ptbL`/`ptbN`) metadata fallback
+  public func originalLocationForTrashedItem(
+    _ trashedURL: URL,
+    homeTrash: URL = DirectoryService.homeTrashURL()
+  ) -> URL? {
+    let std = URL(fileURLWithPath: trashedURL.standardizedFileURL.path)
+    guard DirectoryService.isPathInTrash(std, homeTrash: homeTrash) else { return nil }
+
+    // 1. In-memory undo stack (newest first).
+    for item in undoStack.reversed() {
+      if case .trash(let current, let original, _) = item,
+         current.standardizedFileURL.path == std.path
+      {
+        let resolved = URL(fileURLWithPath: original.standardizedFileURL.path)
+        if !DirectoryService.isPathInTrash(resolved, homeTrash: homeTrash) {
+          return resolved
+        }
+      }
+    }
+
+    // 2. Persistent operations.jsonl journal (newest first, survives app restarts).
+    if let journalMatch = latestJournalOriginalPath(forTrashedPath: std.path) {
+      let resolved = URL(fileURLWithPath: journalMatch).standardizedFileURL
+      if !DirectoryService.isPathInTrash(resolved, homeTrash: homeTrash) {
+        return URL(fileURLWithPath: resolved.path)
+      }
+    }
+
+    // 3. Read-only Finder .DS_Store ptbL/ptbN fallback.
+    return DSStorePutBackReader.putBackURL(for: std, homeTrash: homeTrash)
+  }
+
+  /// Batch-resolves original locations for multiple trashed items in a single journal / `.DS_Store` pass.
+  public func originalLocationsForTrashedItems(
+    _ trashedURLs: [URL],
+    homeTrash: URL = DirectoryService.homeTrashURL()
+  ) -> [String: URL] {
+    guard !trashedURLs.isEmpty else { return [:] }
+    var resolved: [String: URL] = [:]
+    var remaining = Set<String>()
+    var urlByPath: [String: URL] = [:]
+    for raw in trashedURLs {
+      let std = URL(fileURLWithPath: raw.standardizedFileURL.path)
+      guard DirectoryService.isPathInTrash(std, homeTrash: homeTrash) else { continue }
+      remaining.insert(std.path)
+      urlByPath[std.path] = std
+    }
+    guard !remaining.isEmpty else { return [:] }
+
+    // 1. In-memory undo stack (newest first).
+    for item in undoStack.reversed() where !remaining.isEmpty {
+      if case .trash(let current, let original, _) = item {
+        let key = current.standardizedFileURL.path
+        if remaining.contains(key) {
+          let dest = URL(fileURLWithPath: original.standardizedFileURL.path)
+          if !DirectoryService.isPathInTrash(dest, homeTrash: homeTrash) {
+            resolved[key] = dest
+            remaining.remove(key)
+          }
+        }
+      }
+    }
+
+    // 2. Single-pass persistent operations.jsonl scan (newest first).
+    if !remaining.isEmpty,
+       let raw = try? String(contentsOf: journalURL, encoding: .utf8),
+       !raw.isEmpty
+    {
+      var superseded = Set<String>()
+      for line in raw.split(whereSeparator: \.isNewline).reversed() where !remaining.isEmpty {
+        guard let data = line.data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let op = obj["operation"] as? String
+        else { continue }
+        let source = obj["source"] as? String ?? ""
+        let destination = obj["destination"] as? String ?? ""
+        if op == "done:trash", !source.isEmpty, !destination.isEmpty {
+          let key = URL(fileURLWithPath: destination).standardizedFileURL.path
+          if remaining.contains(key) && !superseded.contains(key) {
+            let dest = URL(fileURLWithPath: source).standardizedFileURL
+            if !DirectoryService.isPathInTrash(dest, homeTrash: homeTrash) {
+              resolved[key] = URL(fileURLWithPath: dest.path)
+              remaining.remove(key)
+            }
+          }
+        } else if (op == "done:restore-trash" || op == "done:undo-restore"), !source.isEmpty {
+          let key = URL(fileURLWithPath: source).standardizedFileURL.path
+          if remaining.contains(key) {
+            superseded.insert(key)
+          }
+        }
+      }
+    }
+
+    // 3. Read-only Finder .DS_Store fallback.
+    for key in remaining {
+      if let url = urlByPath[key],
+         let dest = DSStorePutBackReader.putBackURL(for: url, homeTrash: homeTrash)
+      {
+        resolved[key] = dest
+      }
+    }
+    return resolved
+  }
+
+  private func latestJournalOriginalPath(forTrashedPath trashedPath: String) -> String? {
+    guard let raw = try? String(contentsOf: journalURL, encoding: .utf8), !raw.isEmpty else {
+      return nil
+    }
+    let lines = raw.split(whereSeparator: \.isNewline)
+    for line in lines.reversed() {
+      guard let data = line.data(using: .utf8),
+            let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+            let op = obj["operation"] as? String
+      else { continue }
+      let source = obj["source"] as? String ?? ""
+      let destination = obj["destination"] as? String ?? ""
+      if op == "done:trash",
+         URL(fileURLWithPath: destination).standardizedFileURL.path == trashedPath,
+         !source.isEmpty
+      {
+        return source
+      }
+      if (op == "done:restore-trash" || op == "done:undo-restore"),
+         URL(fileURLWithPath: source).standardizedFileURL.path == trashedPath
+      {
+        return nil
+      }
+    }
+    return nil
+  }
+
+  /// Restores a trashed item back to its known original path without overwriting.
+  public func putBackFromTrash(
+    _ trashedURL: URL,
+    homeTrash: URL = DirectoryService.homeTrashURL()
+  ) throws -> URL {
+    guard let original = originalLocationForTrashedItem(trashedURL, homeTrash: homeTrash) else {
+      throw CoveError.unsupported("元の場所の情報が見つかりません。「指定フォルダへ復元…」で復元先を選択できます。")
+    }
+    return try restoreFromTrash(trashedURL, to: original, homeTrash: homeTrash)
+  }
+
+  /// Moves a trashed item out of Trash to a specific destination URL without overwriting.
+  /// Uses atomic `RENAME_EXCL` on the same volume, or verified SHA-256 copy + Trash removal across volumes.
+  public func restoreFromTrash(
+    _ trashedURL: URL,
+    to destinationURL: URL,
+    homeTrash: URL = DirectoryService.homeTrashURL()
+  ) throws -> URL {
+    try Task.checkCancellation()
+    let source = URL(fileURLWithPath: trashedURL.standardizedFileURL.path)
+    let destination = URL(fileURLWithPath: destinationURL.standardizedFileURL.path)
+    guard DirectoryService.isPathInTrash(source, homeTrash: homeTrash) else {
+      throw CoveError.unsupported("ゴミ箱内の項目のみ復元できます: \(source.path)")
+    }
+    guard !DirectoryService.isPathInTrash(destination, homeTrash: homeTrash) else {
+      throw CoveError.unsupported("ゴミ箱の中へは復元できません: \(destination.path)")
+    }
+    try Self.validateName(destination.lastPathComponent)
+    guard exists(source) else {
+      throw CoveError.io("復元する項目が見つかりません: \(source.path)")
+    }
+    let parent = destination.deletingLastPathComponent()
+    let parentValues = try? parent.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+    guard parentValues?.isDirectory == true, parentValues?.isSymbolicLink != true else {
+      throw CoveError.io("復元先フォルダが見つかりません: \(parent.path)")
+    }
+    try ensureFree(destination)
+    try log("begin:restore-trash", source, destination)
+
+    do {
+      try exclusiveRename(source, destination)
+    } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(EXDEV) {
+      // Cross-volume restore: verified copy first, then remove trashed source only after verification succeeds.
+      try copy(source, to: destination)
+      removeTrashedItemWithoutFollowingSymlinks(source)
+    }
+
+    undoStack.removeAll { item in
+      if case .trash(let current, _, _) = item {
+        return current.standardizedFileURL.path == source.path || !exists(current)
+      }
+      return false
+    }
+    logBestEffort("done:restore-trash", source, destination)
+    return destination
+  }
+
+  private func removeTrashedItemWithoutFollowingSymlinks(_ url: URL) {
+    let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+    if values?.isDirectory == true && values?.isSymbolicLink != true {
+      var stack: [URL] = [url]
+      while let currentDir = stack.popLast() {
+        _ = currentDir.withUnsafeFileSystemRepresentation { ptr -> Int32 in
+          guard let ptr else { return -1 }
+          return chmod(ptr, 0o700)
+        }
+        if let children = try? fm.contentsOfDirectory(
+          at: currentDir, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey], options: [])
+        {
+          for child in children {
+            if let v = try? child.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+               v.isDirectory == true, v.isSymbolicLink != true
+            {
+              stack.append(child)
+            }
+          }
+        }
+      }
+    }
+    try? fm.removeItem(at: url)
+  }
   public func undo() throws -> String {
     try undoWithOutcome().message
   }
