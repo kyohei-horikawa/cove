@@ -434,9 +434,28 @@ public actor FileOperations: FileOperating {
         continue
       }
 
-      guard !children.isEmpty else { continue }
-      try log("begin:empty-trash", dir)
+      let allNames = Set(children.map(\.lastPathComponent))
+      var userChildren: [URL] = []
+      var companionMetadata: [URL] = []
       for child in children {
+        let name = child.lastPathComponent
+        if name == ".localized" {
+          continue
+        }
+        if name == ".DS_Store" {
+          companionMetadata.append(child)
+          continue
+        }
+        if name.hasPrefix("._") && allNames.contains(String(name.dropFirst(2))) {
+          companionMetadata.append(child)
+          continue
+        }
+        userChildren.append(child)
+      }
+
+      guard !userChildren.isEmpty else { continue }
+      try log("begin:empty-trash", dir)
+      for child in userChildren {
         try Task.checkCancellation()
         let childURL = URL(fileURLWithPath: dir.appendingPathComponent(child.lastPathComponent).standardizedFileURL.path)
         guard DirectoryService.isPathInTrash(childURL, homeTrash: homeTrash), childURL.path != dir.path else {
@@ -470,6 +489,13 @@ public actor FileOperations: FileOperating {
         } catch {
           failures.append(EmptyTrashFailure(path: childURL.path, reason: error.localizedDescription))
         }
+      }
+      for meta in companionMetadata {
+        let metaURL = URL(fileURLWithPath: dir.appendingPathComponent(meta.lastPathComponent).standardizedFileURL.path)
+        guard DirectoryService.isPathInTrash(metaURL, homeTrash: homeTrash), metaURL.path != dir.path else {
+          continue
+        }
+        try? fm.removeItem(at: metaURL)
       }
       logBestEffort("done:empty-trash", dir)
     }

@@ -107,6 +107,7 @@ extension DirectoryService {
         let normalizedDir = URL(fileURLWithPath: dir.standardizedFileURL.path)
         do {
           let items = try entries(at: normalizedDir, includingHidden: includingHidden)
+            .filter { $0.name != ".DS_Store" && $0.name != ".localized" }
           scanned.append(normalizedDir)
           allEntries.append(contentsOf: items)
         } catch let error where Self.isTrashPermissionError(error) {

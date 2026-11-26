@@ -18,10 +18,12 @@ import Testing
 
   let fileA = homeTrash.appendingPathComponent("old-note.txt")
   let fileB = volTrash.appendingPathComponent("DSC001.ARW")
-  let hidden = homeTrash.appendingPathComponent(".DS_Store")
+  let hiddenUserFile = homeTrash.appendingPathComponent(".env")
+  let dsStore = homeTrash.appendingPathComponent(".DS_Store")
   try Data("a".utf8).write(to: fileA)
   try Data("b".utf8).write(to: fileB)
-  try Data("h".utf8).write(to: hidden)
+  try Data("h".utf8).write(to: hiddenUserFile)
+  try Data("ds".utf8).write(to: dsStore)
 
   // trashDirectories collects primary home Trash plus mounted external volume .Trashes/<uid>.
   let dirs = DirectoryService.trashDirectories(homeTrash: homeTrash, mountedVolumes: [URL(fileURLWithPath: "/"), vol], uid: 501)
@@ -34,8 +36,9 @@ import Testing
   #expect(combined.inaccessibleDirectories.isEmpty)
   #expect(combined.entries.map(\.name) == ["DSC001.ARW", "old-note.txt"])
 
+  // Real user hidden files appear when includingHidden is true, while Finder's .DS_Store is excluded.
   let withHidden = try await service.trashEntries(in: dirs, includingHidden: true)
-  #expect(withHidden.entries.map(\.name) == [".DS_Store", "DSC001.ARW", "old-note.txt"])
+  #expect(withHidden.entries.map(\.name) == [".env", "DSC001.ARW", "old-note.txt"])
 
   // Permission-denied Trash directory sets permissionDenied when no directory is readable.
   _ = restricted.withUnsafeFileSystemRepresentation { p in p.map { chmod($0, 0o000) } ?? -1 }
@@ -100,4 +103,27 @@ import Testing
   let logText = try String(contentsOf: journal, encoding: .utf8)
   #expect(logText.contains("begin:empty-trash"))
   #expect(logText.contains("done:empty-trash"))
+
+  // .DS_Store alone must report 0 removed items (Trash already empty).
+  try Data("ds".utf8).write(to: homeTrash.appendingPathComponent(".DS_Store"))
+  let dsOnlyOutcome = try await ops.emptyTrash(in: [homeTrash], homeTrash: homeTrash)
+  #expect(dsOnlyOutcome.removedCount == 0)
+  #expect(dsOnlyOutcome.failures.isEmpty)
+
+  // 1 user item + .DS_Store must count as exactly 1 item deleted (no +1 from Finder metadata).
+  try Data("real".utf8).write(to: homeTrash.appendingPathComponent("photo.jpg"))
+  let onePlusDS = try await ops.emptyTrash(in: [homeTrash], homeTrash: homeTrash)
+  #expect(onePlusDS.removedCount == 1)
+  #expect(onePlusDS.failures.isEmpty)
+  #expect(!FileManager.default.fileExists(atPath: homeTrash.appendingPathComponent("photo.jpg").path))
+  #expect(!FileManager.default.fileExists(atPath: homeTrash.appendingPathComponent(".DS_Store").path))
+
+  // Real user hidden file (.env) + .DS_Store still counts as 1 user item and deletes cleanly.
+  try Data("secret".utf8).write(to: homeTrash.appendingPathComponent(".env"))
+  try Data("ds".utf8).write(to: homeTrash.appendingPathComponent(".DS_Store"))
+  let hiddenOutcome = try await ops.emptyTrash(in: [homeTrash], homeTrash: homeTrash)
+  #expect(hiddenOutcome.removedCount == 1)
+  #expect(hiddenOutcome.failures.isEmpty)
+  #expect(!FileManager.default.fileExists(atPath: homeTrash.appendingPathComponent(".env").path))
+  #expect(!FileManager.default.fileExists(atPath: homeTrash.appendingPathComponent(".DS_Store").path))
 }

@@ -487,7 +487,9 @@
 "ゴミ箱を空にする" = "Empty Trash";
 "ゴミ箱を空にしますか？" = "Empty Trash?";
 "ゴミ箱内の項目は完全に削除され、⌘Z（取り消す）では元に戻せません。" = "Items in Trash will be permanently deleted and cannot be restored with ⌘Z (Undo).";
+"ゴミ箱内の1項目は完全に削除され、⌘Z（取り消す）では元に戻せません。" = "1 item in Trash will be permanently deleted and cannot be restored with ⌘Z (Undo).";
 "ゴミ箱内の%@項目は完全に削除され、⌘Z（取り消す）では元に戻せません。" = "%@ items in Trash will be permanently deleted and cannot be restored with ⌘Z (Undo).";
+"ゴミ箱を空にしました（1項目を削除）" = "Emptied Trash (1 item deleted)";
 "ゴミ箱を空にしました（%@項目を削除）" = "Emptied Trash (%@ items deleted)";
 "ゴミ箱はすでに空です" = "Trash is already empty";
 "ゴミ箱から%@項目を削除（%@項目は削除できませんでした）" = "Deleted %@ items from Trash (%@ could not be deleted)";

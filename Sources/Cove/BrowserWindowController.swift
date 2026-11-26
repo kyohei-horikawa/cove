@@ -619,9 +619,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     alert.alertStyle = .critical
     alert.messageText = L("ゴミ箱を空にしますか？")
     if activePane.isShowingTrash && !activePane.trashPermissionDenied && !activePane.allEntries.isEmpty {
-      alert.informativeText = L(
-        "ゴミ箱内の%@項目は完全に削除され、⌘Z（取り消す）では元に戻せません。",
-        activePane.allEntries.count.formatted())
+      let count = activePane.allEntries.count
+      alert.informativeText = count == 1
+        ? L("ゴミ箱内の1項目は完全に削除され、⌘Z（取り消す）では元に戻せません。")
+        : L("ゴミ箱内の%@項目は完全に削除され、⌘Z（取り消す）では元に戻せません。", count.formatted())
     } else {
       alert.informativeText = L("ゴミ箱内の項目は完全に削除され、⌘Z（取り消す）では元に戻せません。")
     }
@@ -644,6 +645,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
             outcome.removedCount.formatted(), outcome.failures.count.formatted())
         } else if outcome.removedCount == 0 {
           self.pendingCompletionStatus = L("ゴミ箱はすでに空です")
+        } else if outcome.removedCount == 1 {
+          self.pendingCompletionStatus = L("ゴミ箱を空にしました（1項目を削除）")
         } else {
           self.pendingCompletionStatus = L("ゴミ箱を空にしました（%@項目を削除）", outcome.removedCount.formatted())
         }

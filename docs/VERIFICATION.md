@@ -240,7 +240,7 @@ Terminal画面への操作ツールアクセスは拒否されたため、別の
 ## ゴミ箱を空にする・フルディスクアクセス案内改善（2026-11-26）
 `swift test --package-path Packages/CoveCore`（43件成功、新規1件）、`swift test`（35件成功、既存ゴミ箱テスト拡張＋日英翻訳11組追加網羅）、`swift build`、`./scripts/build-app.sh release`（警告0件、`Apple Development`署名）、`codesign --verify --deep --strict build/Cove.app`に成功。
 
-- **CoveCore自動検証（新規1件）**: 隔離一時ディレクトリで `FileOperations.emptyTrash` がゴミ箱外ディレクトリを `CoveError.unsupported` で拒否すること、検証済みゴミ箱（ホーム＋外付け `.Trashes/501`）直下の通常ファイル・読取専用サブフォルダ・シンボリックリンクを削除しつつゴミ箱ディレクトリ本体とシンボリックリンク先の実ファイル（ゴミ箱外）を保持すること、`operations.jsonl` に `begin:empty-trash`／`done:empty-trash` を記録し、削除済みの `.trash` Undo 項目のみ自動で掃除することを確認した。
+- **CoveCore自動検証（新規1件）**: 隔離一時ディレクトリで `FileOperations.emptyTrash` がゴミ箱外ディレクトリを `CoveError.unsupported` で拒否すること、検証済みゴミ箱（ホーム＋外付け `.Trashes/501`）直下の通常ファイル・読取専用サブフォルダ・シンボリックリンクを削除しつつゴミ箱ディレクトリ本体とシンボリックリンク先の実ファイル（ゴミ箱外）を保持すること、`operations.jsonl` に `begin:empty-trash`／`done:empty-trash` を記録し、削除済みの `.trash` Undo 項目のみ自動で掃除すること、および `.DS_Store` 単独時に 0 件扱いとなること・実ファイル 1 件またはユーザー隠しファイル 1 件＋`.DS_Store` の削除が 1 件として正確に数えられることを確認した。
 - **GUI自動検証**: ゴミ箱バナー（`trashBar`）の通常フォルダ非表示、`emptyTrash(_:)` の `validateMenuItem`（メインウィンドウ非キー時無効）ガード、および日英翻訳キー・置換個数一致を確認した。
 - **隔離スモーク検証**: 専用一時 `--state-directory` で release 版 `build/Cove.app` の起動・`state.json` 保存・終了およびライブ `~/Library/Application Support/Cove/` 未変更を確認した。
 - **未検証**: 実 `~/.Trash` / `.Trashes/<uid>` を対象にした「ゴミ箱を空にする…」の実実行、クリティカル確認ダイアログ・ゴミ箱バナー・「Cove.appを表示」ボタンの GUI 実クリック操作、画面収録による外観目視、VoiceOver。
