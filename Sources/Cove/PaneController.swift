@@ -2641,8 +2641,17 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     table.scrollRowToVisible(index)
   }
   private func navigateDisclosure(expand: Bool) -> Bool {
-    guard showsFolderDisclosure, table.selectedRowIndexes.count == 1,
-          rows.indices.contains(table.selectedRow) else { return false }
+    guard showsFolderDisclosure else { return false }
+    if !expand, table.selectedRowIndexes.isEmpty, !expandedFolders.isEmpty {
+      rows.removeAll { rowDepths[$0.url] != nil }
+      resetDisclosure()
+      pendingSessionSelection = nil
+      reloadFileViews()
+      updateFooter()
+      applyFilter()
+      return true
+    }
+    guard table.selectedRowIndexes.count == 1, rows.indices.contains(table.selectedRow) else { return false }
     let index = table.selectedRow
     let entry = rows[index]
     let depth = rowDepths[entry.url] ?? 0

@@ -92,3 +92,71 @@ import Testing
   #expect(pane.selection.map(\.name) == ["Parent", "photo.txt"])
   #expect(pane.trashSelectionURLs == [parent])
 }
+
+@Test @MainActor func unmodifiedLeftWithNoSelectionCollapsesNestedAndPendingFoldersInItsPane() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+  let parent = root.appendingPathComponent("Parent/Nested", isDirectory: true)
+  let pending = root.appendingPathComponent("Pending", isDirectory: true)
+  let fm = FileManager.default
+  try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+  defer { try? fm.removeItem(at: root) }
+  try fm.createDirectory(at: pending, withIntermediateDirectories: true)
+  try Data().write(to: parent.appendingPathComponent("photo.txt"))
+  try Data().write(to: pending.appendingPathComponent("pending.txt"))
+  let pane = PaneController(number: 1, saved: nil, initial: root)
+  let other = PaneController(number: 2, saved: nil, initial: root)
+  for controller in [pane, other] {
+    controller.loadViewIfNeeded()
+    controller.reload()
+  }
+  defer { pane.teardown(); other.teardown() }
+
+  func waitForRows(_ expected: [String], in controller: PaneController) async throws {
+    for _ in 0..<100 where controller.rows.map(\.name) != expected {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    try #require(controller.rows.map(\.name) == expected)
+  }
+  func press(_ key: UInt16, in controller: PaneController) throws {
+    let character = key == 123 ? "\u{F702}" : "\u{F703}"
+    let event = try #require(NSEvent.keyEvent(
+      with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+      windowNumber: 0, context: nil, characters: character,
+      charactersIgnoringModifiers: character, isARepeat: false, keyCode: key))
+    controller.table.keyDown(with: event)
+  }
+  let roots = ["Parent", "Pending"]
+  let branch = ["Parent", "Nested", "Pending"]
+  for controller in [pane, other] {
+    try await waitForRows(roots, in: controller)
+    controller.table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+    try press(124, in: controller)
+    try await waitForRows(branch, in: controller)
+  }
+
+  pane.table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+  try press(124, in: pane)
+  try await waitForRows(["Parent", "Nested", "photo.txt", "Pending"], in: pane)
+  pane.table.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
+  try press(123, in: pane)
+  #expect(pane.selection.map(\.name) == ["Nested"])
+  #expect(pane.rows.map(\.name).contains("photo.txt"))
+
+  pane.table.selectRowIndexes(IndexSet([0, 3]), byExtendingSelection: false)
+  #expect(pane.table.navigateDisclosure?(false) == false)
+  pane.table.selectRowIndexes(IndexSet(integer: 3), byExtendingSelection: false)
+  try press(124, in: pane)
+  pane.table.deselectAll(nil)
+  #expect(pane.table.navigateDisclosure?(true) == false)
+  try press(123, in: pane)
+  #expect(pane.rows.map(\.name) == roots)
+  #expect(pane.selection.isEmpty)
+
+  pane.reload(background: true)
+  try await waitForRows(roots, in: pane)
+  try await Task.sleep(for: .milliseconds(100))
+  #expect(pane.rows.map(\.name) == roots)
+  #expect(pane.selection.isEmpty)
+  #expect(pane.url.path == root.path)
+  #expect(other.rows.map(\.name) == branch)
+}
