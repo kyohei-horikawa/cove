@@ -446,6 +446,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       pendingCompletionStatus = nil
       busy = false
       canUndo = await operations.canUndo
+      await FolderSizeService.shared.invalidateAll()
+      for pane in panes where pane.isViewLoaded { pane.clearFolderSizeCache() }
       updateToolbar()
       operationSpinner.stopAnimation(nil)
       operationSpinner.isHidden = true
@@ -959,6 +961,19 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     saveState()
     status(L("作成日時・更新日時の列を表示しました。列見出しのクリックで並べ替えできます"))
   }
+  @objc func toggleFolderSizes(_ sender: Any?) {
+    let next = !StateStore.shared.state.showsFolderSizes
+    StateStore.shared.state.calculateFolderSizes = next
+    saveState()
+    for index in panes.indices where panes[index].isViewLoaded {
+      if layout.visibleIndices.contains(index) {
+        panes[index].handleFolderSizePreferenceChanged()
+      } else if !next {
+        panes[index].clearFolderSizeCache()
+      }
+    }
+    status(next ? L("フォルダサイズの自動計算をオンにしました") : L("フォルダサイズの自動計算をオフにしました"))
+  }
   @objc func increaseDisplaySize(_ sender: Any?) {
     guard let height = [24.0, 30.0, 38.0].first(where: { $0 > Double(activePane.table.rowHeight) }) else { return }
     activePane.setDensity(height)
@@ -1377,6 +1392,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       let modifiedShown = activePane.table.tableColumn(withIdentifier: .init("modified"))?.isHidden == false
       let createdShown = activePane.table.tableColumn(withIdentifier: .init("created"))?.isHidden == false
       item.state = activePane.viewMode == .list && modifiedShown && createdShown ? .on : .off
+      return mainWindowKey
+    }
+    if a == #selector(toggleFolderSizes(_:)) {
+      item.state = StateStore.shared.state.showsFolderSizes ? .on : .off
       return mainWindowKey
     }
     if a == #selector(toggleColumn(_:)) {

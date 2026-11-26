@@ -228,6 +228,7 @@ extension BrowserWindowController {
         (L("表示を縮小"), "⌘−", "minus.magnifyingglass", "zoom size smaller", #selector(decreaseDisplaySize(_:))),
         (L("標準の表示サイズ"), "⌘0", "1.magnifyingglass", "zoom size reset", #selector(resetDisplaySize(_:))),
         (L("作成日時・更新日時の列を表示"), L("日時の列で並べ替え可能"), "calendar", "date created modified creation 日付 作成日 更新日", #selector(showDateColumns(_:))),
+        (L("フォルダサイズを計算を切り替え"), L("一覧・タイルにフォルダ容量を表示"), "folder", "folder size calculate bytes フォルダ サイズ 容量 計算", #selector(toggleFolderSizes(_:))),
         (L("タイル表示"), "⌥⌘2", "square.grid.2x2", "tiles grid thumbnail サムネイル", #selector(showTiles(_:))),
         (L("リスト表示"), "⌥⌘1", "list.bullet", "list table", #selector(showList(_:))),
         (L("このフォルダを検索"), "⌘F", "magnifyingglass", "search filter 名前", #selector(focusSearch(_:))),

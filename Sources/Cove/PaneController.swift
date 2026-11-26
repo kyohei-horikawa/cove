@@ -262,6 +262,13 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   private var searchTask: Task<Void, Never>?
   private var pathCompletionTask: Task<Void, Never>?
   private var pathCompletions: (values: [String], index: Int, lastValue: String)?
+  private var folderSizeResolved: [String: (modified: Date?, result: FolderSizeResult?)] = [:]
+  private var folderSizePending: Set<String> = []
+  private var folderSizeTask: Task<Void, Never>?
+  private var folderSizeRevision = 0
+  var folderSizeResults: [String: FolderSizeResult] {
+    folderSizeResolved.compactMapValues(\.result)
+  }
   private lazy var openWithMenuDelegate = OpenWithMenuDelegate(pane: self)
   private lazy var tagMenuDelegate = TagAssignmentMenuDelegate(pane: self)
   private let service = DirectoryService()
@@ -716,6 +723,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     updateFooter()
     owner?.selectionChanged(self)
     owner?.saveState()
+    scheduleFolderSizeCalculation()
   }
   private func suspendVisibleThumbnails() {
     table.enumerateAvailableRowViews { row, _ in
@@ -780,7 +788,18 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       item.representedObject = column.rawValue
       menu.addItem(item)
     }
+    menu.addItem(.separator())
+    let folderSizes = NSMenuItem(
+      title: L("フォルダサイズを計算"),
+      action: #selector(toggleFolderSizesFromHeader(_:)),
+      keyEquivalent: "")
+    folderSizes.target = self
+    menu.addItem(folderSizes)
     return menu
+  }
+  @objc private func toggleFolderSizesFromHeader(_ sender: Any?) {
+    owner?.activate(self)
+    owner?.toggleFolderSizes(sender)
   }
   @objc private func toggleHeaderColumn(_ sender: NSMenuItem) {
     owner?.activate(self)
@@ -790,6 +809,9 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     guard id != "name", let column = table.tableColumn(withIdentifier: .init(id)) else { return }
     column.isHidden.toggle()
     table.sizeLastColumnToFit()
+    if id == "size" && !column.isHidden {
+      scheduleFolderSizeCalculation()
+    }
     owner?.saveState()
   }
   func setSort(key: String, ascending: Bool) {
@@ -919,6 +941,10 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     }
     if item.action == #selector(closeTabMenuAction(_:)) || item.action == #selector(closeOtherTabsAction(_:)) {
       return tabs.count > 1
+    }
+    if item.action == #selector(toggleFolderSizesFromHeader(_:)) {
+      item.state = StateStore.shared.state.showsFolderSizes ? .on : .off
+      return true
     }
     guard item.action == #selector(toggleHeaderColumn(_:)) else { return true }
     guard let id = item.representedObject as? String,
@@ -1775,7 +1801,214 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     let copied = NSPasteboard.general.setString(url.path, forType: .string)
     owner?.status(copied ? L("フォルダパスをコピーしました") : L("フォルダパスをコピーできませんでした"))
   }
-  @objc func refresh() { reload() }
+  @objc func refresh() {
+    let urlsToInvalidate =
+      (isVirtualLocation ? [] : [url])
+      + allEntries.filter { $0.isDirectory && !$0.isSymbolicLink }.map(\.url)
+    clearFolderSizeCache()
+    if !urlsToInvalidate.isEmpty {
+      Task { await FolderSizeService.shared.invalidate(affecting: urlsToInvalidate) }
+    }
+    reload()
+  }
+  func clearFolderSizeCache() {
+    folderSizeTask?.cancel()
+    folderSizeTask = nil
+    folderSizeRevision += 1
+    folderSizeResolved.removeAll()
+    folderSizePending.removeAll()
+  }
+  func handleFolderSizePreferenceChanged() {
+    guard isViewLoaded else { return }
+    if StateStore.shared.state.showsFolderSizes {
+      scheduleFolderSizeCalculation()
+    } else {
+      folderSizeTask?.cancel()
+      folderSizeTask = nil
+      folderSizeRevision += 1
+      folderSizePending.removeAll()
+      folderSizeResolved.removeAll()
+      refreshAllFolderSizeDisplays()
+      updateFooter()
+      if currentSortKey == "size" {
+        applyFilter()
+      }
+    }
+  }
+  func folderSize(for entry: FileEntry) -> FolderSizeResult? {
+    guard StateStore.shared.state.showsFolderSizes, entry.isDirectory, !entry.isSymbolicLink else { return nil }
+    guard let cached = folderSizeResolved[entry.url.path], cached.modified == entry.modified else { return nil }
+    return cached.result
+  }
+  func isFolderSizePending(for entry: FileEntry) -> Bool {
+    StateStore.shared.state.showsFolderSizes && entry.isDirectory && !entry.isSymbolicLink
+      && folderSizePending.contains(entry.url.path)
+  }
+  private func scheduleFolderSizeCalculation() {
+    folderSizeTask?.cancel()
+    folderSizeTask = nil
+    folderSizeRevision += 1
+    let token = folderSizeRevision
+
+    guard StateStore.shared.state.showsFolderSizes else {
+      if !folderSizePending.isEmpty {
+        folderSizePending.removeAll()
+        refreshAllFolderSizeDisplays()
+      }
+      return
+    }
+    let sizeColumnShown = table.tableColumn(withIdentifier: .init("size"))?.isHidden == false
+    guard viewMode == .tiles || sizeColumnShown || currentSortKey == "size" else {
+      if !folderSizePending.isEmpty {
+        folderSizePending.removeAll()
+      }
+      return
+    }
+
+    let validPaths = Set(allEntries.map(\.url.path))
+    folderSizeResolved = folderSizeResolved.filter { validPaths.contains($0.key) }
+
+    var visibleIndices = IndexSet()
+    if viewMode == .list {
+      let range = table.rows(in: table.visibleRect)
+      if range.length > 0 {
+        visibleIndices = IndexSet(integersIn: range.location..<(range.location + range.length))
+      }
+    } else {
+      for path in grid.indexPathsForVisibleItems() {
+        visibleIndices.insert(path.item)
+      }
+    }
+
+    var prioritized: [(url: URL, modified: Date?)] = []
+    var deferred: [(url: URL, modified: Date?)] = []
+    for (index, entry) in rows.enumerated() where entry.isDirectory && !entry.isSymbolicLink {
+      let path = entry.url.path
+      if let existing = folderSizeResolved[path], existing.modified == entry.modified {
+        continue
+      }
+      let item = (url: entry.url, modified: entry.modified)
+      if visibleIndices.contains(index) {
+        prioritized.append(item)
+      } else {
+        deferred.append(item)
+      }
+    }
+    let targets = prioritized + deferred
+    guard !targets.isEmpty else {
+      if !folderSizePending.isEmpty {
+        folderSizePending.removeAll()
+        refreshAllFolderSizeDisplays()
+      }
+      return
+    }
+
+    folderSizeTask = Task { [weak self] in
+      let cached = await FolderSizeService.shared.cachedSizes(for: targets)
+      guard let self, !Task.isCancelled, self.folderSizeRevision == token else { return }
+
+      var updatedAny = false
+      var uncached: [(url: URL, modified: Date?)] = []
+      for item in targets {
+        let path = item.url.path
+        if let hit = cached[path] {
+          self.folderSizeResolved[path] = (modified: item.modified, result: hit)
+          self.folderSizePending.remove(path)
+          updatedAny = true
+        } else {
+          uncached.append(item)
+        }
+      }
+      self.folderSizePending = Set(uncached.map(\.url.path))
+      self.refreshAllFolderSizeDisplays()
+      if updatedAny {
+        self.updateFooter()
+      }
+
+      if !uncached.isEmpty {
+        var nextIndex = 0
+        await withTaskGroup(of: (String, Date?, FolderSizeResult?).self) { group in
+          let initial = min(3, uncached.count)
+          for _ in 0..<initial {
+            let item = uncached[nextIndex]
+            nextIndex += 1
+            let path = item.url.path
+            let mod = item.modified
+            let url = item.url
+            group.addTask {
+              let result = try? await FolderSizeService.shared.size(
+                for: url, modified: mod, skipVolumeRoots: true)
+              return (path, mod, result)
+            }
+          }
+          for await (path, mod, result) in group {
+            guard !Task.isCancelled, self.folderSizeRevision == token else {
+              group.cancelAll()
+              return
+            }
+            self.folderSizePending.remove(path)
+            self.folderSizeResolved[path] = (modified: mod, result: result)
+            if result != nil { updatedAny = true }
+            self.refreshFolderSizeDisplay(forPath: path)
+            if self.selection.contains(where: { $0.url.path == path }) {
+              self.updateFooter()
+            }
+            if nextIndex < uncached.count {
+              let item = uncached[nextIndex]
+              nextIndex += 1
+              let nextPath = item.url.path
+              let nextMod = item.modified
+              let nextURL = item.url
+              group.addTask {
+                let nextResult = try? await FolderSizeService.shared.size(
+                  for: nextURL, modified: nextMod, skipVolumeRoots: true)
+                return (nextPath, nextMod, nextResult)
+              }
+            }
+          }
+        }
+      }
+      guard !Task.isCancelled, self.folderSizeRevision == token else { return }
+      self.folderSizeTask = nil
+      if updatedAny && self.currentSortKey == "size" {
+        self.applyFilter()
+      }
+    }
+  }
+  private func refreshFolderSizeDisplay(forPath path: String) {
+    guard let index = rows.firstIndex(where: { $0.url.path == path }) else { return }
+    if viewMode == .list {
+      let colIndex = table.column(withIdentifier: .init("size"))
+      if colIndex >= 0 {
+        table.reloadData(forRowIndexes: IndexSet(integer: index), columnIndexes: IndexSet(integer: colIndex))
+      }
+    } else if let tile = grid.item(at: IndexPath(item: index, section: 0)) as? FileTile {
+      let entry = rows[index]
+      tile.updateFolderSize(folderSize(for: entry), pending: isFolderSizePending(for: entry))
+    }
+  }
+  private func refreshAllFolderSizeDisplays() {
+    guard !rows.isEmpty else { return }
+    if viewMode == .list {
+      let colIndex = table.column(withIdentifier: .init("size"))
+      if colIndex >= 0 {
+        let dirIndices = IndexSet(rows.indices.filter { rows[$0].isDirectory && !rows[$0].isSymbolicLink })
+        if !dirIndices.isEmpty {
+          table.reloadData(forRowIndexes: dirIndices, columnIndexes: IndexSet(integer: colIndex))
+        }
+      }
+    } else {
+      for item in grid.visibleItems() {
+        guard let tile = item as? FileTile,
+              let path = grid.indexPath(for: tile),
+              rows.indices.contains(path.item) else { continue }
+        let entry = rows[path.item]
+        if entry.isDirectory && !entry.isSymbolicLink {
+          tile.updateFolderSize(folderSize(for: entry), pending: isFolderSizePending(for: entry))
+        }
+      }
+    }
+  }
   private func scheduleWatchRefresh() {
     if listingLoading { pendingWatchRefresh = true; return }
     guard watchRefreshTask == nil else { return }
@@ -1796,6 +2029,8 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     }
   }
   func stopMonitoring() {
+    folderSizeTask?.cancel()
+    folderSizeTask = nil
     watchRefreshTask?.cancel()
     watchRefreshTask = nil
     pendingWatchRefresh = false
@@ -1991,6 +2226,9 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
         snapshotShowHidden = hidden
         finishWatchRefresh()
         if let entries {
+          if quiet {
+            Task { await FolderSizeService.shared.invalidate(affecting: [folder]) }
+          }
           allEntries = entries
           applyFilter()
         } else { updateFooter() }
@@ -2036,6 +2274,8 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     let kind = kindFilter
     let sortKey = table.sortDescriptors.first?.key
     let ascending = table.sortDescriptors.first?.ascending ?? true
+    let sizesForSort: [String: Int64] = StateStore.shared.state.showsFolderSizes
+      ? folderSizeResults.mapValues(\.bytes) : [:]
     searchTask = Task { [weak self] in
       if debounce {
         do { try await Task.sleep(for: .milliseconds(70)) } catch { return }
@@ -2045,7 +2285,8 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
         let filtered = try await service.filtered(in: entries, query: query, kind: kind)
         let sorted: [FileEntry]
         if let sortKey, !(sortKey == "name" && ascending) {
-          sorted = try await service.sorted(entries: filtered, by: sortKey, ascending: ascending)
+          sorted = try await service.sorted(
+            entries: filtered, by: sortKey, ascending: ascending, folderSizes: sizesForSort)
         } else {
           sorted = filtered
         }
@@ -2078,13 +2319,26 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
         emptyOverlay.isHidden = stillInitialLoading || !rows.isEmpty
         updateFooter()
         owner?.selectionChanged(self)
+        if !stillInitialLoading {
+          scheduleFolderSizeCalculation()
+        }
       } catch { if !Task.isCancelled { footer.stringValue = errorText(error) } }
     }
   }
   func updateFooter() {
     if listingLoading && !backgroundRefreshing { footer.stringValue = L("読み込み中…"); return }
     let items = selection
-    let bytes = items.reduce(Int64(0)) { $0 + ($1.isDirectory || $1.isSymbolicLink ? 0 : $1.size) }
+    let selectedDirs = items.filter { $0.isDirectory && !$0.isSymbolicLink }
+    let includeFolders = StateStore.shared.state.showsFolderSizes
+      && !selectedDirs.isEmpty
+      && selectedDirs.allSatisfy { folderSize(for: $0) != nil }
+    let bytes = items.reduce(Int64(0)) { total, item in
+      if item.isSymbolicLink { return total }
+      if item.isDirectory {
+        return total + (includeFolders ? (folderSize(for: item)?.bytes ?? 0) : 0)
+      }
+      return total + item.size
+    }
     let isFiltered = !search.stringValue.isEmpty || kindFilter != .all
     let countText = isFiltered && rows.count != allEntries.count
       ? L("%@ / %@項目", rows.count.formatted(), allEntries.count.formatted())
@@ -2201,8 +2455,25 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       }
       (cell.imageView as? ThumbnailImageView)?.configure(e)
     case "size":
-      cell.textField?.stringValue =
-        (e.isDirectory || e.isSymbolicLink) ? "—" : ByteCountFormatter.string(fromByteCount: e.size, countStyle: .file)
+      if e.isSymbolicLink {
+        cell.textField?.stringValue = "—"
+        cell.textField?.textColor = .secondaryLabelColor
+      } else if e.isDirectory {
+        if let measured = folderSize(for: e) {
+          let formatted = ByteCountFormatter.string(fromByteCount: measured.bytes, countStyle: .file)
+          cell.textField?.stringValue = measured.isPartial ? "≥ " + formatted : formatted
+          cell.textField?.textColor = .secondaryLabelColor
+        } else if isFolderSizePending(for: e) {
+          cell.textField?.stringValue = "…"
+          cell.textField?.textColor = .tertiaryLabelColor
+        } else {
+          cell.textField?.stringValue = "—"
+          cell.textField?.textColor = .secondaryLabelColor
+        }
+      } else {
+        cell.textField?.stringValue = ByteCountFormatter.string(fromByteCount: e.size, countStyle: .file)
+        cell.textField?.textColor = .secondaryLabelColor
+      }
     case "kind": cell.textField?.stringValue = L(e.kind)
     case "created":
       cell.textField?.stringValue = e.created.map { Self.dateFormatter.string(from: $0) } ?? "—"
@@ -2211,6 +2482,13 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     }
     if id.rawValue == "created" || id.rawValue == "modified" {
       cell.toolTip = "\(id.rawValue == "created" ? L("作成日時") : L("更新日時")): \(cell.textField?.stringValue ?? "—")\n\(e.url.path)"
+    } else if id.rawValue == "size", e.isDirectory, !e.isSymbolicLink, let measured = folderSize(for: e) {
+      let exact = L("%@ バイト", measured.bytes.formatted())
+      var tip = L("%@（%@ファイル）", exact, measured.fileCount.formatted())
+      if measured.isPartial {
+        tip += "\n" + L("一部のサブフォルダは読み取れませんでした")
+      }
+      cell.toolTip = tip + "\n" + e.url.path
     } else if !itemTags.isEmpty {
       let names = itemTags.map { TagStore.shared.fullPathName(of: $0.id) }.joined(separator: ", ")
       cell.toolTip = e.url.path + "\n" + names
@@ -2414,6 +2692,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     }
   }
   func teardown() {
+    folderSizeTask?.cancel()
     loadTask?.cancel()
     searchTask?.cancel()
     pathCompletionTask?.cancel()

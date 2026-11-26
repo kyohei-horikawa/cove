@@ -40,6 +40,8 @@ struct SavedState: Codable {
   var fileBrowserBackup: FileBrowserBackup?
   var pinnedOpenWithApps: [String]?
   var defaultAppsByExtension: [String: String]?
+  var calculateFolderSizes: Bool?
+  var showsFolderSizes: Bool { calculateFolderSizes ?? true }
 }
 @MainActor final class StateStore {
   static let shared = StateStore()

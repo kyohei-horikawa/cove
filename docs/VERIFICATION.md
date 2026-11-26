@@ -244,3 +244,11 @@ Terminal画面への操作ツールアクセスは拒否されたため、別の
 - **GUI自動検証**: ゴミ箱バナー（`trashBar`）の通常フォルダ非表示、`emptyTrash(_:)` の `validateMenuItem`（メインウィンドウ非キー時無効）ガード、および日英翻訳キー・置換個数一致を確認した。
 - **隔離スモーク検証**: 専用一時 `--state-directory` で release 版 `build/Cove.app` の起動・`state.json` 保存・終了およびライブ `~/Library/Application Support/Cove/` 未変更を確認した。
 - **未検証**: 実 `~/.Trash` / `.Trashes/<uid>` を対象にした「ゴミ箱を空にする…」の実実行、クリティカル確認ダイアログ・ゴミ箱バナー・「Cove.appを表示」ボタンの GUI 実クリック操作、画面収録による外観目視、VoiceOver。
+
+## フォルダサイズの一覧・タイル表示と容量ソート（2026-11-26）
+`swift test --package-path Packages/CoveCore`（45件成功、新規2件）、`swift test`（36件成功、新規1件＋日英翻訳7組追加網羅）、`swift build`、`./scripts/build-app.sh release`（警告0件、`Apple Development`署名）、`codesign --verify --deep --strict build/Cove.app`に成功。
+
+- **CoveCore自動検証（新規2件）**: `FolderSizeService` が POSIX `fts_open`（`FTS_PHYSICAL | FTS_NOCHDIR | FTS_XDEV`）で再帰サイズを算出し `DirectoryService.statistics` と一致すること、シンボリックリンク循環・外部ディレクトリへのシンボリックリンク・通常ファイル・ボリュームルート `/` を安全に除外／拒否すること、読取不可サブフォルダ（`chmod 000`）で親走査を止めず `isPartial == true` を返すこと、更新日時ベースのキャッシュ一致／不一致と配下パス指定での祖先キャッシュ無効化、および `DirectoryService.sorted(..., by: "size", folderSizes:)` が算出済みフォルダを昇順／降順で並べ未算出フォルダを末尾へ配置することを確認した。
+- **GUI自動検証（新規1件）**: `PaneController` が非同期にフォルダサイズを算出して容量列セルへ反映すること、外部リンクフォルダを「—」のまま保持すること、容量降順ソートで大きいフォルダが先頭に来ること、設定オフ時に「—」へ戻ること、および日英翻訳キー・置換個数一致を確認した。
+- **隔離スモーク検証**: 専用一時 `--state-directory` で release 版 `build/Cove.app` の起動・`state.json` 保存・終了およびライブ `~/Library/Application Support/Cove/` 未変更を確認した。
+- **未検証**: 大容量外付けストレージ上の実画面表示・スクロール追従・タイル表示目視、列見出し右クリックメニューと表示メニューの GUI 実操作、VoiceOver。

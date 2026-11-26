@@ -215,6 +215,7 @@ import Carbon
       appearanceMenu.addItem(item)
     }
     add(view, L("作成日時・更新日時の列を表示"), #selector(BrowserWindowController.showDateColumns(_:)))
+    add(view, L("フォルダサイズを計算"), #selector(BrowserWindowController.toggleFolderSizes(_:)))
     let sortItem = NSMenuItem(title: L("並べ替え"), action: nil, keyEquivalent: "")
     let sortMenu = NSMenu(title: L("並べ替え"))
     sortItem.submenu = sortMenu

@@ -266,7 +266,12 @@ import CoveCore
     textField = name
   }
 
-  func configure(_ entry: FileEntry, density: Double) {
+  func configure(
+    _ entry: FileEntry,
+    density: Double,
+    folderSize: FolderSizeResult? = nil,
+    folderSizePending: Bool = false
+  ) {
     _ = view
     nameFontSize = density < 30 ? 11 : density > 30 ? 14 : 12
     detail.font = .monospacedDigitSystemFont(ofSize: nameFontSize - 1, weight: .regular)
@@ -274,14 +279,40 @@ import CoveCore
     detailHeight.constant = density < 30 ? 13 : density > 30 ? 16 : 14
     self.entry = entry
     name.stringValue = entry.name
-    detail.stringValue =
-      entry.isSymbolicLink ? L("リンク")
-      : entry.isDirectory ? L("フォルダ")
-      : ByteCountFormatter.string(fromByteCount: entry.size, countStyle: .file)
+    applyDetailText(entry: entry, folderSize: folderSize, folderSizePending: folderSizePending)
     view.setAccessibilityLabel(entry.name)
     thumbnail.configure(entry, pixels: 512, automaticallyLoad: false)
     refreshTags()
     updateSelection()
+  }
+  func updateFolderSize(_ folderSize: FolderSizeResult?, pending: Bool) {
+    guard let entry else { return }
+    applyDetailText(entry: entry, folderSize: folderSize, folderSizePending: pending)
+  }
+  private func applyDetailText(
+    entry: FileEntry,
+    folderSize: FolderSizeResult?,
+    folderSizePending: Bool
+  ) {
+    if entry.isSymbolicLink {
+      detail.stringValue = L("リンク")
+      detail.textColor = .secondaryLabelColor
+    } else if entry.isDirectory {
+      if let folderSize {
+        let formatted = ByteCountFormatter.string(fromByteCount: folderSize.bytes, countStyle: .file)
+        detail.stringValue = folderSize.isPartial ? "≥ " + formatted : formatted
+        detail.textColor = .secondaryLabelColor
+      } else if folderSizePending {
+        detail.stringValue = "…"
+        detail.textColor = .tertiaryLabelColor
+      } else {
+        detail.stringValue = L("フォルダ")
+        detail.textColor = .secondaryLabelColor
+      }
+    } else {
+      detail.stringValue = ByteCountFormatter.string(fromByteCount: entry.size, countStyle: .file)
+      detail.textColor = .secondaryLabelColor
+    }
   }
   func refreshTags() {
     guard let entry else { tagDots.colors = []; return }
@@ -311,7 +342,12 @@ extension PaneController: NSCollectionViewDataSource, NSCollectionViewDelegate {
   func collectionView(_ collectionView: NSCollectionView, numberOfItemsInSection section: Int) -> Int { rows.count }
   func collectionView(_ collectionView: NSCollectionView, itemForRepresentedObjectAt path: IndexPath) -> NSCollectionViewItem {
     let item = collectionView.makeItem(withIdentifier: FileTile.identifier, for: path) as! FileTile
-    item.configure(rows[path.item], density: Double(table.rowHeight))
+    let entry = rows[path.item]
+    item.configure(
+      entry,
+      density: Double(table.rowHeight),
+      folderSize: folderSize(for: entry),
+      folderSizePending: isFolderSizePending(for: entry))
     return item
   }
   func collectionView(_ collectionView: NSCollectionView, willDisplay item: NSCollectionViewItem, forRepresentedObjectAt path: IndexPath) {

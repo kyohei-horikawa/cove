@@ -493,3 +493,10 @@
 "ゴミ箱から%@項目を削除（%@項目は削除できませんでした）" = "Deleted %@ items from Trash (%@ could not be deleted)";
 "ファイルをドロップしてゴミ箱へ移動" = "Drop files here to move to Trash";
 " ・ %@ボリューム読取不可" = " · %@ volumes unreadable";
+"フォルダサイズを計算" = "Calculate Folder Sizes";
+"フォルダサイズを計算を切り替え" = "Toggle Calculate Folder Sizes";
+"一覧・タイルにフォルダ容量を表示" = "Show folder sizes in list and tiles";
+"フォルダサイズの自動計算をオンにしました" = "Enabled automatic folder size calculation";
+"フォルダサイズの自動計算をオフにしました" = "Disabled automatic folder size calculation";
+"%@（%@ファイル）" = "%@ (%@ files)";
+"一部のサブフォルダは読み取れませんでした" = "Some subfolders could not be read";
