@@ -121,6 +121,13 @@ import SwiftUI
     }
   }
 
+  func releaseReads(matching contains: (URL) -> Bool) -> Task<Void, Never>? {
+    guard targetURLs.contains(where: contains) else { return nil }
+    let reads = [loadTask, metadataTask, statsTask]
+    cancel()
+    return Task { for task in reads { await task?.value } }
+  }
+
   func cancel() {
     loadTask?.cancel()
     loadTask = nil

@@ -36,7 +36,7 @@ struct ThumbnailRequest {
     let entry: FileEntry
     let pixels: Int
     var callbacks: [UUID: (NSImage?) -> Void] = [:]
-    var running = false
+    var rendering: Task<Void, Never>?
     init(_ entry: FileEntry, pixels: Int) { self.entry = entry; self.pixels = pixels }
   }
   private struct Rendered: @unchecked Sendable { let image: CGImage? }
@@ -80,7 +80,7 @@ struct ThumbnailRequest {
       jobs[key] = job
       queue.append(key)
     }
-    if urgent, jobs[key]?.running == false {
+    if urgent, jobs[key]?.rendering == nil {
       queue.removeAll { $0 == key }
       queue.insert(key, at: 0)
     }
@@ -91,9 +91,16 @@ struct ThumbnailRequest {
   func cancel(_ request: ThumbnailRequest?) {
     guard let request, let job = jobs[request.key] else { return }
     job.callbacks.removeValue(forKey: request.id)
-    if job.callbacks.isEmpty, !job.running {
+    if job.callbacks.isEmpty, job.rendering == nil {
       jobs.removeValue(forKey: request.key)
       queue.removeAll { $0 == request.key }
+    }
+  }
+
+  func waitForReads(matching contains: (URL) -> Bool) async {
+    while jobs.values.contains(where: { contains($0.entry.url) }),
+          let task = jobs.values.compactMap(\.rendering).first {
+      await task.value
     }
   }
 
@@ -102,11 +109,10 @@ struct ThumbnailRequest {
       let key = queue.removeFirst()
       guard let job = jobs[key], !job.callbacks.isEmpty else { continue }
       workers += 1
-      job.running = true
       let store = store
       let url = job.entry.url
       let pixels = job.pixels
-      Task { [self] in
+      job.rendering = Task { [self] in
         let rendered = await Task.detached(priority: .utility) {
           guard let data = try? await store.thumbnailPNG(at: url, maxPixelSize: pixels) else {
             return Rendered(image: nil)

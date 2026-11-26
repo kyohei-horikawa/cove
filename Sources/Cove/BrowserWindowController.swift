@@ -52,6 +52,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   var externalOpening = false
   var favoriteValidationCount = 0
   var operationTask: Task<Void, Never>?
+  private var statisticsFolder: URL?
   var statisticsTask: Task<Void, Never>?
   private var ejectingVolumePaths: Set<String> = []
   var historyTask: Task<Void, Never>?
@@ -591,6 +592,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   func isEjectingVolume(_ url: URL) -> Bool {
     ejectingVolumePaths.contains(url.standardizedFileURL.path)
   }
+  func isOnEjectingVolume(_ url: URL) -> Bool {
+    let path = url.standardizedFileURL.path
+    return ejectingVolumePaths.contains { path == $0 || path.hasPrefix($0 + "/") }
+  }
   func ejectTargetVolume() -> (url: URL, name: String)? {
     if window?.firstResponder === sidebar.table, let selected = sidebar.selectedEjectableVolume() {
       return selected
@@ -616,19 +621,44 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     status(L("「%@」を取り出しています…", name))
     operationSpinner.startAnimation(nil)
 
-    var affectedPanes: [PaneController] = []
-    for pane in panes where pane.isViewLoaded && !pane.isVirtualLocation {
-      let panePath = pane.url.standardizedFileURL.path
-      if panePath == mountPath || panePath.hasPrefix(mountPath + "/") {
-        pane.releaseVolumeHandles()
-        affectedPanes.append(pane)
-      }
+    func onVolume(_ url: URL) -> Bool {
+      let path = url.standardizedFileURL.path
+      return path == mountPath || path.hasPrefix(mountPath + "/")
+    }
+    let statisticsRead = statisticsRunning && statisticsFolder.map(onVolume) == true ? statisticsTask : nil
+    if let statisticsRead {
+      statisticsRevision += 1
+      statisticsRead.cancel()
+      statisticsRunning = false
+    }
+    let releases = panes.filter { $0.isViewLoaded && !$0.isVirtualLocation && onVolume($0.url) }
+      .map { $0.releaseVolumeHandles() }
+    let clearedInspector = inspectorModel.entries.contains { onVolume($0.url) }
+    let inspectorRead = clearedInspector ? inspectorModel.clear() : nil
+    let infoReads = getInfoController?.model.releaseReads(matching: onVolume)
+    let previewPanel = QLPreviewPanel.sharedPreviewPanelExists() ? QLPreviewPanel.shared() : nil
+    let clearedPreview = previewPanel?.isVisible == true
+      && previewPanel?.currentController as? BrowserWindowController === self
+      && previewURLs.contains(where: onVolume)
+    if clearedPreview {
+      previewURLs = []
+      previewPanel?.reloadData()
     }
 
     Task { [weak self] in
+      for release in releases { await release.value }
+      await inspectorRead?.value
+      await infoReads?.value
+      await statisticsRead?.value
+      await ThumbnailPipeline.shared.waitForReads(matching: onVolume)
       await FolderSizeService.shared.invalidate(affecting: [stdURL])
       do {
         try await Task.detached(priority: .userInitiated) {
+          // The GUI can inherit a shell’s working directory when launched from Terminal.
+          let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).standardizedFileURL.path
+          if cwd == mountPath || cwd.hasPrefix(mountPath + "/") {
+            _ = FileManager.default.changeCurrentDirectoryPath("/")
+          }
           try NSWorkspace.shared.unmountAndEjectDevice(at: stdURL)
         }.value
         guard let self else { return }
@@ -638,9 +668,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
           self.operationSpinner.isHidden = true
         }
         let home = FileManager.default.homeDirectoryForCurrentUser
-        for pane in affectedPanes where !pane.isVirtualLocation {
-          let panePath = pane.url.standardizedFileURL.path
-          if panePath == mountPath || panePath.hasPrefix(mountPath + "/") {
+        if clearedPreview && self.previewURLs.isEmpty { previewPanel?.orderOut(nil) }
+        for pane in self.panes where pane.isViewLoaded && !pane.isVirtualLocation {
+          if onVolume(pane.url) {
             pane.navigate(home)
           }
         }
@@ -657,14 +687,26 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
         }
         let visibleSet = Set(self.layout.visibleIndices)
         for (idx, pane) in self.panes.enumerated()
-          where visibleSet.contains(idx) && affectedPanes.contains(where: { $0 === pane })
+          where visibleSet.contains(idx) && pane.isViewLoaded && !pane.isVirtualLocation && onVolume(pane.url)
         {
-          pane.reload(background: true)
+          pane.reload()
         }
+        if infoReads != nil { self.getInfoController?.model.reload() }
+        if clearedInspector { self.updateInspector() }
+        if clearedPreview { self.syncQuickLook(for: self.activePane.selection) }
         self.sidebar.refresh(preserveKeyboardSelection: true)
         self.status(L("「%@」を取り出せませんでした", name))
         self.scheduleStatusDismiss()
-        self.showError(error)
+        let failure = error as NSError
+        if (failure.domain == NSOSStatusErrorDomain && failure.code == -47)
+          || (failure.domain == NSPOSIXErrorDomain && failure.code == Int(EBUSY)) {
+          let alert = NSAlert()
+          alert.messageText = L("「%@」を取り出せませんでした", name)
+          alert.informativeText = L("このドライブは使用中です。ファイル操作の完了を待ち、開いている書類やこのドライブを使用するターミナルを閉じてから、もう一度取り出してください。")
+          if let window = self.window { await alert.beginSheetModal(for: window) } else { alert.runModal() }
+        } else {
+          self.showError(error)
+        }
       }
     }
   }
@@ -1260,11 +1302,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     return lines.joined(separator: "\n")
   }
   @objc func showStatistics(_ sender: Any?) {
-    guard !activePane.isVirtualLocation else { return }
+    guard !activePane.isVirtualLocation, !isOnEjectingVolume(activePane.url) else { return }
     statisticsTask?.cancel()
     statisticsRevision += 1
     let rev = statisticsRevision
     let folder = activePane.url
+    statisticsFolder = folder
     statisticsRunning = true
     status(L("フォルダ容量を計算中…"))
     statisticsTask = Task { [weak self] in

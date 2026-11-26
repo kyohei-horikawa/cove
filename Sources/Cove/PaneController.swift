@@ -1982,6 +1982,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     folderSizeTask = nil
     folderSizeRevision += 1
     let token = folderSizeRevision
+    guard !folderIsEjecting else { return }
 
     guard StateStore.shared.state.showsFolderSizes else {
       if !folderSizePending.isEmpty {
@@ -2161,7 +2162,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       scheduleWatchRefresh()
     }
   }
-  func stopMonitoring() {
+  @discardableResult func stopMonitoring() -> Task<Void, Never> {
     trashPutBackTask?.cancel()
     trashPutBackTask = nil
     folderSizeTask?.cancel()
@@ -2172,11 +2173,11 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     monitorTask?.cancel()
     monitorTask = nil
     let monitor = monitor
-    Task { await monitor.stop() }
+    return Task { await monitor.stop() }
   }
   func reload(background: Bool = false) {
     // Collapsed panes create their controls lazily when first shown.
-    guard isViewLoaded else { return }
+    guard isViewLoaded, !folderIsEjecting else { return }
     if background, listingLoading { pendingWatchRefresh = true; return }
     watchRefreshTask?.cancel()
     watchRefreshTask = nil
@@ -2843,15 +2844,20 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     stopMonitoring()
     if isViewLoaded { suspendVisibleThumbnails() }
   }
-  /// Releases in-flight directory reads, folder size scans, and FSEvents watchers prior to ejecting a volume.
-  func releaseVolumeHandles() {
-    folderSizeTask?.cancel()
-    folderSizeTask = nil
-    loadTask?.cancel()
-    loadTask = nil
-    searchTask?.cancel()
-    searchTask = nil
-    stopMonitoring()
+  private var folderIsEjecting: Bool {
+    !isVirtualLocation && owner?.isOnEjectingVolume(url) == true
+  }
+
+  func releaseVolumeHandles() -> Task<Void, Never> {
+    let reads = [loadTask, searchTask, pathCompletionTask, monitorTask, folderSizeTask]
+    for task in reads { task?.cancel() }
+    let stopped = stopMonitoring()
+    finishWatchRefresh()
+    suspendVisibleThumbnails()
+    return Task {
+      await stopped.value
+      for task in reads { await task?.value }
+    }
   }
   func restoreSession(from old: PaneController, isVisible: Bool = true) {
     tabs = old.tabs
