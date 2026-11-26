@@ -68,10 +68,17 @@ extension SharedStoreTests {
     browser.window?.makeFirstResponder(pane.fileView)
     #expect(browser.getInfoTargets().urls.map(\.path) == [DirectoryService.homeTrashURL().path])
 
-    // Trash banner bar is hidden in normal folders and emptyTrash menu validates mainWindowKey.
+    // Trash banner bar is hidden in normal folders and emptyTrash / restore menus validate mainWindowKey & Trash state.
     pane.navigate(root)
     #expect(pane.trashBar.isHidden)
+    #expect(!pane.restoreTrashButton.isEnabled)
     let emptyItem = NSMenuItem(title: "", action: #selector(BrowserWindowController.emptyTrash(_:)), keyEquivalent: "")
     #expect(!browser.validateMenuItem(emptyItem))
+    let putBackItem = NSMenuItem(title: "", action: #selector(BrowserWindowController.putBackSelected(_:)), keyEquivalent: "")
+    #expect(!browser.validateMenuItem(putBackItem))
+    let restoreFolderItem = NSMenuItem(title: "", action: #selector(BrowserWindowController.restoreSelectedToFolder(_:)), keyEquivalent: "")
+    #expect(!browser.validateMenuItem(restoreFolderItem))
+    let restoreOtherItem = NSMenuItem(title: "", action: #selector(BrowserWindowController.restoreSelectedToOtherPane(_:)), keyEquivalent: "")
+    #expect(!browser.validateMenuItem(restoreOtherItem))
   }
 }

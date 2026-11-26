@@ -252,3 +252,12 @@ Terminal画面への操作ツールアクセスは拒否されたため、別の
 - **GUI自動検証（新規1件）**: `PaneController` が非同期にフォルダサイズを算出して容量列セルへ反映すること、外部リンクフォルダを「—」のまま保持すること、容量降順ソートで大きいフォルダが先頭に来ること、設定オフ時に「—」へ戻ること、および日英翻訳キー・置換個数一致を確認した。
 - **隔離スモーク検証**: 専用一時 `--state-directory` で release 版 `build/Cove.app` の起動・`state.json` 保存・終了およびライブ `~/Library/Application Support/Cove/` 未変更を確認した。
 - **未検証**: 大容量外付けストレージ上の実画面表示・スクロール追従・タイル表示目視、列見出し右クリックメニューと表示メニューの GUI 実操作、VoiceOver。
+
+## ゴミ箱からの復元（元の場所に戻す・対向ペインへ復元・指定フォルダへ復元）（2026-11-27）
+`swift test --package-path Packages/CoveCore`（46件成功、新規1件）、`swift test`（36件成功、ゴミ箱復元メニュー・ボタン検証追加＋日英翻訳18組追加網羅）、`swift build`、`./scripts/build-app.sh release`（警告0件、`Apple Development`署名）、`codesign --verify --deep --strict build/Cove.app`に成功。
+
+- **実機 API・バイナリ形式確認**: macOS 27.2.1 実機で `getattrlist`（読み取り専用）により `/`（APFS）と `/Volumes/ELECOM_6TB_1`（APFS）が `VOL_CAP_INT_RENAME_EXCL` 対応、`/Volumes/NX-P4SE2TB`（ExFAT）が非対応であることを確認。また実機の `~/Desktop/.DS_Store` が `Bud1` 形式であり、読み取り専用パーサー `DSStorePutBackReader.readRecords` が実データからレコードをクラッシュなく抽出できることを確認した。
+- **CoveCore自動検証（新規1件）**: 隔離一時ディレクトリで `FileOperations` の再起動後相当（空の `undoStack`）からの `operations.jsonl` 参照による `putBackFromTrash`、同名ファイル既存時の非上書き拒否、`done:restore-trash` 監査ログ記録、元の場所不明のフォルダの任意フォルダ復元（`restoreFromTrash`）、ゴミ箱外元パスおよびゴミ箱内復元先の拒否、および合成 `Bud1` B-tree からの `ptbL`/`ptbN` 復元先解決を検証した。
+- **GUI自動検証**: ゴミ箱バナーの復元ボタン状態、`putBackSelected`／`restoreSelectedToOtherPane`／`restoreSelectedToFolder` の `validateMenuItem` ガード、および日英翻訳キー・置換個数一致を確認した。
+- **隔離スモーク検証**: 専用一時 `--state-directory` で release 版 `build/Cove.app` の起動・終了およびライブ `~/Library/Application Support/Cove/` 未変更を確認した。
+- **未検証**: 実 `~/.Trash/.DS_Store` に含まれる Finder 削除項目の `ptbL`/`ptbN` 読み取り実機確認、異ボリューム間復元の実ストレージ試験、右クリックメニュー・ゴミ箱バナーボタン・`NSOpenPanel` の GUI 実操作、画面目視、VoiceOver。

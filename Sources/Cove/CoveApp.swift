@@ -128,6 +128,8 @@ import Carbon
     add(file, L("複製"), #selector(BrowserWindowController.duplicateSelected(_:)), "d")
     add(file, L("名前を変更…"), #selector(BrowserWindowController.renameSelected(_:)))
     add(file, L("ゴミ箱に入れる…"), #selector(BrowserWindowController.trashSelected(_:)))
+    add(file, L("元の場所に戻す"), #selector(BrowserWindowController.putBackSelected(_:)))
+    add(file, L("指定フォルダへ復元…"), #selector(BrowserWindowController.restoreSelectedToFolder(_:)))
     add(
       file, L("ゴミ箱を空にする…"), #selector(BrowserWindowController.emptyTrash(_:)),
       String(UnicodeScalar(NSDeleteCharacter)!), [.command, .shift])

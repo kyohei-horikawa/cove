@@ -242,7 +242,16 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   let trashActionRow = NSStackView()
   let trashBar = PaneFooterView()
   let trashBannerLabel = NSTextField(labelWithString: "")
+  let restoreTrashButton = NSButton(title: L("元の場所に戻す"), target: nil, action: nil)
   let emptyTrashButton = NSButton(title: L("ゴミ箱を空にする…"), target: nil, action: nil)
+  private var trashContextSeparators: [NSMenuItem] = []
+  private var trashPutBackDestinations: [String: URL] = [:]
+  private var trashPutBackTask: Task<Void, Never>?
+  private var trashPutBackRevision = 0
+  var canPutBackSelection: Bool {
+    guard isShowingTrash, !trashPermissionDenied, !selection.isEmpty else { return false }
+    return selection.allSatisfy { trashPutBackDestinations[$0.url.standardizedFileURL.path] != nil }
+  }
   let activity = NSProgressIndicator()
   let tabBar = NSStackView()
   let header = PaneHeaderView()
@@ -482,9 +491,16 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     trashBannerLabel.font = .systemFont(ofSize: 11.5)
     trashBannerLabel.textColor = .secondaryLabelColor
     trashBannerLabel.lineBreakMode = .byTruncatingTail
-    trashBannerLabel.stringValue = L("ゴミ箱内の項目はコピーで取り出せます")
+    trashBannerLabel.stringValue = L("項目を選んで元の場所に戻すか、別フォルダへ復元できます")
     trashBannerLabel.translatesAutoresizingMaskIntoConstraints = false
     trashBannerLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    restoreTrashButton.bezelStyle = .rounded
+    restoreTrashButton.controlSize = .small
+    restoreTrashButton.target = self
+    restoreTrashButton.action = #selector(restoreTrashButtonClicked(_:))
+    restoreTrashButton.translatesAutoresizingMaskIntoConstraints = false
+    restoreTrashButton.setContentHuggingPriority(.required, for: .horizontal)
+    restoreTrashButton.setContentCompressionResistancePriority(.required, for: .horizontal)
     emptyTrashButton.bezelStyle = .rounded
     emptyTrashButton.controlSize = .small
     emptyTrashButton.target = self
@@ -493,13 +509,16 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     emptyTrashButton.setContentHuggingPriority(.required, for: .horizontal)
     emptyTrashButton.setContentCompressionResistancePriority(.required, for: .horizontal)
     trashBar.addSubview(trashBannerLabel)
+    trashBar.addSubview(restoreTrashButton)
     trashBar.addSubview(emptyTrashButton)
     trashBar.translatesAutoresizingMaskIntoConstraints = false
     trashBar.isHidden = true
     NSLayoutConstraint.activate([
       trashBannerLabel.leadingAnchor.constraint(equalTo: trashBar.leadingAnchor, constant: 12),
       trashBannerLabel.centerYAnchor.constraint(equalTo: trashBar.centerYAnchor),
-      trashBannerLabel.trailingAnchor.constraint(lessThanOrEqualTo: emptyTrashButton.leadingAnchor, constant: -8),
+      trashBannerLabel.trailingAnchor.constraint(lessThanOrEqualTo: restoreTrashButton.leadingAnchor, constant: -8),
+      restoreTrashButton.trailingAnchor.constraint(equalTo: emptyTrashButton.leadingAnchor, constant: -6),
+      restoreTrashButton.centerYAnchor.constraint(equalTo: trashBar.centerYAnchor),
       emptyTrashButton.trailingAnchor.constraint(equalTo: trashBar.trailingAnchor, constant: -12),
       emptyTrashButton.centerYAnchor.constraint(equalTo: trashBar.centerYAnchor),
     ])
@@ -765,6 +784,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   func gridSelectionChanged() {
     guard viewMode == .tiles, !restoringSelection else { return }
     updateFooter()
+    updateTrashRestoreButton()
     owner?.selectionChanged(self)
   }
   override func viewDidLayout() {
@@ -904,6 +924,22 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     if item.action == #selector(emptyTrashHere(_:)) {
       item.isHidden = !isShowingTrash
       return isShowingTrash && owner?.busy == false && !trashPermissionDenied && !allEntries.isEmpty
+    }
+    if item.action == #selector(putBackSelectedHere(_:)) {
+      for sep in trashContextSeparators { sep.isHidden = !isShowingTrash }
+      item.isHidden = !isShowingTrash
+      return isShowingTrash && owner?.busy == false && canPutBackSelection
+    }
+    if item.action == #selector(restoreSelectedToOtherPaneHere(_:)) {
+      let other = owner?.otherPane
+      let ok = isShowingTrash && owner?.dualPane == true && other?.isVirtualLocation == false
+      item.isHidden = !ok
+      if let other { item.title = L("ペイン%@へ復元", String(other.number)) }
+      return ok && owner?.busy == false && !selection.isEmpty
+    }
+    if item.action == #selector(restoreSelectedToFolderHere(_:)) {
+      item.isHidden = !isShowingTrash
+      return isShowingTrash && owner?.busy == false && !selection.isEmpty
     }
     if item.action == #selector(openSelectionInGhostty(_:)) {
       if isVirtualLocation { return selection.count == 1 }
@@ -1069,12 +1105,85 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     owner?.activate(self)
     owner?.emptyTrash(sender)
   }
+  @objc private func putBackSelectedHere(_ sender: Any?) {
+    owner?.activate(self)
+    owner?.putBackSelected(sender)
+  }
+  @objc private func restoreSelectedToOtherPaneHere(_ sender: Any?) {
+    owner?.activate(self)
+    owner?.restoreSelectedToOtherPane(sender)
+  }
+  @objc private func restoreSelectedToFolderHere(_ sender: Any?) {
+    owner?.activate(self)
+    owner?.restoreSelectedToFolder(sender)
+  }
+  @objc private func restoreTrashButtonClicked(_ sender: Any?) {
+    owner?.activate(self)
+    if canPutBackSelection {
+      owner?.putBackSelected(sender)
+    } else {
+      owner?.restoreSelectedToFolder(sender)
+    }
+  }
+  func refreshTrashPutBackState() {
+    trashPutBackTask?.cancel()
+    trashPutBackTask = nil
+    trashPutBackRevision += 1
+    let token = trashPutBackRevision
+    guard isShowingTrash, !trashPermissionDenied, let ops = owner?.operations else {
+      trashPutBackDestinations = [:]
+      updateTrashRestoreButton()
+      return
+    }
+    let urls = allEntries.map(\.url)
+    guard !urls.isEmpty else {
+      trashPutBackDestinations = [:]
+      updateTrashRestoreButton()
+      return
+    }
+    trashPutBackTask = Task { [weak self] in
+      let map = await ops.originalLocationsForTrashedItems(urls)
+      guard let self, !Task.isCancelled, self.trashPutBackRevision == token else { return }
+      self.trashPutBackDestinations = map
+      self.updateTrashRestoreButton()
+    }
+  }
+  private func updateTrashRestoreButton() {
+    guard isShowingTrash && !trashPermissionDenied else {
+      restoreTrashButton.isEnabled = false
+      restoreTrashButton.toolTip = nil
+      return
+    }
+    let selected = selection
+    guard !selected.isEmpty else {
+      restoreTrashButton.title = L("元の場所に戻す")
+      restoreTrashButton.isEnabled = false
+      restoreTrashButton.toolTip = nil
+      return
+    }
+    if canPutBackSelection {
+      restoreTrashButton.title = L("元の場所に戻す")
+      restoreTrashButton.isEnabled = owner?.busy == false
+      if selected.count == 1,
+         let dest = trashPutBackDestinations[selected[0].url.standardizedFileURL.path]
+      {
+        restoreTrashButton.toolTip = dest.deletingLastPathComponent().path
+      } else {
+        restoreTrashButton.toolTip = L("選択項目を元の場所へ戻します")
+      }
+    } else {
+      restoreTrashButton.title = L("指定フォルダへ復元…")
+      restoreTrashButton.isEnabled = owner?.busy == false
+      restoreTrashButton.toolTip = L("復元先フォルダを選択して戻します")
+    }
+  }
   func updateActionButtons() {
     newFolderButton?.isEnabled = owner?.busy == false && !isVirtualLocation
     terminalButton?.isEnabled = !isVirtualLocation
     copyPathButton?.isEnabled = !isVirtualLocation
     trashBar.isHidden = !(isShowingTrash && !trashPermissionDenied)
     emptyTrashButton.isEnabled = owner?.busy == false && !allEntries.isEmpty
+    updateTrashRestoreButton()
   }
   @objc private func newFolderHere(_ sender: Any?) {
     owner?.activate(self)
@@ -1099,6 +1208,23 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   }
   func makeContextMenu() -> NSMenu {
     let menu = NSMenu()
+    let putBackItem = NSMenuItem(title: L("元の場所に戻す"), action: #selector(putBackSelectedHere(_:)), keyEquivalent: "")
+    putBackItem.target = self
+    menu.addItem(putBackItem)
+
+    let restoreOtherItem = NSMenuItem(title: L("対向ペインへ復元"), action: #selector(restoreSelectedToOtherPaneHere(_:)), keyEquivalent: "")
+    restoreOtherItem.target = self
+    menu.addItem(restoreOtherItem)
+
+    let restoreFolderItem = NSMenuItem(title: L("指定フォルダへ復元…"), action: #selector(restoreSelectedToFolderHere(_:)), keyEquivalent: "")
+    restoreFolderItem.target = self
+    menu.addItem(restoreFolderItem)
+
+    let trashSep = NSMenuItem.separator()
+    trashSep.isHidden = !isShowingTrash
+    trashContextSeparators.append(trashSep)
+    menu.addItem(trashSep)
+
     let openItem = NSMenuItem(title: L("開く"), action: #selector(BrowserWindowController.openSelected(_:)), keyEquivalent: "")
     openItem.target = owner
     menu.addItem(openItem)
@@ -2036,6 +2162,8 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     }
   }
   func stopMonitoring() {
+    trashPutBackTask?.cancel()
+    trashPutBackTask = nil
     folderSizeTask?.cancel()
     folderSizeTask = nil
     watchRefreshTask?.cancel()
@@ -2105,6 +2233,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
             updateBreadcrumb()
             rebuildTabs()
           }
+          refreshTrashPutBackState()
           updateActionButtons()
           applyFilter()
           let homeTrash = DirectoryService.homeTrashURL()
@@ -2571,6 +2700,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   func tableViewSelectionDidChange(_ notification: Notification) {
     guard viewMode == .list, !restoringSelection else { return }
     updateFooter()
+    updateTrashRestoreButton()
     owner?.selectionChanged(self)
   }
   func tableView(_ tableView: NSTableView, didRemove rowView: NSTableRowView, forRow row: Int) {
@@ -2705,6 +2835,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     }
   }
   func teardown() {
+    trashPutBackTask?.cancel()
     folderSizeTask?.cancel()
     loadTask?.cancel()
     searchTask?.cancel()

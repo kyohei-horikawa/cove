@@ -613,6 +613,98 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       NSWorkspace.shared.open(trashURL)
     }
   }
+  @objc func putBackSelected(_ sender: Any?) {
+    guard !busy, activePane.isShowingTrash else { return }
+    let entries = activePane.selection
+    guard !entries.isEmpty else { return }
+    let ops = operations
+    let label = L("元の場所へ戻す")
+    let total = entries.count
+    runOperation(label) { [weak self] in
+      var restored: [URL] = []
+      for (index, entry) in entries.enumerated() {
+        if total > 1 {
+          await MainActor.run { self?.status("\(label) (\(index + 1)/\(total))") }
+        }
+        let dest = try await ops.putBackFromTrash(entry.url)
+        await MainActor.run {
+          TagStore.shared.migratePath(
+            from: entry.url.path, to: dest.path, includeDescendants: entry.isDirectory)
+        }
+        restored.append(dest)
+      }
+      await MainActor.run {
+        guard let self else { return }
+        if restored.count == 1 {
+          self.pendingCompletionStatus = L("「%@」を元の場所へ戻しました", restored[0].lastPathComponent)
+        } else if restored.count > 1 {
+          self.pendingCompletionStatus = L("%@項目を元の場所へ戻しました", restored.count.formatted())
+        }
+      }
+      return restored
+    }
+  }
+  @objc func restoreSelectedToOtherPane(_ sender: Any?) {
+    guard !busy, activePane.isShowingTrash,
+          let target = otherPane, !target.isVirtualLocation
+    else { return }
+    let entries = activePane.selection
+    guard !entries.isEmpty else { return }
+    restoreTrashEntries(entries, toDirectory: target.url)
+  }
+  @objc func restoreSelectedToFolder(_ sender: Any?) {
+    guard !busy, activePane.isShowingTrash else { return }
+    let entries = activePane.selection
+    guard !entries.isEmpty else { return }
+    let panel = NSOpenPanel()
+    panel.canChooseDirectories = true
+    panel.canChooseFiles = false
+    panel.canCreateDirectories = true
+    panel.message = L("復元先フォルダを選択")
+    panel.prompt = L("復元")
+    panel.directoryURL = otherPane.flatMap { $0.isVirtualLocation ? nil : $0.url }
+      ?? FileManager.default.homeDirectoryForCurrentUser
+    guard panel.runModal() == .OK, let destDir = panel.url else { return }
+    if DirectoryService.isPathInTrash(destDir) {
+      showError(CoveError.unsupported(L("ゴミ箱の中へは復元できません")))
+      return
+    }
+    restoreTrashEntries(entries, toDirectory: destDir)
+  }
+  private func restoreTrashEntries(_ entries: [FileEntry], toDirectory destinationDir: URL) {
+    guard !busy, !entries.isEmpty else { return }
+    let destFolder = URL(fileURLWithPath: destinationDir.standardizedFileURL.path)
+    let ops = operations
+    let label = L("ゴミ箱から復元")
+    let total = entries.count
+    runOperation(label) { [weak self] in
+      var restored: [URL] = []
+      for (index, entry) in entries.enumerated() {
+        if total > 1 {
+          await MainActor.run { self?.status("\(label) (\(index + 1)/\(total))") }
+        }
+        let target = destFolder.appendingPathComponent(entry.name)
+        let dest = try await ops.restoreFromTrash(entry.url, to: target)
+        await MainActor.run {
+          TagStore.shared.migratePath(
+            from: entry.url.path, to: dest.path, includeDescendants: entry.isDirectory)
+        }
+        restored.append(dest)
+      }
+      await MainActor.run {
+        guard let self else { return }
+        let folderName = destFolder.lastPathComponent.isEmpty ? "/" : destFolder.lastPathComponent
+        if restored.count == 1 {
+          self.pendingCompletionStatus = L(
+            "「%@」を「%@」へ復元しました", restored[0].lastPathComponent, folderName)
+        } else if restored.count > 1 {
+          self.pendingCompletionStatus = L(
+            "%@項目を「%@」へ復元しました", restored.count.formatted(), folderName)
+        }
+      }
+      return restored
+    }
+  }
   @objc func emptyTrash(_ sender: Any?) {
     guard !busy else { NSSound.beep(); return }
     let alert = NSAlert()
@@ -1354,6 +1446,16 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     if a == #selector(newTag(_:)) { return mainWindowKey }
     if a == #selector(openTrash(_:)) || a == #selector(openTrashInFinder(_:)) { return mainWindowKey }
     if a == #selector(emptyTrash(_:)) { return mainWindowKey && !busy && !editingText }
+    if a == #selector(putBackSelected(_:)) {
+      return mainWindowKey && !busy && activePane.isShowingTrash && activePane.canPutBackSelection
+    }
+    if a == #selector(restoreSelectedToOtherPane(_:)) {
+      return mainWindowKey && !busy && activePane.isShowingTrash
+        && dualPane && otherPane?.isVirtualLocation == false && !activePane.selection.isEmpty
+    }
+    if a == #selector(restoreSelectedToFolder(_:)) {
+      return mainWindowKey && !busy && activePane.isShowingTrash && !activePane.selection.isEmpty
+    }
     if a == #selector(showGetInfo(_:)) { return mainWindowKey && !getInfoTargets().urls.isEmpty }
     if a == #selector(showCurrentVolumeInfo(_:)) { return mainWindowKey && !activePane.isShowingTag }
     if a == #selector(showStatistics(_:)) { return mainWindowKey && !activePane.isVirtualLocation }
