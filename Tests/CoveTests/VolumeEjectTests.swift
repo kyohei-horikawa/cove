@@ -250,4 +250,125 @@ extension SharedStoreTests {
     }
     #expect(pane.rows.contains { $0.url == item })
   }
+
+  @Test @MainActor func busyAlertFormatsDetectedAppsAndFallsBackWhenEmpty() {
+    let fallback = VolumeEjectAlert.informativeText(for: [])
+    #expect(fallback == L("このドライブは使用中です。ファイル操作の完了を待ち、開いている書類やこのドライブを使用するターミナルを閉じてから、もう一度取り出してください。"))
+
+    let entries = [
+      VolumeBusyEntry(appName: "プレビュー", processName: nil),
+      VolumeBusyEntry(appName: "ターミナル", processName: "zsh"),
+      VolumeBusyEntry(appName: nil, processName: "rsync"),
+    ]
+    let text = VolumeEjectAlert.informativeText(for: entries)
+    #expect(text.contains(L("以下のアプリまたはプロセスがこのドライブを使用中です。終了または閉じてから、もう一度取り出してください。")))
+    #expect(text.contains(L("・%@", "プレビュー")))
+    #expect(text.contains(L("・%@", L("%@（%@）", "ターミナル", "zsh"))))
+    #expect(text.contains(L("・%@", "rsync")))
+    #expect(!text.contains("/"))
+
+    let many = (1...7).map { VolumeBusyEntry(appName: "App \($0)", processName: nil) }
+    let capped = VolumeEjectAlert.informativeText(for: many, maxDisplayed: 5)
+    #expect(capped.contains(L("・%@", "App 1")))
+    #expect(capped.contains(L("・%@", "App 5")))
+    #expect(!capped.contains("App 6"))
+    #expect(capped.contains(L("・ほか %@件", "2")))
+  }
+
+  @Test @MainActor func browserEjectShowsBusyProcessAndSucceedsOnRetry() async throws {
+    let tmp = FileManager.default.temporaryDirectory
+      .appendingPathComponent("cove-browser-eject-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+    let dmgURL = tmp.appendingPathComponent("CoveBusyRetry.dmg")
+    let mountURL = tmp.appendingPathComponent("mnt", isDirectory: true)
+    try FileManager.default.createDirectory(at: mountURL, withIntermediateDirectories: true)
+
+    func runTool(_ path: String, _ args: [String]) throws -> Int32 {
+      let p = Process()
+      p.executableURL = URL(fileURLWithPath: path)
+      p.arguments = args
+      p.standardOutput = Pipe()
+      p.standardError = Pipe()
+      try p.run()
+      p.waitUntilExit()
+      return p.terminationStatus
+    }
+
+    var holder: Process?
+    let originalRecent = StateStore.shared.state.recent
+    defer {
+      StateStore.shared.state.recent = originalRecent
+      if let holder, holder.isRunning {
+        holder.terminate()
+        holder.waitUntilExit()
+      }
+      _ = try? runTool("/usr/bin/hdiutil", ["detach", mountURL.path])
+      try? FileManager.default.removeItem(at: tmp)
+    }
+
+    #expect(try runTool("/usr/bin/hdiutil", [
+      "create", "-size", "2m", "-fs", "HFS+", "-volname", "CoveBusyRetry", dmgURL.path,
+    ]) == 0)
+    #expect(try runTool("/usr/bin/hdiutil", [
+      "attach", "-nobrowse", "-mountpoint", mountURL.path, dmgURL.path,
+    ]) == 0)
+
+    let secretDoc = mountURL.appendingPathComponent("confidential-draft.txt")
+    try Data("hold".utf8).write(to: secretDoc)
+
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/bin/sleep")
+    p.arguments = ["30"]
+    p.currentDirectoryURL = mountURL
+    try p.run()
+    holder = p
+    try await Task.sleep(for: .milliseconds(150))
+
+    let browser = BrowserWindowController(
+      initial: mountURL,
+      operations: FileOperations(journalURL: tmp.appendingPathComponent("ops.jsonl")))
+    browser.restoringWorkspace = true
+    defer {
+      browser.restoringWorkspace = true
+      browser.panes.forEach { $0.teardown() }
+      browser.window?.close()
+    }
+
+    var alerts: [(title: String, message: String)] = []
+    browser.onEjectBusyAlert = { title, message in
+      alerts.append((title, message))
+    }
+
+    // 1. First eject fails with busy and reports the holding process without leaking paths/filenames.
+    browser.ejectVolume(at: mountURL, name: "CoveBusyRetry")
+    let alertDeadline = ContinuousClock.now + .seconds(10)
+    while alerts.isEmpty && ContinuousClock.now < alertDeadline {
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    let firstAlert = try #require(alerts.first)
+    #expect(firstAlert.title == L("「%@」を取り出せませんでした", "CoveBusyRetry"))
+    #expect(firstAlert.message.contains("sleep"))
+    #expect(!firstAlert.message.contains("confidential-draft"))
+    #expect(!firstAlert.message.contains("/"))
+    #expect(browser.activePane.url.standardizedFileURL.path == mountURL.standardizedFileURL.path)
+
+    // 2. Release the holder process and retry Eject; volume unmounts and pane moves to home.
+    p.terminate()
+    p.waitUntilExit()
+    holder = nil
+    try await Task.sleep(for: .milliseconds(200))
+
+    browser.ejectVolume(at: mountURL, name: "CoveBusyRetry")
+    let homePath = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
+    let retryDeadline = ContinuousClock.now + .seconds(10)
+    while (browser.isEjectingVolume(mountURL)
+      || browser.activePane.url.standardizedFileURL.path != homePath)
+      && ContinuousClock.now < retryDeadline
+    {
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    #expect(alerts.count == 1)
+    #expect(browser.activePane.url.standardizedFileURL.path == homePath)
+    #expect(!FileManager.default.fileExists(atPath: secretDoc.path))
+  }
 }

@@ -589,6 +589,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     activePane.openTrash()
     window?.makeFirstResponder(activePane.fileView)
   }
+  var onEjectBusyAlert: ((_ title: String, _ message: String) -> Void)?
   func isEjectingVolume(_ url: URL) -> Bool {
     ejectingVolumePaths.contains(url.standardizedFileURL.path)
   }
@@ -680,6 +681,19 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
         self.scheduleStatusDismiss()
       } catch {
         guard let self else { return }
+        let failure = error as NSError
+        let isBusyError = (failure.domain == NSOSStatusErrorDomain && failure.code == -47)
+          || (failure.domain == NSPOSIXErrorDomain && failure.code == Int(EBUSY))
+        var busyEntries: [VolumeBusyEntry] = []
+        if isBusyError {
+          // Inspect off the UI thread with a strict timeout before reloading Cove's panes
+          // so Cove itself does not race with the scan.
+          let apps = VolumeEjectAlert.captureRunningApps()
+          busyEntries = await VolumeBusyProcessInspector.inspect(
+            volumeURL: stdURL,
+            timeout: VolumeBusyProcessInspector.defaultTimeout,
+            runningApps: apps)
+        }
         self.ejectingVolumePaths.remove(mountPath)
         if !self.busy && !self.statisticsRunning {
           self.operationSpinner.stopAnimation(nil)
@@ -697,13 +711,17 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
         self.sidebar.refresh(preserveKeyboardSelection: true)
         self.status(L("「%@」を取り出せませんでした", name))
         self.scheduleStatusDismiss()
-        let failure = error as NSError
-        if (failure.domain == NSOSStatusErrorDomain && failure.code == -47)
-          || (failure.domain == NSPOSIXErrorDomain && failure.code == Int(EBUSY)) {
-          let alert = NSAlert()
-          alert.messageText = L("「%@」を取り出せませんでした", name)
-          alert.informativeText = L("このドライブは使用中です。ファイル操作の完了を待ち、開いている書類やこのドライブを使用するターミナルを閉じてから、もう一度取り出してください。")
-          if let window = self.window { await alert.beginSheetModal(for: window) } else { alert.runModal() }
+        if isBusyError {
+          let title = L("「%@」を取り出せませんでした", name)
+          let message = VolumeEjectAlert.informativeText(for: busyEntries)
+          if let onEjectBusyAlert {
+            onEjectBusyAlert(title, message)
+          } else {
+            let alert = NSAlert()
+            alert.messageText = title
+            alert.informativeText = message
+            if let window = self.window { await alert.beginSheetModal(for: window) } else { alert.runModal() }
+          }
         } else {
           self.showError(error)
         }
