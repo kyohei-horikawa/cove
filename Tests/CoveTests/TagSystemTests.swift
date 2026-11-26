@@ -4,8 +4,7 @@ import Foundation
 import Testing
 @testable import Cove
 
-@Suite(.serialized)
-struct TagSystemTests {
+extension SharedStoreTests {
 @Test @MainActor func tagStorePersistsNestedTagsAndSidebarAcceptsTagDrops() throws {
   let root = FileManager.default.temporaryDirectory.appendingPathComponent("cove-tag-store-\(UUID().uuidString)", isDirectory: true)
   try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

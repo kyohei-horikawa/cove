@@ -340,6 +340,7 @@ import Testing
   #expect(browser.activeIndex == 0)
 }
 
+extension SharedStoreTests {
 @Test @MainActor func browserWindowUndoEscSearchBreadcrumbAndTagFallbackBehaveSafely() async throws {
   let root = FileManager.default.temporaryDirectory.appendingPathComponent("cove-ux-fixes-\(UUID().uuidString)", isDirectory: true)
   try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -437,4 +438,5 @@ import Testing
   let revBefore = pane.revision
   pane.applySaved(SavedPane(paths: [root.path], selectedTab: 0, showHidden: false), loadIfHidden: false)
   #expect(pane.revision == revBefore)
+}
 }

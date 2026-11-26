@@ -212,3 +212,18 @@ Terminal画面への操作ツールアクセスは拒否されたため、別の
 - **GUI自動検証（新規1件＋翻訳監査）**: 隔離一時ファイル上の`PresetStore`永続化、`BrowserWindowController.applyPreset`による4ペイン／左右2ペインのレイアウト切替と全ペインのフォルダ一括オープン・新規タブオープン、`PresetMenuDelegate`による上位9件への`⌃⇧1〜9`ショートカット付与、およびサイドバーへのプリセット行反映を確認した。
 - **隔離スモーク検証**: 専用一時ディレクトリと`--state-directory`へ`presets.json`を配置したrelease版`build/Cove.app`の起動・`presets.json`保持・`state.json`保存・正常終了を確認。ライブの`~/Library/Application Support/Cove/`およびユーザー写真は変更していない。
 - **未検証**: プリセット編集ダイアログ（レイアウト切替・`NSOpenPanel`フォルダ選択）・サイドバー右クリックメニュー・`⌃⌘S`／`⌃⇧1〜9`の実GUI操作、画面収録による外観目視、VoiceOver。
+
+## バグ修正・UI改善パス2（2026-11-26）
+`swift test --package-path Packages/CoveCore`（39件成功）、`swift test`（33件成功）、`swift build`に成功し、2コミット（`40d6e98`、`51ee01b`）で反映した。
+
+- **CoveCore・ビルド修正（`40d6e98`）**: `DirectoryService.entries(at:)`で`/tmp`・`/var`配下など親にシンボリックリンクを含むフォルダの一覧で`FileEntry.url`が`/private/...`へ乖離し、ファイル選択復元・親フォルダ戻り選択・同一フォルダD&D拒否が一致しなくなる不具合を修正（プリフェッチ済み属性を保ったまま要求フォルダ基準のパスを維持）。`PathCompletion`で先頭空白／改行をトリムしつつ末尾空白（名前に空白を含むフォルダ補完）を保持。`scripts/build-app.sh`で`public.item`（`LSHandlerRank = None`）を`Info.plist`へ追加して`cove <ファイル>`のLaunchServices受け入れに対応し、再ビルド時に旧バイナリと旧`Cove_Cove.bundle`を削除してからコピーするよう修正。
+- **GUI修正とUI改善（`51ee01b`）**: プリセット編集ダイアログの4ペイン初期計測・英語幅拡張と入力値保持リトライループ、タグ作成／編集のエラー時入力保持、`NSPathControl`の`isEditable = false`・タグモード時の`url = nil`・狭い`.popUp`時のタグ階層メニュー構築、`BrowserWindow`によるサイドバー／インスペクタ／パンくずフォーカス時の`⌘Z`ファイルUndo委譲（テキスト編集中は既存テキストUndo維持）、`FileTable`／`FileGrid`からの`Esc`検索解除、タブ／ナビゲーション時のフォーカス復帰、`validateMenuItem`の`mainWindowKey && attachedSheet == nil`統一、ワークスペース復元／言語切替時の非表示ペイン監視停止とリソース解放、サイドバー選択強調時のアイコン・補助ラベル反転コントラストとタグ深さインデント上限、`⌘L`／`⌘P`の直接ファイルパス選択表示（検索クリア含む）、`showStatistics`世代管理とスピナー同期、`applyPreset`状態通知キャンセル保護、タグ未検出のみ時の空表示メッセージ、`ファイル > タグ`無選択時プレースホルダ、タブクリック死角解消と初期ホバー同期、タイル表示の可視項目ジャンプ抑止、Quick Look矢印修飾キー除外、`DefaultFileBrowser`自己復元ガードを実装し単体テストで検証した。
+
+## ⌘I ディスク・フォルダ・項目の「情報を見る」（2026-11-26）
+`swift test --package-path Packages/CoveCore`（41件成功、新規2件）、`swift test`（34件成功、新規1件＋共有ストアテストの直列化＋日英翻訳38組追加網羅）、`swift build`、`./scripts/build-app.sh release`（警告0件、`Apple Development`署名）、`codesign --verify --deep --strict build/Cove.app`、`plutil -lint build/Cove.app/Contents/Info.plist`に成功。
+
+- **実機ボリュームAPI検証**: 実機（macOS 27.2.1）のマウント済みボリューム（APFS内蔵 `/`、APFS外付け `/Volumes/ELECOM_6TB_1`、ExFAT外付け `/Volumes/NX-P4SE2TB`）に対し、`URLResourceValues`と`statfs`の返り値を実測確認。ExFATで`volumeAvailableCapacityForImportantUsage`が`nil`ではなく`0`を返す挙動を確認し、`importantAvailable > rawAvailable`の場合のみパージ可能領域として加算する計算（`VolumeInfo.computeCapacities`）を実装した。
+- **CoveCore自動検証（新規2件）**: ExFAT／APFS容量・パージ可能領域・使用済みバイト数計算、`DirectoryService.volumeInfo(at:)`・`itemInfo(at:)`による実ボリューム`/`および一時フォルダ・通常ファイル・ルート指しシンボリックリンク（リンク先をボリューム解決しない）の読み取り専用取得、非fileURL拒否を検証した。
+- **GUI自動検証（新規1件）**: `BrowserWindowController.getInfoTargets()`によるサイドバー選択ボリューム・ペイン選択項目・無選択時カレントフォルダ／ボリューム・タグ空状態の解決、`GetInfoModel`のボリューム情報非同期取得、フォルダおよびフォルダ含む複数選択の再帰容量・項目数・拡張子別内訳計算（シンボリックリンク循環を追跡しない）、ExFAT／APFS表示整形、および`GetInfoWindow`の`Esc`クローズを検証した。
+- **隔離スモーク検証**: 専用一時`--state-directory`でrelease版`build/Cove.app`を起動・`state.json`保存・正常終了すること、およびライブの`~/Library/Application Support/Cove/`が未変更であることを確認した。
+- **未検証**: `⌘I`ウィンドウの実画面目視（ライト／ダーク外観、外付けExFAT SSDの実画面レイアウト、右クリック「情報を見る」実操作）、`cove <ファイル>`の実LaunchServices起動、VoiceOver。

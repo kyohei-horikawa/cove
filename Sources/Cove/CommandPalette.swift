@@ -255,6 +255,8 @@ extension BrowserWindowController {
         (L("新しいプリセットを作成…"), "", "plus.rectangle.on.rectangle", "preset new create pane layout プリセット 作成 ペイン", #selector(createNewPreset(_:))),
         (L("現在の状態をワークスペースに保存…"), "⇧⌘S", "rectangle.3.group", "workspace save", #selector(saveWorkspace(_:))),
         (L("直前の配置に戻す"), L("ワークスペース切替を戻す"), "arrow.uturn.backward", "workspace undo", #selector(restorePreviousWorkspace(_:))),
+        (L("情報を見る"), "⌘I", "info.circle", "get info disk volume capacity available format 情報 ディスク ボリューム 容量 空き", #selector(showGetInfo(_:))),
+        (L("ディスクの情報を見る"), "", "externaldrive", "disk volume mount capacity available format ディスク ボリューム マウント 容量 空き", #selector(showCurrentVolumeInfo(_:))),
         (L("フォルダ統計…"), "⇧⌘I", "chart.bar", "statistics size 容量", #selector(showStatistics(_:))),
         (L("操作履歴…"), "⇧⌘H", "clock", "history log", #selector(showHistory(_:))),
         ("Quick Look", "Space", "eye", "preview プレビュー", #selector(quickLook(_:))),

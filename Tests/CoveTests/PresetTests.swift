@@ -4,8 +4,7 @@ import Foundation
 import Testing
 @testable import Cove
 
-@Suite(.serialized)
-struct PresetSystemTests {
+extension SharedStoreTests {
   @Test @MainActor func presetStorePersistsAndAppliesLayoutAndFoldersAcrossPanes() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("cove-preset-\(UUID().uuidString)", isDirectory: true)
     let dirA = root.appendingPathComponent("RAW", isDirectory: true)

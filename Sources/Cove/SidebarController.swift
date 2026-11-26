@@ -42,6 +42,7 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     var title: String
     var symbol: String
     var url: URL?
+    var customToolTip: String?
     var offersFavoriteAddition = false
     var favoritePath: String?
     var isRecent = false
@@ -58,6 +59,9 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     let title: String
     let symbol: String
     let url: URL
+    let format: String?
+    let totalBytes: Int64?
+    let availableBytes: Int64?
   }
   private var cachedVolumes: [CachedVolume] = []
   private var volumeRefreshTask: Task<Void, Never>?
@@ -126,15 +130,33 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     volumeRefreshTask?.cancel()
     volumeRefreshTask = Task { [weak self] in
       let volumes = await Task.detached(priority: .utility) { () -> [CachedVolume] in
+        let keys: [URLResourceKey] = [
+          .volumeNameKey, .volumeIsInternalKey, .volumeLocalizedFormatDescriptionKey,
+          .volumeTotalCapacityKey, .volumeAvailableCapacityKey,
+          .volumeAvailableCapacityForImportantUsageKey,
+        ]
         let urls = FileManager.default.mountedVolumeURLs(
-          includingResourceValuesForKeys: [.volumeNameKey, .volumeIsInternalKey],
+          includingResourceValuesForKeys: keys,
           options: [.skipHiddenVolumes]) ?? []
         return urls.map { volume in
-          let values = try? volume.resourceValues(forKeys: [.volumeNameKey, .volumeIsInternalKey])
+          let values = try? volume.resourceValues(forKeys: Set(keys))
+          let total = values?.volumeTotalCapacity.map(Int64.init)
+          let rawAvail = values?.volumeAvailableCapacity.map(Int64.init)
+          let avail: Int64?
+          if let total, let rawAvail {
+            avail = VolumeInfo.computeCapacities(
+              total: total, rawAvailable: rawAvail,
+              importantAvailable: values?.volumeAvailableCapacityForImportantUsage).available
+          } else {
+            avail = nil
+          }
           return CachedVolume(
             title: values?.volumeName ?? volume.lastPathComponent,
             symbol: values?.volumeIsInternal == false ? "externaldrive" : "internaldrive",
-            url: volume)
+            url: volume,
+            format: values?.volumeLocalizedFormatDescription,
+            totalBytes: total,
+            availableBytes: avail)
         }
       }.value
       guard let self, !Task.isCancelled else { return }
@@ -172,7 +194,14 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     }
     rows.append(Row(title: L("場所"), symbol: "", url: nil))
     for volume in cachedVolumes {
-      rows.append(Row(title: volume.title, symbol: volume.symbol, url: volume.url))
+      var tipLines: [String] = [
+        volume.format.map { "\(volume.title) (\($0))" } ?? volume.title
+      ]
+      if let avail = volume.availableBytes, let total = volume.totalBytes {
+        tipLines.append(L("空き: %@ / %@", GetInfoModel.formatCompactBytes(avail), GetInfoModel.formatCompactBytes(total)))
+      }
+      tipLines.append(volume.url.path)
+      rows.append(Row(title: volume.title, symbol: volume.symbol, url: volume.url, customToolTip: tipLines.joined(separator: "\n")))
     }
     if !StateStore.shared.state.recent.isEmpty {
       rows.append(Row(title: L("最近のフォルダ"), symbol: "", url: nil, isRecent: true))
@@ -295,7 +324,7 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
       return makeTagCell(tagRow)
     }
     let cell = SidebarCellView()
-    cell.toolTip = data.url?.path
+    cell.toolTip = data.customToolTip ?? data.url?.path
     let icon = NSImageView(
       image: NSImage(systemSymbolName: data.symbol, accessibilityDescription: nil) ?? NSImage())
     icon.contentTintColor = .controlAccentColor
@@ -577,6 +606,10 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     owner.activePane.openInNewTab(url)
     owner.window?.makeFirstResponder(owner.activePane.fileView)
   }
+  @objc private func showRowInfo(_ sender: NSMenuItem) {
+    guard let url = sender.representedObject as? URL else { return }
+    owner?.showGetInfo(for: url)
+  }
   @objc private func openRowInGhostty(_ sender: NSMenuItem) {
     guard let url = sender.representedObject as? URL else { return }
     owner?.openGhostty(at: url)
@@ -815,6 +848,11 @@ extension SidebarController: NSMenuDelegate {
       return
     }
     if let url = data.url {
+      let info = NSMenuItem(title: L("情報を見る"), action: #selector(showRowInfo(_:)), keyEquivalent: "")
+      info.target = self
+      info.representedObject = url
+      menu.addItem(info)
+
       let openTab = NSMenuItem(title: L("新しいタブで開く"), action: #selector(openRowInNewTab(_:)), keyEquivalent: "")
       openTab.target = self
       openTab.representedObject = url

@@ -90,6 +90,7 @@ extension AppDelegate {
     previous.externalOpenQueue = []
     previous.panes.forEach { $0.teardown() }
     previous.palette?.close()
+    previous.getInfoController?.close()
     previous.historyWindow?.close()
     previous.hideQuickLookIfVisible()
     previous.window?.close()

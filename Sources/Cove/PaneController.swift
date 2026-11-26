@@ -777,7 +777,8 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     if item.action == #selector(pasteHere(_:)) || item.action == #selector(pasteAndMoveHere(_:)) {
       return owner?.busy == false && !isShowingTag && owner?.hasPasteboardFileURLs == true
     }
-    if item.action == #selector(showStatisticsHere(_:)) || item.action == #selector(openCurrentFolderInGhostty(_:))
+    if item.action == #selector(showStatisticsHere(_:)) || item.action == #selector(showInfoHere(_:))
+      || item.action == #selector(openCurrentFolderInGhostty(_:))
       || item.action == #selector(copyFolderPath)
     {
       return !isShowingTag
@@ -894,6 +895,9 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     let refreshItem = NSMenuItem(title: L("再読み込み"), action: #selector(refresh), keyEquivalent: "")
     refreshItem.target = self
     menu.addItem(refreshItem)
+    let infoItem = NSMenuItem(title: L("情報を見る"), action: #selector(showInfoHere(_:)), keyEquivalent: "")
+    infoItem.target = self
+    menu.addItem(infoItem)
     let statsItem = NSMenuItem(title: L("フォルダ統計…"), action: #selector(showStatisticsHere(_:)), keyEquivalent: "")
     statsItem.target = self
     menu.addItem(statsItem)
@@ -915,6 +919,10 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   @objc private func showStatisticsHere(_ sender: Any?) {
     owner?.activate(self)
     owner?.showStatistics(sender)
+  }
+  @objc private func showInfoHere(_ sender: Any?) {
+    owner?.activate(self)
+    owner?.showGetInfo(for: url)
   }
   func updateActionButtons() {
     newFolderButton?.isEnabled = owner?.busy == false && !isShowingTag
@@ -979,6 +987,10 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     let quickLookItem = NSMenuItem(title: "Quick Look", action: #selector(BrowserWindowController.quickLook(_:)), keyEquivalent: "")
     quickLookItem.target = owner
     menu.addItem(quickLookItem)
+
+    let infoItem = NSMenuItem(title: L("情報を見る"), action: #selector(BrowserWindowController.showGetInfo(_:)), keyEquivalent: "")
+    infoItem.target = owner
+    menu.addItem(infoItem)
 
     menu.addItem(.separator())
 

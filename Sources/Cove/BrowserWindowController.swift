@@ -75,6 +75,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   var previousWorkspace: WorkspaceSnapshot?
   var workspaceMenu: NSMenu?
   var palette: CommandPalette?
+  var getInfoController: GetInfoWindowController?
   init(initial: URL?, operations: FileOperations? = nil) {
     let store = StateStore.shared
     self.operations = operations ?? FileOperations(
@@ -221,6 +222,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
           Task { @MainActor in
             guard let self else { return }
             self.sidebar.refreshVolumes()
+            self.getInfoController?.model.reload()
             for index in self.layout.visibleIndices {
               self.panes[index].reload(background: true)
             }
@@ -346,6 +348,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     historyTask?.cancel()
     statusDismissTask?.cancel()
     presetStatusTask?.cancel()
+    getInfoController?.close()
     hideQuickLookIfVisible()
     saveState()
   }
@@ -1251,6 +1254,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     }
     if a == #selector(newFolder(_:)) { return mainWindowKey && !busy && !activePane.isShowingTag }
     if a == #selector(newTag(_:)) { return mainWindowKey }
+    if a == #selector(showGetInfo(_:)) { return mainWindowKey && !getInfoTargets().urls.isEmpty }
+    if a == #selector(showCurrentVolumeInfo(_:)) { return mainWindowKey && !activePane.isShowingTag }
     if a == #selector(showStatistics(_:)) { return mainWindowKey && !activePane.isShowingTag }
     if a == #selector(undo(_:)) || a == #selector(undoOperation(_:)) { return mainWindowKey && !busy && canUndo }
     if a == #selector(pasteFiles(_:)) || a == #selector(pasteAndMove(_:)) {
