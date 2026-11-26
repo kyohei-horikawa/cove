@@ -153,3 +153,81 @@ import Testing
   #expect(pane.saved.sortKey == "modified")
   #expect(pane.saved.sortAscending == false)
 }
+
+@Test @MainActor func breadcrumbTrailNavigatesLeftAndRightAndResetsOnBranchChange() {
+  let root = URL(fileURLWithPath: "/")
+  let users = URL(fileURLWithPath: "/Users")
+  let home = URL(fileURLWithPath: "/Users/demo")
+  let projects = URL(fileURLWithPath: "/Users/demo/日本語 space")
+  let cove = URL(fileURLWithPath: "/Users/demo/日本語 space/cove")
+  let sibling = URL(fileURLWithPath: "/Users/demo/other")
+
+  #expect(BreadcrumbTrail.isAncestor(root, of: cove))
+  #expect(BreadcrumbTrail.isAncestor(projects, of: cove))
+  #expect(BreadcrumbTrail.isAncestor(cove, of: cove))
+  #expect(!BreadcrumbTrail.isAncestor(sibling, of: cove))
+
+  #expect(BreadcrumbTrail.nextSegment(from: root, along: cove)?.path == users.path)
+  #expect(BreadcrumbTrail.nextSegment(from: users, along: cove)?.path == home.path)
+  #expect(BreadcrumbTrail.nextSegment(from: home, along: cove)?.path == projects.path)
+  #expect(BreadcrumbTrail.nextSegment(from: projects, along: cove)?.path == cove.path)
+  #expect(BreadcrumbTrail.nextSegment(from: cove, along: cove) == nil)
+  #expect(BreadcrumbTrail.nextSegment(from: sibling, along: cove) == nil)
+
+  let pane = PaneController(number: 1, saved: nil, initial: cove)
+  _ = pane.view
+  defer { pane.teardown() }
+
+  #expect(pane.canBreadcrumbLeft)
+  #expect(!pane.canBreadcrumbRight)
+
+  // Option+Left steps up while preserving the deeper breadcrumb trail.
+  pane.breadcrumbLeft()
+  #expect(pane.url.path == projects.path)
+  #expect(pane.tabs[0].breadcrumbTrail.path == cove.path)
+  #expect(pane.canBreadcrumbRight)
+
+  pane.breadcrumbLeft()
+  #expect(pane.url.path == home.path)
+  #expect(pane.tabs[0].breadcrumbTrail.path == cove.path)
+
+  // Option+Right steps back down one segment at a time along the trail.
+  pane.breadcrumbRight()
+  #expect(pane.url.path == projects.path)
+  #expect(pane.canBreadcrumbRight)
+
+  pane.breadcrumbRight()
+  #expect(pane.url.path == cove.path)
+  #expect(!pane.canBreadcrumbRight)
+
+  // Stepping into a different branch resets the trail to the new branch.
+  pane.breadcrumbLeft()
+  pane.breadcrumbLeft()
+  pane.navigate(sibling)
+  #expect(pane.tabs[0].breadcrumbTrail.path == sibling.path)
+  #expect(!pane.canBreadcrumbRight)
+}
+
+@Test @MainActor func breadcrumbControlStylesTrailInStandardModeAndUsesCurrentFolderInPopupMode() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent("cove-bc-\(UUID().uuidString)", isDirectory: true)
+  let child = root.appendingPathComponent("sub", isDirectory: true)
+  let leaf = child.appendingPathComponent("leaf", isDirectory: true)
+  try FileManager.default.createDirectory(at: leaf, withIntermediateDirectories: true)
+  defer { try? FileManager.default.removeItem(at: root) }
+
+  let pane = PaneController(number: 1, saved: nil, initial: leaf)
+  _ = pane.view
+  defer { pane.teardown() }
+
+  pane.breadcrumb.pathStyle = .standard
+  pane.breadcrumbLeft()
+  #expect(pane.url.path == child.standardizedFileURL.path)
+  let standardPaths = pane.breadcrumb.pathItems.compactMap { $0.url?.standardizedFileURL.path }
+  #expect(standardPaths.contains(child.standardizedFileURL.path))
+  #expect(standardPaths.contains(leaf.standardizedFileURL.path))
+
+  // Narrow popup mode must show the current folder rather than the deeper trail leaf.
+  pane.breadcrumb.pathStyle = .popUp
+  pane.updateBreadcrumb()
+  #expect(pane.breadcrumb.url?.standardizedFileURL.path == child.standardizedFileURL.path)
+}

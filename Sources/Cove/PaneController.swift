@@ -1,16 +1,46 @@
 import AppKit
 import CoveCore
 
+enum BreadcrumbTrail {
+  static func normalize(_ url: URL) -> URL {
+    URL(fileURLWithPath: url.standardizedFileURL.path)
+  }
+  static func isAncestor(_ ancestor: URL, of descendant: URL) -> Bool {
+    let a = normalize(ancestor).pathComponents
+    let d = normalize(descendant).pathComponents
+    return a.count <= d.count && Array(d.prefix(a.count)) == a
+  }
+  static func nextSegment(from current: URL, along trail: URL) -> URL? {
+    let cur = normalize(current)
+    let c = cur.pathComponents
+    let t = normalize(trail).pathComponents
+    guard c.count < t.count, Array(t.prefix(c.count)) == c else { return nil }
+    return normalize(cur.appendingPathComponent(t[c.count]))
+  }
+}
+
 @MainActor final class BrowserTab {
   var history: [URL]
   var index: Int = 0
   var url: URL { history[index] }
-  init(url: URL) { history = [url] }
+  var breadcrumbTrail: URL
+  init(url: URL) {
+    let normalized = BreadcrumbTrail.normalize(url)
+    history = [normalized]
+    breadcrumbTrail = normalized
+  }
   func navigate(_ url: URL) {
-    if self.url == url { return }
+    let next = BreadcrumbTrail.normalize(url)
+    if self.url.path == next.path { return }
     history = Array(history.prefix(index + 1))
-    history.append(url)
+    history.append(next)
     index += 1
+    syncBreadcrumbTrail()
+  }
+  func syncBreadcrumbTrail() {
+    if !BreadcrumbTrail.isAncestor(url, of: breadcrumbTrail) {
+      breadcrumbTrail = BreadcrumbTrail.normalize(url)
+    }
   }
 }
 @MainActor
@@ -33,6 +63,11 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   var canGoBack: Bool { tabs[tabIndex].index > 0 }
   var canGoForward: Bool { tabs[tabIndex].index + 1 < tabs[tabIndex].history.count }
   var canGoUp: Bool { url.standardizedFileURL.path != "/" }
+  var canBreadcrumbLeft: Bool { canGoUp }
+  var canBreadcrumbRight: Bool {
+    BreadcrumbTrail.nextSegment(from: url, along: tabs[tabIndex].breadcrumbTrail) != nil
+      || (selection.count == 1 && selection[0].isDirectory)
+  }
   var currentSortKey: String { table.sortDescriptors.first?.key ?? "name" }
   var currentSortAscending: Bool { table.sortDescriptors.first?.ascending ?? true }
   var selection: [FileEntry] {
@@ -218,6 +253,8 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     table.canUndoFiles = { [weak self] in self?.owner?.busy == false && self?.owner?.canUndo == true }
     table.trashFiles = { [weak self] in self?.owner?.trashSelectedImmediately(nil) }
     table.parent = { [weak self] in self?.up() }
+    table.breadcrumbLeft = { [weak self] in self?.breadcrumbLeft() }
+    table.breadcrumbRight = { [weak self] in self?.breadcrumbRight() }
     table.registerForDraggedTypes([.fileURL])
     table.setDraggingSourceOperationMask(.copy, forLocal: true)
     table.setDraggingSourceOperationMask(.copy, forLocal: false)
@@ -379,6 +416,8 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     grid.typeSelect = { [weak self] prefix in self?.selectByPrefix(prefix) }
     grid.trashFiles = { [weak self] in self?.owner?.trashSelectedImmediately(nil) }
     grid.parent = { [weak self] in self?.up() }
+    grid.breadcrumbLeft = { [weak self] in self?.breadcrumbLeft() }
+    grid.breadcrumbRight = { [weak self] in self?.breadcrumbRight() }
     grid.selectionChanged = { [weak self] in self?.gridSelectionChanged() }
     grid.receiveFiles = { [weak self] urls in
       guard let self else { return }
@@ -480,7 +519,10 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     super.viewDidLayout()
     // Preserve a legible current-folder name and the full ancestor menu in narrow panes.
     let style: NSPathControl.Style = view.bounds.width < 408 ? .popUp : .standard
-    if breadcrumb.pathStyle != style { breadcrumb.pathStyle = style }
+    if breadcrumb.pathStyle != style {
+      breadcrumb.pathStyle = style
+      updateBreadcrumb()
+    }
     if revealSelectedTab, tabBar.arrangedSubviews.indices.contains(tabIndex) {
       revealSelectedTab = false
       let tab = tabBar.arrangedSubviews[tabIndex]
@@ -911,11 +953,13 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   @objc func back() {
     guard tabs[tabIndex].index > 0 else { return }
     tabs[tabIndex].index -= 1
+    tabs[tabIndex].syncBreadcrumbTrail()
     changeTab()
   }
   @objc func forward() {
     guard tabs[tabIndex].index + 1 < tabs[tabIndex].history.count else { return }
     tabs[tabIndex].index += 1
+    tabs[tabIndex].syncBreadcrumbTrail()
     changeTab()
   }
   @objc func up() {
@@ -923,6 +967,56 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     let leaving = URL(fileURLWithPath: url.standardizedFileURL.path)
     setPendingSelection([leaving])
     navigate(leaving.deletingLastPathComponent())
+  }
+  @objc func breadcrumbLeft() {
+    up()
+  }
+  @objc func breadcrumbRight() {
+    let trail = tabs[tabIndex].breadcrumbTrail
+    if let next = BreadcrumbTrail.nextSegment(from: url, along: trail) {
+      if let deeper = BreadcrumbTrail.nextSegment(from: next, along: trail) {
+        setPendingSelection([deeper])
+      }
+      navigate(next)
+    } else if selection.count == 1, let folder = selection.first, folder.isDirectory {
+      navigate(folder.url)
+    }
+  }
+  func updateBreadcrumb() {
+    let folder = BreadcrumbTrail.normalize(url)
+    let trail = BreadcrumbTrail.normalize(tabs[tabIndex].breadcrumbTrail)
+    breadcrumb.toolTip = folder.path + L("\n⌘Lでパスを編集 ・ ⌥←／⌥→でパンくず移動")
+    guard breadcrumb.pathStyle == .standard else {
+      breadcrumb.url = folder
+      return
+    }
+    breadcrumb.url = trail
+    let trailItems = breadcrumb.pathItems
+    if let currentIndex = trailItems.firstIndex(where: { $0.url?.standardizedFileURL.path == folder.path }) {
+      for (index, item) in trailItems.enumerated() {
+        let weight: NSFont.Weight = index == currentIndex ? .semibold : .regular
+        let color: NSColor =
+          index == currentIndex ? .labelColor
+          : index < currentIndex ? .secondaryLabelColor
+          : .tertiaryLabelColor
+        item.attributedTitle = NSAttributedString(
+          string: item.title,
+          attributes: [.font: NSFont.systemFont(ofSize: 12, weight: weight), .foregroundColor: color])
+      }
+      breadcrumb.pathItems = trailItems
+    } else {
+      breadcrumb.url = folder
+      let items = breadcrumb.pathItems
+      let lastIndex = items.count - 1
+      for (index, item) in items.enumerated() {
+        let weight: NSFont.Weight = index == lastIndex ? .semibold : .regular
+        let color: NSColor = index == lastIndex ? .labelColor : .secondaryLabelColor
+        item.attributedTitle = NSAttributedString(
+          string: item.title,
+          attributes: [.font: NSFont.systemFont(ofSize: 12, weight: weight), .foregroundColor: color])
+      }
+      if !items.isEmpty { breadcrumb.pathItems = items }
+    }
   }
   func focusPath() {
     resetPathCompletion()
@@ -1118,8 +1212,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     let token = revision
     let previous = allEntries
     if locationMode != .path { pathField.stringValue = folder.path }
-    breadcrumb.url = folder
-    breadcrumb.toolTip = folder.path + L("\n⌘Lでパスを編集")
+    updateBreadcrumb()
     copyPathButton.toolTip = L("現在のフォルダパスをコピー\n") + folder.path
     backButton.isEnabled = tabs[tabIndex].index > 0
     forwardButton.isEnabled = tabs[tabIndex].index + 1 < tabs[tabIndex].history.count

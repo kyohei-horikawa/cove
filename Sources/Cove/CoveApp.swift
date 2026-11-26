@@ -263,6 +263,12 @@ import Carbon
     add(
       go, L("親フォルダ"), #selector(BrowserWindowController.parentFolder(_:)),
       String(UnicodeScalar(NSUpArrowFunctionKey)!), .command)
+    add(
+      go, L("パンくずを左へ移動"), #selector(BrowserWindowController.breadcrumbLeft(_:)),
+      String(UnicodeScalar(NSLeftArrowFunctionKey)!), .option)
+    add(
+      go, L("パンくずを右へ移動"), #selector(BrowserWindowController.breadcrumbRight(_:)),
+      String(UnicodeScalar(NSRightArrowFunctionKey)!), .option)
     add(go, L("ペインを切り替え"), #selector(BrowserWindowController.switchPane(_:)), "\t", .control)
     for index in 0..<4 {
       let item = NSMenuItem(title: L("ペイン%@へ移動", String(index + 1)),

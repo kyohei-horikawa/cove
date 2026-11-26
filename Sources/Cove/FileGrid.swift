@@ -17,6 +17,8 @@ import CoveCore
   var typeSelect: ((String) -> Void)?
   var trashFiles: (() -> Void)?
   var parent: (() -> Void)?
+  var breadcrumbLeft: (() -> Void)?
+  var breadcrumbRight: (() -> Void)?
   var receiveFiles: (([URL]) -> Void)?
   var selectionChanged: (() -> Void)?
   private var typeBuffer = ""
@@ -66,6 +68,8 @@ import CoveCore
     case (51, .command): trashFiles?()
     case (126, .command): parent?()
     case (125, .command): openItem?()
+    case (123, .option): breadcrumbLeft?()
+    case (124, .option): breadcrumbRight?()
     default:
       if mods.subtracting(.shift).isEmpty, let chars = event.characters, !chars.isEmpty,
          chars != " ", !chars.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) || ($0.value >= 0xF700 && $0.value <= 0xF8FF) }) {

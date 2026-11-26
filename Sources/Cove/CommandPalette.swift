@@ -234,6 +234,8 @@ extension BrowserWindowController {
         (L("隠しファイルを切り替え"), "⇧⌘.", "eye", "hidden", #selector(toggleHidden(_:))),
         (L("再読み込み"), "⌘R", "arrow.clockwise", "refresh reload", #selector(refresh(_:))),
         (L("親フォルダ"), "⌘↑", "arrow.up", "parent up", #selector(parentFolder(_:))),
+        (L("パンくずを左へ移動"), "⌥←", "chevron.left", "breadcrumb left parent up", #selector(breadcrumbLeft(_:))),
+        (L("パンくずを右へ移動"), "⌥→", "chevron.right", "breadcrumb right child forward", #selector(breadcrumbRight(_:))),
         (L("新規タブ"), "⌘T", "plus.square", "new tab", #selector(newTab(_:))),
         (L("前のタブ"), "⇧⌘[", "chevron.left.square", "previous tab", #selector(selectPreviousTab(_:))),
         (L("次のタブ"), "⇧⌘]", "chevron.right.square", "next tab", #selector(selectNextTab(_:))),

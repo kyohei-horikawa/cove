@@ -536,6 +536,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   @objc func back(_ sender: Any?) { activePane.back() }
   @objc func forward(_ sender: Any?) { activePane.forward() }
   @objc func parentFolder(_ sender: Any?) { activePane.up() }
+  @objc func breadcrumbLeft(_ sender: Any?) { activePane.breadcrumbLeft() }
+  @objc func breadcrumbRight(_ sender: Any?) { activePane.breadcrumbRight() }
   @objc func refresh(_ sender: Any?) { activePane.reload() }
   @objc func toggleHidden(_ sender: Any?) {
     activePane.showHidden.toggle()
@@ -920,6 +922,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     if a == #selector(back(_:)) { return activePane.canGoBack }
     if a == #selector(forward(_:)) { return activePane.canGoForward }
     if a == #selector(parentFolder(_:)) { return !editingText && activePane.canGoUp }
+    if a == #selector(breadcrumbLeft(_:)) { return !editingText && activePane.canBreadcrumbLeft }
+    if a == #selector(breadcrumbRight(_:)) { return !editingText && activePane.canBreadcrumbRight }
     if a == #selector(openSelected(_:)) { return !editingText && !activePane.selection.isEmpty }
     if a == #selector(quickLook(_:)) {
       let panelOpen = QLPreviewPanel.sharedPreviewPanelExists() && QLPreviewPanel.shared()?.isVisible == true

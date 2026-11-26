@@ -48,6 +48,8 @@ import AppKit
   var canUndoFiles: (() -> Bool)?
   var trashFiles: (() -> Void)?
   var parent: (() -> Void)?
+  var breadcrumbLeft: (() -> Void)?
+  var breadcrumbRight: (() -> Void)?
   override func becomeFirstResponder() -> Bool {
     activate?()
     return super.becomeFirstResponder()
@@ -88,6 +90,14 @@ import AppKit
     }
     if event.keyCode == 125 && mods == .command {
       openItem?()
+      return
+    }
+    if event.keyCode == 123 && mods == .option {
+      breadcrumbLeft?()
+      return
+    }
+    if event.keyCode == 124 && mods == .option {
+      breadcrumbRight?()
       return
     }
     super.keyDown(with: event)

@@ -325,3 +325,6 @@
 "並べ替え：%@" = "Sort by %@";
 "並べ替え：昇順／降順を切り替え" = "Toggle Sort Order (Ascending / Descending)";
 "現在のペインの並べ替え" = "Sort active pane";
+"\n⌘Lでパスを編集 ・ ⌥←／⌥→でパンくず移動" = "\nEdit path with ⌘L · Navigate breadcrumb with ⌥←/⌥→";
+"パンくずを左へ移動" = "Move Left in Breadcrumb";
+"パンくずを右へ移動" = "Move Right in Breadcrumb";
