@@ -23,7 +23,7 @@ public struct FileEntry: Identifiable, Hashable, Codable, Sendable {
     fileExtension = url.pathExtension.lowercased()
     isSymbolicLink = v.isSymbolicLink ?? false
     isDirectory = (v.isDirectory ?? false) && !isSymbolicLink
-    size = Int64(v.fileSize ?? 0)
+    size = (isDirectory || isSymbolicLink) ? 0 : Int64(v.fileSize ?? 0)
     modified = v.contentModificationDate
     created = v.creationDate
   }
@@ -56,6 +56,7 @@ public struct PhotoMetadata: Codable, Sendable {
   public func formattedCaptureDate(_ format: String) -> String? {
     guard let captureDate else { return nil }
     let parser = DateFormatter()
+    parser.calendar = Calendar(identifier: .gregorian)
     parser.locale = Locale(identifier: "en_US_POSIX")
     parser.timeZone = TimeZone(secondsFromGMT: 0)
     parser.dateFormat = "yyyy:MM:dd HH:mm:ss"

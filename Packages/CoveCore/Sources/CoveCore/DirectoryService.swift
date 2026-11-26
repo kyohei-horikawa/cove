@@ -18,13 +18,17 @@ public actor DirectoryService: DirectoryListing, FileSearching {
         try Task.checkCancellation()
         do { result.append(try FileEntry(url: url)) } catch let error as CocoaError
           where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile
+            || error.code == .fileReadNoPermission
         { continue } catch let error as NSError
-          where error.domain == NSPOSIXErrorDomain && error.code == Int(ENOENT)
+          where error.domain == NSPOSIXErrorDomain
+            && [Int(ENOENT), Int(ESTALE), Int(EACCES), Int(EPERM)].contains(error.code)
         { continue }
       }
       result.sort { a, b in
         if a.isDirectory != b.isDirectory { return a.isDirectory }
-        return autoreleasepool { a.name.localizedStandardCompare(b.name) == .orderedAscending }
+        let nameOrder = autoreleasepool { a.name.localizedStandardCompare(b.name) }
+        if nameOrder != .orderedSame { return nameOrder == .orderedAscending }
+        return autoreleasepool { a.url.path.localizedStandardCompare(b.url.path) == .orderedAscending }
       }
       return result
     }
@@ -76,53 +80,60 @@ public actor DirectoryService: DirectoryListing, FileSearching {
           }
         }
         if comparison == .orderedSame {
-          return autoreleasepool { a.name.localizedStandardCompare(b.name) == .orderedAscending }
+          let nameOrder = autoreleasepool { a.name.localizedStandardCompare(b.name) }
+          if nameOrder != .orderedSame { return nameOrder == .orderedAscending }
+          return autoreleasepool { a.url.path.localizedStandardCompare(b.url.path) == .orderedAscending }
         }
         return ascending ? comparison == .orderedAscending : comparison == .orderedDescending
       }
     }
   }
   public func statistics(at folder: URL) throws -> FolderStatistics {
-    return try autoreleasepool {
-      var result = FolderStatistics()
-      guard
-        try folder.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]).isSymbolicLink
-          != true
-      else { throw CoveError.unsupported("リンク先の再帰走査は行いません。") }
-      var pending = [folder]
-      while let directory = pending.popLast() {
+    var result = FolderStatistics()
+    let root = URL(fileURLWithPath: folder.standardizedFileURL.path)
+    let rootValues = try root.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+    guard rootValues.isSymbolicLink != true else {
+      throw CoveError.unsupported("リンク先の再帰走査は行いません。")
+    }
+    guard rootValues.isDirectory == true else {
+      throw CoveError.unsupported("フォルダを指定してください。")
+    }
+    let keys: [URLResourceKey] = [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey]
+    var pending = [root]
+    while let directory = pending.popLast() {
+      try autoreleasepool {
         try Task.checkCancellation()
         let children: [URL]
         do {
           children = try FileManager.default.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey],
-            options: [])
+            at: directory, includingPropertiesForKeys: keys, options: [])
         } catch {
-          if directory == folder { throw error }
+          if directory == root { throw error }
           result.inaccessible.append(directory.path)
-          continue
+          return
         }
         for child in children {
           try Task.checkCancellation()
           do {
-            let entry = try FileEntry(url: child)
-            if entry.isSymbolicLink {
+            let values = try child.resourceValues(forKeys: Set(keys))
+            if values.isSymbolicLink == true {
               result.symbolicLinks += 1
-            } else if entry.isDirectory {
+            } else if values.isDirectory == true {
               result.folders += 1
               pending.append(child)
-            } else {
+            } else if values.isRegularFile == true {
+              let size = Int64(values.fileSize ?? 0)
               result.files += 1
-              result.bytes += entry.size
-              let ext = entry.fileExtension.isEmpty ? "(なし)" : entry.fileExtension
+              result.bytes += size
+              let rawExt = child.pathExtension.lowercased()
+              let ext = rawExt.isEmpty ? "(なし)" : rawExt
               result.countsByExtension[ext, default: 0] += 1
-              result.bytesByExtension[ext, default: 0] += entry.size
+              result.bytesByExtension[ext, default: 0] += size
             }
           } catch { result.inaccessible.append(child.path) }
         }
       }
-      return result
     }
+    return result
   }
 }

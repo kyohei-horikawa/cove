@@ -17,7 +17,16 @@ extension DirectoryService {
       guard original.isFileURL else { throw CoveError.unsupported("ローカルのパスを指定してください。") }
       let url = URL(fileURLWithPath: original.standardizedFileURL.path)
       let entry = try FileEntry(url: url)
-      let reveal = !entry.isDirectory || (revealing && url.path != "/")
+      let opensAsDirectory: Bool
+      if entry.isDirectory {
+        opensAsDirectory = true
+      } else if entry.isSymbolicLink && !revealing {
+        var isDir: ObjCBool = false
+        opensAsDirectory = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
+      } else {
+        opensAsDirectory = false
+      }
+      let reveal = !opensAsDirectory || (revealing && url.path != "/")
       let folder = reveal ? URL(fileURLWithPath: url.deletingLastPathComponent().standardizedFileURL.path) : url
       let selection = reveal ? [url] : []
       if let index = locations.firstIndex(where: { $0.folder.path == folder.path }) {

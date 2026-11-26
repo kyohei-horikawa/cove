@@ -4,19 +4,50 @@ import Foundation
 
 public enum FileIntegrity {
   public static func sha256(at url: URL) throws -> String {
-    let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-    guard attributes[.type] as? FileAttributeType == .typeRegular else {
+    let fd = url.withUnsafeFileSystemRepresentation { ptr -> Int32 in
+      guard let ptr else { return -1 }
+      return Darwin.open(ptr, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+    }
+    if fd < 0 {
+      let err = errno
+      if err == ELOOP {
+        throw CoveError.unsupported("SHA-256の対象は通常ファイルのみです。")
+      }
+      throw NSError(
+        domain: NSPOSIXErrorDomain, code: Int(err),
+        userInfo: [NSLocalizedDescriptionKey: String(cString: strerror(err))])
+    }
+    defer { Darwin.close(fd) }
+    var st = stat()
+    guard fstat(fd, &st) == 0 else {
+      let err = errno
+      throw NSError(
+        domain: NSPOSIXErrorDomain, code: Int(err),
+        userInfo: [NSLocalizedDescriptionKey: String(cString: strerror(err))])
+    }
+    guard (st.st_mode & S_IFMT) == S_IFREG else {
       throw CoveError.unsupported("SHA-256の対象は通常ファイルのみです。")
     }
-    let handle = try FileHandle(forReadingFrom: url)
-    defer { try? handle.close() }
     var hash = SHA256()
-    while try autoreleasepool(invoking: {
+    var buffer = [UInt8](repeating: 0, count: 1_048_576)
+    while true {
       try Task.checkCancellation()
-      guard let chunk = try handle.read(upToCount: 1_048_576), !chunk.isEmpty else { return false }
-      hash.update(data: chunk)
-      return true
-    }) {}
+      let readCount = buffer.withUnsafeMutableBytes { raw -> Int in
+        guard let base = raw.baseAddress else { return 0 }
+        return Darwin.read(fd, base, raw.count)
+      }
+      if readCount > 0 {
+        hash.update(data: Data(buffer.prefix(readCount)))
+      } else if readCount == 0 {
+        break
+      } else {
+        let err = errno
+        if err == EINTR { continue }
+        throw NSError(
+          domain: NSPOSIXErrorDomain, code: Int(err),
+          userInfo: [NSLocalizedDescriptionKey: String(cString: strerror(err))])
+      }
+    }
     return hash.finalize().map { String(format: "%02x", $0) }.joined()
   }
   private struct Item: Codable {
@@ -26,24 +57,25 @@ public enum FileIntegrity {
   }
   public static func manifest(at root: URL) throws -> String {
     var items: [Item] = []
-    var pending: [(URL, String)] = [(root, "")]
+    var pending: [(URL, String)] = [(URL(fileURLWithPath: root.standardizedFileURL.path), "")]
     while let (url, relative) = pending.popLast() {
       try Task.checkCancellation()
-      let entry = try FileEntry(url: url)
+      let fresh = URL(fileURLWithPath: url.path)
+      let entry = try FileEntry(url: fresh)
       if entry.isSymbolicLink {
         items.append(
           Item(
             path: relative, kind: "link",
-            digest: try FileManager.default.destinationOfSymbolicLink(atPath: url.path)))
+            digest: try FileManager.default.destinationOfSymbolicLink(atPath: fresh.path)))
       } else if entry.isDirectory {
         items.append(Item(path: relative, kind: "directory", digest: ""))
         for child in try FileManager.default.contentsOfDirectory(
-          at: url, includingPropertiesForKeys: nil)
+          at: fresh, includingPropertiesForKeys: nil)
         {
-          pending.append((child, relative + "/" + child.lastPathComponent))
+          pending.append((URL(fileURLWithPath: child.path), relative + "/" + child.lastPathComponent))
         }
       } else {
-        items.append(Item(path: relative, kind: "file", digest: try sha256(at: url)))
+        items.append(Item(path: relative, kind: "file", digest: try sha256(at: fresh)))
       }
     }
     items.sort { $0.path < $1.path }
@@ -57,10 +89,12 @@ public struct UndoOutcome: Sendable, Equatable {
   public let message: String
   public let revealedURL: URL?
   public let previousURL: URL?
-  public init(message: String, revealedURL: URL?, previousURL: URL? = nil) {
+  public let isDirectory: Bool
+  public init(message: String, revealedURL: URL?, previousURL: URL? = nil, isDirectory: Bool = false) {
     self.message = message
     self.revealedURL = revealedURL
     self.previousURL = previousURL
+    self.isDirectory = isDirectory
   }
 }
 
@@ -69,7 +103,7 @@ public actor FileOperations: FileOperating {
   private let journalURL: URL
   private enum Undo: Sendable {
     case folder(URL, String)
-    case rename(URL, URL, String)
+    case rename(URL, URL, String, Bool)
     case trash(URL, URL, String)
   }
   private var undoStack: [Undo] = []
@@ -97,7 +131,10 @@ public actor FileOperations: FileOperating {
   }
   private func identity(_ url: URL) throws -> String {
     let a = try fm.attributesOfItem(atPath: url.path)
-    return "\(a[.systemNumber] ?? "?"):\(a[.systemFileNumber] ?? "?")"
+    guard let dev = a[.systemNumber] as? NSNumber, let ino = a[.systemFileNumber] as? NSNumber else {
+      throw CoveError.unsupported("ファイル識別子を取得できないボリュームです: \(url.path)")
+    }
+    return "\(dev.uint64Value):\(ino.uint64Value)"
   }
   private func same(_ url: URL, _ id: String) throws {
     guard try identity(url) == id else { throw CoveError.changed(url.path) }
@@ -137,55 +174,102 @@ public actor FileOperations: FileOperating {
     ]
     var data = try JSONSerialization.data(withJSONObject: record, options: [.sortedKeys])
     data.append(0x0A)
-    if !exists(journalURL) {
-      guard
-        fm.createFile(
-          atPath: journalURL.path, contents: nil, attributes: [.posixPermissions: 0o600])
-      else { throw CoveError.io("操作ログを作成できません。") }
+    let fd = journalURL.withUnsafeFileSystemRepresentation { ptr -> Int32 in
+      guard let ptr else { return -1 }
+      return Darwin.open(ptr, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0o600)
     }
-    let handle = try FileHandle(forWritingTo: journalURL)
-    defer { try? handle.close() }
-    try handle.seekToEnd()
-    try handle.write(contentsOf: data)
-    try handle.synchronize()
+    guard fd >= 0 else {
+      let err = errno
+      throw CoveError.io("操作ログを書き込めません: \(String(cString: strerror(err)))")
+    }
+    defer { Darwin.close(fd) }
+    try data.withUnsafeBytes { raw in
+      guard let base = raw.baseAddress else { return }
+      var written = 0
+      while written < raw.count {
+        let rc = Darwin.write(fd, base.advanced(by: written), raw.count - written)
+        if rc > 0 {
+          written += rc
+        } else {
+          let err = errno
+          if err == EINTR { continue }
+          throw CoveError.io("操作ログを書き込めません: \(String(cString: strerror(err)))")
+        }
+      }
+    }
+    _ = fsync(fd)
+  }
+  private func logBestEffort(_ kind: String, _ source: URL, _ target: URL? = nil) {
+    do { try log(kind, source, target) } catch {
+      NSLog("Cove journal warning (%@): %@", kind, error.localizedDescription)
+    }
   }
   /// Atomic non-overwriting publication, including dangling symlinks at destination.
   private func exclusiveRename(_ source: URL, _ destination: URL) throws {
-    let code = source.withUnsafeFileSystemRepresentation { from in
+    let err: Int32 = source.withUnsafeFileSystemRepresentation { from in
       destination.withUnsafeFileSystemRepresentation { to in
-        renamex_np(from!, to!, UInt32(RENAME_EXCL))
+        guard let from, let to else { return EINVAL }
+        let code = renamex_np(from, to, UInt32(RENAME_EXCL))
+        return code == 0 ? 0 : errno
       }
     }
-    if code != 0 {
-      if errno == EEXIST { throw CoveError.collision(destination.path) }
+    if err != 0 {
+      if err == EEXIST { throw CoveError.collision(destination.path) }
+      if err == ENOTSUP || err == EOPNOTSUPP {
+        throw CoveError.unsupported(
+          "保存先ボリュームは非上書きの原子的リネームに対応していません: \(destination.path)")
+      }
       throw NSError(
-        domain: NSPOSIXErrorDomain, code: Int(errno),
-        userInfo: [NSLocalizedDescriptionKey: String(cString: strerror(errno))])
+        domain: NSPOSIXErrorDomain, code: Int(err),
+        userInfo: [NSLocalizedDescriptionKey: String(cString: strerror(err))])
     }
+  }
+  private func removeStagingTree(_ container: URL) {
+    // Restore owner write bits on read-only staged subdirectories without following symlinks.
+    var stack: [URL] = [container]
+    while let dir = stack.popLast() {
+      _ = dir.withUnsafeFileSystemRepresentation { ptr -> Int32 in
+        guard let ptr else { return -1 }
+        return chmod(ptr, 0o700)
+      }
+      if let children = try? fm.contentsOfDirectory(
+        at: dir, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+      {
+        for child in children {
+          if let v = try? child.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+             v.isDirectory == true, v.isSymbolicLink != true {
+            stack.append(child)
+          }
+        }
+      }
+    }
+    try? fm.removeItem(at: container)
   }
   public func createFolder(at url: URL) throws {
     try Self.validateName(url.lastPathComponent)
     try ensureFree(url)
     try log("begin:create-folder", url)
     try fm.createDirectory(at: url, withIntermediateDirectories: false)
-    undoStack.append(.folder(url, try identity(url)))
-    try log("done:create-folder", url)
+    if let id = try? identity(url) { undoStack.append(.folder(url, id)) }
+    logBestEffort("done:create-folder", url)
   }
   public func rename(_ source: URL, to name: String) throws -> URL {
     try Self.validateName(name)
-    let target = source.deletingLastPathComponent().appendingPathComponent(name)
-    guard source.standardizedFileURL != target.standardizedFileURL else { return source }
-    let caseOnly = isCaseOnlySameEntry(source, target)
+    let normalizedSource = URL(fileURLWithPath: source.standardizedFileURL.path)
+    let target = normalizedSource.deletingLastPathComponent().appendingPathComponent(name)
+    guard normalizedSource.path != target.standardizedFileURL.path else { return normalizedSource }
+    let caseOnly = isCaseOnlySameEntry(normalizedSource, target)
     if !caseOnly { try ensureFree(target) }
-    let id = try identity(source)
-    try log("begin:rename", source, target)
+    let id = try identity(normalizedSource)
+    let isDir = (try? FileEntry(url: normalizedSource).isDirectory) ?? false
+    try log("begin:rename", normalizedSource, target)
     if caseOnly {
-      try caseOnlyRename(source, to: target)
+      try caseOnlyRename(normalizedSource, to: target)
     } else {
-      try exclusiveRename(source, target)
+      try exclusiveRename(normalizedSource, target)
     }
-    undoStack.append(.rename(target, source, id))
-    try log("done:rename", source, target)
+    undoStack.append(.rename(target, normalizedSource, id, isDir))
+    logBestEffort("done:rename", normalizedSource, target)
     return target
   }
   public func duplicate(_ source: URL) throws -> URL {
@@ -228,7 +312,7 @@ public actor FileOperations: FileOperating {
       at: container, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     let staging = container.appendingPathComponent("payload")
     // Only this operation's successfully created private staging tree is removed.
-    defer { try? fm.removeItem(at: container) }
+    defer { removeStagingTree(container) }
     let before = try FileIntegrity.manifest(at: source)
     try fm.copyItem(at: source, to: staging)
     let copied = try FileIntegrity.manifest(at: staging)
@@ -237,7 +321,7 @@ public actor FileOperations: FileOperating {
     }
     try Task.checkCancellation()
     try exclusiveRename(staging, destination)
-    try log("done:verified-copy", source, destination)
+    logBestEffort("done:verified-copy", source, destination)
   }
   public func moveFile(_ source: URL, to destination: URL) throws {
     let e = try FileEntry(url: URL(fileURLWithPath: source.standardizedFileURL.path))
@@ -251,8 +335,9 @@ public actor FileOperations: FileOperating {
     guard try FileIntegrity.sha256(at: source) == before,
       try FileIntegrity.sha256(at: destination) == before
     else { throw CoveError.verificationFailed }
+    try Task.checkCancellation()
     try trash(source)  // Reversible source removal only after verification.
-    try log("done:verified-move", source, destination)
+    logBestEffort("done:verified-move", source, destination)
   }
   public func trash(_ url: URL) throws {
     let id = try identity(url)
@@ -260,7 +345,7 @@ public actor FileOperations: FileOperating {
     var result: NSURL?
     try fm.trashItem(at: url, resultingItemURL: &result)
     if let trashed = result as URL? { undoStack.append(.trash(trashed, url, id)) }
-    try log("done:trash", url, result as URL?)
+    logBestEffort("done:trash", url, result as URL?)
   }
   public func undo() throws -> String {
     try undoWithOutcome().message
@@ -269,6 +354,7 @@ public actor FileOperations: FileOperating {
     guard let last = undoStack.last else { throw CoveError.noUndo }
     let revealed: URL?
     let previous: URL?
+    let isDir: Bool
     switch last {
     case .folder(let url, let id):
       try same(url, id)
@@ -278,10 +364,12 @@ public actor FileOperations: FileOperating {
       try log("begin:undo-create", url)
       // Trash rather than permanently delete; never recursively remove user data.
       try fm.trashItem(at: url, resultingItemURL: nil)
-      try log("done:undo-create", url)
+      undoStack.removeLast()
+      logBestEffort("done:undo-create", url)
       revealed = nil
       previous = nil
-    case .rename(let current, let original, let id):
+      isDir = true
+    case .rename(let current, let original, let id, let wasDir):
       try same(current, id)
       let caseOnly = isCaseOnlySameEntry(current, original)
       if !caseOnly { try ensureFree(original) }
@@ -292,20 +380,24 @@ public actor FileOperations: FileOperating {
         // Restore atomically without overwriting. Cross-volume restore is conservatively refused.
         try exclusiveRename(current, original)
       }
-      try log("done:undo-restore", current, original)
+      undoStack.removeLast()
+      logBestEffort("done:undo-restore", current, original)
       revealed = original
       previous = current
+      isDir = wasDir
     case .trash(let current, let original, let id):
       try same(current, id)
       try ensureFree(original)
       try log("begin:undo-restore", current, original)
       // Restore atomically without overwriting. Cross-volume restore is conservatively refused.
       try exclusiveRename(current, original)
-      try log("done:undo-restore", current, original)
+      undoStack.removeLast()
+      logBestEffort("done:undo-restore", current, original)
       revealed = original
       previous = nil
+      isDir = false
     }
-    undoStack.removeLast()
-    return UndoOutcome(message: "操作を取り消しました", revealedURL: revealed, previousURL: previous)
+    return UndoOutcome(
+      message: "操作を取り消しました", revealedURL: revealed, previousURL: previous, isDirectory: isDir)
   }
 }

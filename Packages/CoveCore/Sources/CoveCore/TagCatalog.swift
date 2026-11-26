@@ -11,6 +11,8 @@ public struct TagItem: Identifiable, Hashable, Codable, Sendable {
   public var parentID: UUID?
   public var sortOrder: Int
 
+  private enum CodingKeys: String, CodingKey { case id, name, color, parentID, sortOrder }
+
   public init(
     id: UUID = UUID(), name: String, color: TagColor = .blue,
     parentID: UUID? = nil, sortOrder: Int = 0
@@ -20,6 +22,15 @@ public struct TagItem: Identifiable, Hashable, Codable, Sendable {
     self.color = color
     self.parentID = parentID
     self.sortOrder = sortOrder
+  }
+
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(UUID.self, forKey: .id)
+    name = try c.decode(String.self, forKey: .name)
+    color = (try? c.decode(TagColor.self, forKey: .color)) ?? .blue
+    parentID = try c.decodeIfPresent(UUID.self, forKey: .parentID)
+    sortOrder = (try? c.decodeIfPresent(Int.self, forKey: .sortOrder)) ?? 0
   }
 }
 
@@ -63,6 +74,10 @@ public struct TagCatalog: Codable, Equatable, Sendable {
   public var expandedTagIDs: [UUID]
   public var includeSubtagItems: Bool
 
+  private enum CodingKeys: String, CodingKey {
+    case tags, assignments, expandedTagIDs, includeSubtagItems
+  }
+
   public init(
     tags: [TagItem] = [],
     assignments: [String: [UUID]] = [:],
@@ -73,10 +88,69 @@ public struct TagCatalog: Codable, Equatable, Sendable {
     self.assignments = assignments
     self.expandedTagIDs = expandedTagIDs
     self.includeSubtagItems = includeSubtagItems
+    sanitize()
+  }
+
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    tags = (try? c.decodeIfPresent([TagItem].self, forKey: .tags)) ?? []
+    assignments = (try? c.decodeIfPresent([String: [UUID]].self, forKey: .assignments)) ?? [:]
+    expandedTagIDs = (try? c.decodeIfPresent([UUID].self, forKey: .expandedTagIDs)) ?? []
+    includeSubtagItems = (try? c.decodeIfPresent(Bool.self, forKey: .includeSubtagItems)) ?? true
+    sanitize()
+  }
+
+  private mutating func sanitize() {
+    var seenTags = Set<UUID>()
+    var dedupedTags: [TagItem] = []
+    dedupedTags.reserveCapacity(tags.count)
+    for item in tags where seenTags.insert(item.id).inserted {
+      dedupedTags.append(item)
+    }
+    var parentMap = Dictionary(uniqueKeysWithValues: dedupedTags.map { ($0.id, $0.parentID) })
+    for i in dedupedTags.indices {
+      if let pid = dedupedTags[i].parentID, !seenTags.contains(pid) {
+        dedupedTags[i].parentID = nil
+        parentMap[dedupedTags[i].id] = nil
+      }
+    }
+    for i in dedupedTags.indices {
+      var visited: Set<UUID> = [dedupedTags[i].id]
+      var cursor = dedupedTags[i].parentID
+      while let cid = cursor {
+        if !visited.insert(cid).inserted {
+          dedupedTags[i].parentID = nil
+          parentMap[dedupedTags[i].id] = nil
+          break
+        }
+        cursor = parentMap[cid] ?? nil
+      }
+    }
+    tags = dedupedTags
+
+    var seenExpanded = Set<UUID>()
+    expandedTagIDs = expandedTagIDs.filter { seenTags.contains($0) && seenExpanded.insert($0).inserted }
+
+    var cleaned: [String: [UUID]] = [:]
+    cleaned.reserveCapacity(assignments.count)
+    for key in assignments.keys.sorted() {
+      guard let normalized = Self.validAbsolutePath(key), let rawIDs = assignments[key] else { continue }
+      var merged = cleaned[normalized] ?? []
+      for id in rawIDs where seenTags.contains(id) && !merged.contains(id) {
+        merged.append(id)
+      }
+      if !merged.isEmpty { cleaned[normalized] = merged }
+    }
+    assignments = cleaned
   }
 
   public static func normalizePath(_ raw: String) -> String {
     URL(fileURLWithPath: raw).standardizedFileURL.path
+  }
+
+  public static func validAbsolutePath(_ raw: String) -> String? {
+    guard raw.hasPrefix("/") else { return nil }
+    return URL(fileURLWithPath: raw).standardizedFileURL.path
   }
 
   public static func validateName(_ raw: String) throws -> String {
@@ -103,8 +177,9 @@ public struct TagCatalog: Codable, Equatable, Sendable {
     tags.contains { $0.parentID == id }
   }
 
-  /// Returns `id` and all recursive descendant IDs (cycle-safe).
+  /// Returns `id` and all recursive descendant IDs (cycle-safe), or empty if `id` does not exist.
   public func subtreeIDs(of id: UUID) -> Set<UUID> {
+    guard tag(id: id) != nil else { return [] }
     var result: Set<UUID> = []
     var stack: [UUID] = [id]
     while let current = stack.popLast() {
@@ -139,12 +214,25 @@ public struct TagCatalog: Codable, Equatable, Sendable {
     return !subtreeIDs(of: tagID).contains(newParentID)
   }
 
+  private mutating func nextSortOrder(under parentID: UUID?, excluding excludedID: UUID?) -> Int {
+    let siblings = children(of: parentID).filter { $0.id != excludedID }
+    guard let maxOrder = siblings.map(\.sortOrder).max() else { return 0 }
+    if maxOrder < Int.max { return maxOrder + 1 }
+    // Renumber siblings sequentially to avoid Int.max overflow.
+    for (order, sibling) in siblings.enumerated() {
+      if let idx = tags.firstIndex(where: { $0.id == sibling.id }) {
+        tags[idx].sortOrder = order
+      }
+    }
+    return siblings.count
+  }
+
   @discardableResult
   public mutating func createTag(name: String, color: TagColor, parentID: UUID? = nil) throws -> TagItem {
     let clean = try Self.validateName(name)
     if let parentID, tag(id: parentID) == nil { throw TagError.invalidParent }
     try ensureUniqueSiblingName(clean, parentID: parentID, excluding: nil)
-    let nextOrder = (children(of: parentID).map(\.sortOrder).max() ?? -1) + 1
+    let nextOrder = nextSortOrder(under: parentID, excluding: nil)
     let item = TagItem(name: clean, color: color, parentID: parentID, sortOrder: nextOrder)
     tags.append(item)
     if let parentID, !expandedTagIDs.contains(parentID) {
@@ -162,8 +250,9 @@ public struct TagCatalog: Codable, Equatable, Sendable {
     tags[index].name = clean
     tags[index].color = color
     if parentChanged {
+      let nextOrder = nextSortOrder(under: parentID, excluding: id)
       tags[index].parentID = parentID
-      tags[index].sortOrder = (children(of: parentID).filter { $0.id != id }.map(\.sortOrder).max() ?? -1) + 1
+      tags[index].sortOrder = nextOrder
       if let parentID, !expandedTagIDs.contains(parentID) {
         expandedTagIDs.append(parentID)
       }
@@ -189,6 +278,8 @@ public struct TagCatalog: Codable, Equatable, Sendable {
   @discardableResult
   public mutating func deleteTag(id: UUID) -> Int {
     let removed = subtreeIDs(of: id)
+    guard !removed.isEmpty else { return 0 }
+    let before = tags.count
     tags.removeAll { removed.contains($0.id) }
     expandedTagIDs.removeAll { removed.contains($0) }
     var cleaned: [String: [UUID]] = [:]
@@ -198,19 +289,20 @@ public struct TagCatalog: Codable, Equatable, Sendable {
       if !remaining.isEmpty { cleaned[path] = remaining }
     }
     assignments = cleaned
-    return removed.count
+    return before - tags.count
   }
 
   public mutating func setExpanded(_ expanded: Bool, for id: UUID) {
     if expanded {
-      if !expandedTagIDs.contains(id) { expandedTagIDs.append(id) }
+      if tag(id: id) != nil && !expandedTagIDs.contains(id) { expandedTagIDs.append(id) }
     } else {
       expandedTagIDs.removeAll { $0 == id }
     }
   }
 
   public mutating func expandAll() {
-    expandedTagIDs = tags.filter { hasChildren($0.id) }.map(\.id)
+    let parents = Set(tags.compactMap(\.parentID))
+    expandedTagIDs = tags.filter { parents.contains($0.id) }.map(\.id)
   }
 
   public mutating func collapseAll() {
@@ -222,7 +314,7 @@ public struct TagCatalog: Codable, Equatable, Sendable {
     guard tag(id: tagID) != nil else { return 0 }
     var added = 0
     for raw in rawPaths {
-      let path = Self.normalizePath(raw)
+      guard let path = Self.validAbsolutePath(raw) else { continue }
       var current = assignments[path] ?? []
       if !current.contains(tagID) {
         current.append(tagID)
@@ -237,7 +329,7 @@ public struct TagCatalog: Codable, Equatable, Sendable {
   public mutating func unassign(tagID: UUID, from rawPaths: [String]) -> Int {
     var removed = 0
     for raw in rawPaths {
-      let path = Self.normalizePath(raw)
+      guard let path = Self.validAbsolutePath(raw) else { continue }
       guard var current = assignments[path] else { continue }
       let before = current.count
       current.removeAll { $0 == tagID }
@@ -254,27 +346,29 @@ public struct TagCatalog: Codable, Equatable, Sendable {
   public mutating func removeAllTags(from rawPaths: [String]) -> Int {
     var cleared = 0
     for raw in rawPaths {
-      let path = Self.normalizePath(raw)
+      guard let path = Self.validAbsolutePath(raw) else { continue }
       if assignments.removeValue(forKey: path) != nil { cleared += 1 }
     }
     return cleared
   }
 
   public func tagIDs(for rawPath: String) -> [UUID] {
+    guard let path = Self.validAbsolutePath(rawPath) else { return [] }
     let validIDs = Set(tags.map(\.id))
-    return (assignments[Self.normalizePath(rawPath)] ?? []).filter { validIDs.contains($0) }
+    return (assignments[path] ?? []).filter { validIDs.contains($0) }
   }
 
   public func tags(for rawPath: String) -> [TagItem] {
-    let byID = Dictionary(uniqueKeysWithValues: tags.map { ($0.id, $0) })
-    return (assignments[Self.normalizePath(rawPath)] ?? []).compactMap { byID[$0] }
+    guard let path = Self.validAbsolutePath(rawPath) else { return [] }
+    let byID = Dictionary(tags.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    return (assignments[path] ?? []).compactMap { byID[$0] }
   }
 
   public func selectionState(for tagID: UUID, paths rawPaths: [String]) -> TagSelectionState {
-    guard !rawPaths.isEmpty else { return .none }
+    guard !rawPaths.isEmpty, tag(id: tagID) != nil else { return .none }
     var matched = 0
     for raw in rawPaths {
-      let path = Self.normalizePath(raw)
+      guard let path = Self.validAbsolutePath(raw) else { continue }
       if assignments[path]?.contains(tagID) == true { matched += 1 }
     }
     if matched == 0 { return .none }
@@ -282,6 +376,7 @@ public struct TagCatalog: Codable, Equatable, Sendable {
   }
 
   public func paths(matching tagID: UUID, includeDescendants: Bool? = nil) -> [String] {
+    guard tag(id: tagID) != nil else { return [] }
     let useSubtree = includeDescendants ?? includeSubtagItems
     let targetIDs: Set<UUID> = useSubtree ? subtreeIDs(of: tagID) : [tagID]
     return assignments.compactMap { path, ids in
@@ -290,6 +385,7 @@ public struct TagCatalog: Codable, Equatable, Sendable {
   }
 
   public func itemCount(for tagID: UUID, includeDescendants: Bool? = nil) -> Int {
+    guard tag(id: tagID) != nil else { return 0 }
     let useSubtree = includeDescendants ?? includeSubtagItems
     let targetIDs: Set<UUID> = useSubtree ? subtreeIDs(of: tagID) : [tagID]
     var count = 0
@@ -300,19 +396,50 @@ public struct TagCatalog: Codable, Equatable, Sendable {
   }
 
   public func flattenedRows(respectingExpansion: Bool = true) -> [FlattenedTagRow] {
+    var childrenByParent: [UUID?: [TagItem]] = [:]
+    for item in tags {
+      childrenByParent[item.parentID, default: []].append(item)
+    }
+    for key in childrenByParent.keys {
+      childrenByParent[key]?.sort { a, b in
+        if a.sortOrder != b.sortOrder { return a.sortOrder < b.sortOrder }
+        return a.name.localizedStandardCompare(b.name) == .orderedAscending
+      }
+    }
+
+    var directPaths: [UUID: Set<String>] = [:]
+    for (path, ids) in assignments {
+      for id in ids { directPaths[id, default: []].insert(path) }
+    }
+
+    var subtreePathsCache: [UUID: Set<String>] = [:]
+    var countingVisited = Set<UUID>()
+    func resolvedPaths(for id: UUID) -> Set<String> {
+      if let cached = subtreePathsCache[id] { return cached }
+      guard countingVisited.insert(id).inserted else { return directPaths[id] ?? [] }
+      var combined = directPaths[id] ?? []
+      if includeSubtagItems {
+        for child in childrenByParent[id] ?? [] {
+          combined.formUnion(resolvedPaths(for: child.id))
+        }
+      }
+      subtreePathsCache[id] = combined
+      return combined
+    }
+
     let expanded = Set(expandedTagIDs)
     var rows: [FlattenedTagRow] = []
     var visited: Set<UUID> = []
 
     func walk(parentID: UUID?, depth: Int) {
-      for item in children(of: parentID) {
+      for item in childrenByParent[parentID] ?? [] {
         guard visited.insert(item.id).inserted else { continue }
-        let kids = children(of: item.id)
+        let kids = childrenByParent[item.id] ?? []
         let hasKids = !kids.isEmpty
         let isExpanded = hasKids && (!respectingExpansion || expanded.contains(item.id))
         rows.append(FlattenedTagRow(
           tag: item, depth: depth, hasChildren: hasKids,
-          isExpanded: isExpanded, itemCount: itemCount(for: item.id)))
+          isExpanded: isExpanded, itemCount: resolvedPaths(for: item.id).count))
         if isExpanded {
           walk(parentID: item.id, depth: depth + 1)
         }
@@ -323,28 +450,33 @@ public struct TagCatalog: Codable, Equatable, Sendable {
   }
 
   /// Remaps tags when a file or folder is renamed or moved inside Cove.
-  public mutating func migratePath(from rawOld: String, to rawNew: String) {
-    let oldPath = Self.normalizePath(rawOld)
-    let newPath = Self.normalizePath(rawNew)
-    guard oldPath != newPath else { return }
+  public mutating func migratePath(
+    from rawOld: String, to rawNew: String, includeDescendants: Bool = true
+  ) {
+    guard let oldPath = Self.validAbsolutePath(rawOld),
+          let newPath = Self.validAbsolutePath(rawNew),
+          oldPath != newPath
+    else { return }
     let prefix = oldPath == "/" ? "/" : oldPath + "/"
-    var updated: [String: [UUID]] = [:]
-    updated.reserveCapacity(assignments.count)
-    for (path, ids) in assignments {
-      let targetPath: String
+    var untouched: [String: [UUID]] = [:]
+    var migrated: [(String, [UUID])] = []
+    untouched.reserveCapacity(assignments.count)
+    for key in assignments.keys.sorted() {
+      guard let ids = assignments[key], let path = Self.validAbsolutePath(key) else { continue }
       if path == oldPath {
-        targetPath = newPath
-      } else if path.hasPrefix(prefix) {
-        let suffix = String(path.dropFirst(oldPath.count))
-        targetPath = Self.normalizePath(newPath + suffix)
+        migrated.append((newPath, ids))
+      } else if includeDescendants && path.hasPrefix(prefix) {
+        let relative = String(path.dropFirst(prefix.count))
+        let destination = newPath == "/" ? "/" + relative : newPath + "/" + relative
+        migrated.append((Self.normalizePath(destination), ids))
       } else {
-        targetPath = path
+        untouched[path] = ids
       }
-      var merged = updated[targetPath] ?? []
-      for id in ids where !merged.contains(id) { merged.append(id) }
-      updated[targetPath] = merged
     }
-    assignments = updated
+    for (targetPath, ids) in migrated {
+      untouched[targetPath] = ids
+    }
+    assignments = untouched
   }
 
   private func ensureUniqueSiblingName(_ name: String, parentID: UUID?, excluding excludedID: UUID?) throws {
@@ -371,19 +503,27 @@ extension DirectoryService {
     try autoreleasepool {
       var entries: [FileEntry] = []
       var missing: [String] = []
+      var seen = Set<String>()
       entries.reserveCapacity(paths.count)
-      for path in paths {
+      for raw in paths {
         try Task.checkCancellation()
-        let url = URL(fileURLWithPath: path)
+        guard let normalized = TagCatalog.validAbsolutePath(raw) else {
+          missing.append(raw)
+          continue
+        }
+        guard seen.insert(normalized).inserted else { continue }
+        let url = URL(fileURLWithPath: normalized)
         do {
           entries.append(try FileEntry(url: url))
         } catch {
-          missing.append(path)
+          missing.append(normalized)
         }
       }
       entries.sort { a, b in
         if a.isDirectory != b.isDirectory { return a.isDirectory }
-        return autoreleasepool { a.name.localizedStandardCompare(b.name) == .orderedAscending }
+        let nameOrder = autoreleasepool { a.name.localizedStandardCompare(b.name) }
+        if nameOrder != .orderedSame { return nameOrder == .orderedAscending }
+        return autoreleasepool { a.url.path.localizedStandardCompare(b.url.path) == .orderedAscending }
       }
       return TaggedEntriesSnapshot(entries: entries, missingPaths: missing)
     }

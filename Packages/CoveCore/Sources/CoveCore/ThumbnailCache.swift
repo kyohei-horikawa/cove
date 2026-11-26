@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 
 /// Bounded disk cache. All filesystem work stays on this actor; callers bound decoding concurrency.
@@ -30,29 +31,66 @@ public actor ThumbnailCache: ThumbnailProviding {
     let identity = "cove-thumbnail-v1\u{0}\(url.path)\u{0}\(version)\u{0}\(maxPixelSize)"
     let key = SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
     let ready = (try? prepare()) != nil
-    if ready, var record = records[key], let data = try? Data(contentsOf: record.url) {
-      record.accessed = Date.timeIntervalSinceReferenceDate
-      records[key] = record
-      return data
+    if ready, var record = records[key] {
+      if let data = try? Data(contentsOf: record.url), !data.isEmpty {
+        record.accessed = Date.timeIntervalSinceReferenceDate
+        records[key] = record
+        return data
+      } else {
+        records.removeValue(forKey: key)
+        bytes = max(0, bytes - record.bytes)
+      }
     }
     // Separate MetadataService instances permit the caller's two bounded workers to run independently.
-    guard let data = try await MetadataService().thumbnailPNG(at: url, maxPixelSize: maxPixelSize)
+    guard let data = try await MetadataService().thumbnailPNG(at: url, maxPixelSize: maxPixelSize),
+          !data.isEmpty
     else { return nil }
     try Task.checkCancellation()
     guard try self.version(of: url) == version else { return nil }
-    if ready, entryLimit > 0, data.count <= byteLimit,
-       trim(reservingBytes: data.count, reservingEntries: records[key] == nil ? 1 : 0) {
-      let target = directory.appendingPathComponent(key + ".png")
-      do {
-        try data.write(to: target, options: .withoutOverwriting)
-        if let old = records.removeValue(forKey: key) { bytes -= old.bytes }
-        records[key] = Record(url: target, bytes: data.count, accessed: Date.timeIntervalSinceReferenceDate)
-        bytes += data.count
-      } catch {
-        // Cache failure must not prevent a read-only preview.
+    if ready, entryLimit > 0, data.count <= byteLimit {
+      if var existing = records[key] {
+        existing.accessed = Date.timeIntervalSinceReferenceDate
+        records[key] = existing
+      } else if trim(reservingBytes: data.count, reservingEntries: 1) {
+        publishCacheFile(data: data, key: key)
       }
     }
     return data
+  }
+
+  private func publishCacheFile(data: Data, key: String) {
+    let target = directory.appendingPathComponent(key + ".png")
+    let temp = directory.appendingPathComponent(".tmp-\(UUID().uuidString).png")
+    do {
+      try data.write(to: temp, options: [])
+      let err: Int32 = temp.withUnsafeFileSystemRepresentation { from in
+        target.withUnsafeFileSystemRepresentation { to in
+          guard let from, let to else { return EINVAL }
+          let rc = renamex_np(from, to, UInt32(RENAME_EXCL))
+          return rc == 0 ? 0 : errno
+        }
+      }
+      if err == 0 {
+        records[key] = Record(
+          url: target, bytes: data.count, accessed: Date.timeIntervalSinceReferenceDate)
+        bytes += data.count
+      } else {
+        try? FileManager.default.removeItem(at: temp)
+        if err == EEXIST,
+           let values = try? URL(fileURLWithPath: target.path).resourceValues(
+             forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+           values.isRegularFile == true, values.isSymbolicLink != true,
+           let existingSize = values.fileSize, existingSize > 0
+        {
+          if let old = records.removeValue(forKey: key) { bytes = max(0, bytes - old.bytes) }
+          records[key] = Record(
+            url: target, bytes: existingSize, accessed: Date.timeIntervalSinceReferenceDate)
+          bytes += existingSize
+        }
+      }
+    } catch {
+      try? FileManager.default.removeItem(at: temp)
+    }
   }
 
   private func version(of url: URL) throws -> String? {
@@ -75,11 +113,12 @@ public actor ThumbnailCache: ThumbnailProviding {
     for file in files where file.pathExtension == "png" {
       let name = file.deletingPathExtension().lastPathComponent
       guard name.count == 64, name.allSatisfy({ $0.isHexDigit }) else { continue }
-      let values = try file.resourceValues(forKeys: [
+      guard let values = try? file.resourceValues(forKeys: [
         .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey,
-      ])
+      ]) else { continue }
       guard values.isRegularFile == true, values.isSymbolicLink != true else { continue }
       let size = values.fileSize ?? 0
+      guard size > 0 else { continue }
       scanned[name] = Record(
         url: file, bytes: size, accessed: values.contentModificationDate?.timeIntervalSinceReferenceDate ?? 0)
       scannedBytes += size

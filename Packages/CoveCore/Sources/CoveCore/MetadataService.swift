@@ -4,9 +4,16 @@ import UniformTypeIdentifiers
 
 public actor MetadataService: MetadataReading, ThumbnailProviding {
   public init() {}
+  private static func isRegularNonSymlink(_ url: URL) -> Bool {
+    guard let values = try? URL(fileURLWithPath: url.path).resourceValues(
+      forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+    else { return false }
+    return values.isRegularFile == true && values.isSymbolicLink != true
+  }
   public func metadata(at url: URL) throws -> PhotoMetadata {
     try Task.checkCancellation()
     guard
+      Self.isRegularNonSymlink(url),
       let source = CGImageSourceCreateWithURL(
         url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
       let p = CGImageSourceCopyPropertiesAtIndex(
@@ -28,7 +35,9 @@ public actor MetadataService: MetadataReading, ThumbnailProviding {
     add("レンズ", exif[kCGImagePropertyExifLensModel as String])
     add("焦点距離 (mm)", Self.formatDecimal(exif[kCGImagePropertyExifFocalLength as String], maxFractionDigits: 1))
     add("F値", Self.formatDecimal(exif[kCGImagePropertyExifFNumber as String], maxFractionDigits: 1))
-    if let exposure = (exif[kCGImagePropertyExifExposureTime as String] as? NSNumber)?.doubleValue, exposure > 0 {
+    if let exposure = (exif[kCGImagePropertyExifExposureTime as String] as? NSNumber)?.doubleValue,
+      exposure.isFinite && exposure > 0
+    {
       add("シャッター", Self.formatExposure(exposure))
     }
     if let iso = exif[kCGImagePropertyExifISOSpeedRatings as String] as? [NSNumber], !iso.isEmpty {
@@ -50,12 +59,19 @@ public actor MetadataService: MetadataReading, ThumbnailProviding {
     let value = number.doubleValue
     guard value.isFinite else { return nil }
     let scale = pow(10.0, Double(maxFractionDigits))
-    let rounded = (value * scale).rounded() / scale
+    let scaled = value * scale
+    let rounded: Double
+    if scaled.isFinite {
+      rounded = scaled.rounded() / scale
+    } else {
+      rounded = value
+    }
+    guard rounded.isFinite else { return nil }
     if rounded == 0 { return "0" }
     let absValue = abs(rounded)
     let prefix = rounded < 0 ? "-" : (signed ? "+" : "")
-    if absValue == absValue.rounded() {
-      return prefix + String(Int(absValue))
+    if absValue == absValue.rounded(), let integer = Int(exactly: absValue) {
+      return prefix + String(integer)
     }
     var formatted = String(format: "%.\(maxFractionDigits)f", absValue)
     while formatted.contains(".") && formatted.hasSuffix("0") { formatted.removeLast() }
@@ -63,10 +79,15 @@ public actor MetadataService: MetadataReading, ThumbnailProviding {
     return prefix + formatted
   }
   static func formatExposure(_ seconds: Double) -> String {
-    if seconds > 0 && seconds <= 0.5 {
-      return "1/\(max(1, Int((1 / seconds).rounded()))) s"
+    guard seconds.isFinite && seconds > 0 else { return "0 s" }
+    if seconds <= 0.5 {
+      let reciprocal = (1 / seconds).rounded()
+      if reciprocal.isFinite, let denominator = Int(exactly: reciprocal), denominator >= 1 {
+        return "1/\(denominator) s"
+      }
+      return String(format: "%.2g s", seconds)
     }
-    return (formatDecimal(seconds, maxFractionDigits: 2) ?? "\(seconds)") + " s"
+    return (formatDecimal(seconds, maxFractionDigits: 2) ?? String(format: "%.2g", seconds)) + " s"
   }
   /// RAW paths never permit creation from a full image. Missing embedded previews return nil.
   public func thumbnailPNG(at url: URL, maxPixelSize: Int = 512) throws -> Data? {
@@ -75,6 +96,7 @@ public actor MetadataService: MetadataReading, ThumbnailProviding {
       throw CoveError.unsupported("サムネイルサイズは32〜2048pxです。")
     }
     guard
+      Self.isRegularNonSymlink(url),
       let source = CGImageSourceCreateWithURL(
         url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary)
     else { return nil }
