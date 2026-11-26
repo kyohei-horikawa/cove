@@ -239,6 +239,9 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   let emptyLabel = NSTextField(labelWithString: "")
   let clearFilterButton = NSButton(title: L("フィルターを解除"), target: nil, action: nil)
   let trashActionRow = NSStackView()
+  let trashBar = PaneFooterView()
+  let trashBannerLabel = NSTextField(labelWithString: "")
+  let emptyTrashButton = NSButton(title: L("ゴミ箱を空にする…"), target: nil, action: nil)
   let activity = NSProgressIndicator()
   let tabBar = NSStackView()
   let header = PaneHeaderView()
@@ -468,7 +471,31 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     ])
     footer.setContentHuggingPriority(.defaultLow, for: .horizontal)
     footer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-    let stack = NSStackView(views: [header, scroll, footerRow])
+    trashBannerLabel.font = .systemFont(ofSize: 11.5)
+    trashBannerLabel.textColor = .secondaryLabelColor
+    trashBannerLabel.lineBreakMode = .byTruncatingTail
+    trashBannerLabel.stringValue = L("ゴミ箱内の項目はコピーで取り出せます")
+    trashBannerLabel.translatesAutoresizingMaskIntoConstraints = false
+    trashBannerLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    emptyTrashButton.bezelStyle = .rounded
+    emptyTrashButton.controlSize = .small
+    emptyTrashButton.target = self
+    emptyTrashButton.action = #selector(emptyTrashHere(_:))
+    emptyTrashButton.translatesAutoresizingMaskIntoConstraints = false
+    emptyTrashButton.setContentHuggingPriority(.required, for: .horizontal)
+    emptyTrashButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+    trashBar.addSubview(trashBannerLabel)
+    trashBar.addSubview(emptyTrashButton)
+    trashBar.translatesAutoresizingMaskIntoConstraints = false
+    trashBar.isHidden = true
+    NSLayoutConstraint.activate([
+      trashBannerLabel.leadingAnchor.constraint(equalTo: trashBar.leadingAnchor, constant: 12),
+      trashBannerLabel.centerYAnchor.constraint(equalTo: trashBar.centerYAnchor),
+      trashBannerLabel.trailingAnchor.constraint(lessThanOrEqualTo: emptyTrashButton.leadingAnchor, constant: -8),
+      emptyTrashButton.trailingAnchor.constraint(equalTo: trashBar.trailingAnchor, constant: -12),
+      emptyTrashButton.centerYAnchor.constraint(equalTo: trashBar.centerYAnchor),
+    ])
+    let stack = NSStackView(views: [header, trashBar, scroll, footerRow])
     stack.orientation = .vertical
     stack.alignment = .width
     stack.spacing = 0
@@ -487,19 +514,22 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     clearFilterButton.isHidden = true
     let openFDA = NSButton(
       title: L("フルディスクアクセスを開く…"), target: self, action: #selector(openFullDiskAccessSettings(_:)))
+    let revealApp = NSButton(
+      title: L("Cove.appを表示"), target: self, action: #selector(revealCoveAppHere(_:)))
     let openFinderTrash = NSButton(
       title: L("Finderでゴミ箱を開く"), target: self, action: #selector(openTrashInFinderHere(_:)))
     let retryTrash = NSButton(title: L("再読み込み"), target: self, action: #selector(refresh))
-    for btn in [openFDA, openFinderTrash, retryTrash] {
+    for btn in [openFDA, revealApp, openFinderTrash, retryTrash] {
       btn.bezelStyle = .rounded
       btn.controlSize = .small
     }
-    trashActionRow.orientation = .horizontal
-    trashActionRow.alignment = .centerY
-    trashActionRow.spacing = 8
-    trashActionRow.addArrangedSubview(openFDA)
-    trashActionRow.addArrangedSubview(openFinderTrash)
-    trashActionRow.addArrangedSubview(retryTrash)
+    let fdaTop = horizontal([openFDA, revealApp], spacing: 8)
+    let fdaBottom = horizontal([openFinderTrash, retryTrash], spacing: 8)
+    trashActionRow.orientation = .vertical
+    trashActionRow.alignment = .centerX
+    trashActionRow.spacing = 6
+    trashActionRow.addArrangedSubview(fdaTop)
+    trashActionRow.addArrangedSubview(fdaBottom)
     trashActionRow.isHidden = true
     emptyOverlay.orientation = .vertical
     emptyOverlay.alignment = .centerX
@@ -523,6 +553,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       header.heightAnchor.constraint(equalToConstant: 84),
       header.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       header.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      trashBar.heightAnchor.constraint(equalToConstant: 34),
       tabsRow.topAnchor.constraint(equalTo: header.topAnchor, constant: 8),
       tabsRow.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 12),
       tabsRow.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -12),
@@ -847,6 +878,10 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       item.isHidden = !isShowingTrash
       return isShowingTrash
     }
+    if item.action == #selector(emptyTrashHere(_:)) {
+      item.isHidden = !isShowingTrash
+      return isShowingTrash && owner?.busy == false && !trashPermissionDenied && !allEntries.isEmpty
+    }
     if item.action == #selector(openSelectionInGhostty(_:)) {
       if isVirtualLocation { return selection.count == 1 }
       return true
@@ -965,6 +1000,9 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     let finderTrashItem = NSMenuItem(title: L("Finderでゴミ箱を開く"), action: #selector(openTrashInFinderHere(_:)), keyEquivalent: "")
     finderTrashItem.target = self
     menu.addItem(finderTrashItem)
+    let emptyTrashItem = NSMenuItem(title: L("ゴミ箱を空にする…"), action: #selector(emptyTrashHere(_:)), keyEquivalent: "")
+    emptyTrashItem.target = self
+    menu.addItem(emptyTrashItem)
     let statsItem = NSMenuItem(title: L("フォルダ統計…"), action: #selector(showStatisticsHere(_:)), keyEquivalent: "")
     statsItem.target = self
     menu.addItem(statsItem)
@@ -994,13 +1032,22 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   @objc private func openFullDiskAccessSettings(_ sender: Any?) {
     owner?.openFullDiskAccessSettings()
   }
+  @objc private func revealCoveAppHere(_ sender: Any?) {
+    owner?.revealCoveAppInFinder()
+  }
   @objc private func openTrashInFinderHere(_ sender: Any?) {
     owner?.openTrashInFinder(sender)
+  }
+  @objc private func emptyTrashHere(_ sender: Any?) {
+    owner?.activate(self)
+    owner?.emptyTrash(sender)
   }
   func updateActionButtons() {
     newFolderButton?.isEnabled = owner?.busy == false && !isVirtualLocation
     terminalButton?.isEnabled = !isVirtualLocation
     copyPathButton?.isEnabled = !isVirtualLocation
+    trashBar.isHidden = !(isShowingTrash && !trashPermissionDenied)
+    emptyTrashButton.isEnabled = owner?.busy == false && !allEntries.isEmpty
   }
   @objc private func newFolderHere(_ sender: Any?) {
     owner?.activate(self)
@@ -1799,16 +1846,18 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
             rows = []
             reloadFileViews()
             emptyIcon.image = NSImage(systemSymbolName: "lock.shield", accessibilityDescription: nil)
-            emptyLabel.stringValue = L("ゴミ箱を表示するには、システム設定の「フルディスクアクセス」でCoveを許可してください。")
+            emptyLabel.stringValue = L("ゴミ箱を表示するには、システム設定の「フルディスクアクセス」左下の「＋」からCove.appを追加して許可し、再起動してください。")
             clearFilterButton.isHidden = true
             trashActionRow.isHidden = false
             emptyOverlay.isHidden = false
+            updateActionButtons()
             footer.stringValue = L("フルディスクアクセスが必要です")
             footer.toolTip = footer.stringValue
             return
           }
           trashActionRow.isHidden = true
           allEntries = snapshot.entries
+          updateActionButtons()
           applyFilter()
           let homeTrash = DirectoryService.homeTrashURL()
           if snapshot.scannedDirectories.contains(where: { $0.standardizedFileURL.path == homeTrash.path }) {
@@ -1957,7 +2006,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
           systemSymbolName: trashDenied ? "lock.shield" : "exclamationmark.triangle",
           accessibilityDescription: nil)
         emptyLabel.stringValue = trashDenied
-          ? L("ゴミ箱を表示するには、システム設定の「フルディスクアクセス」でCoveを許可してください。")
+          ? L("ゴミ箱を表示するには、システム設定の「フルディスクアクセス」左下の「＋」からCove.appを追加して許可し、再起動してください。")
           : L("このフォルダを読み込めません")
         clearFilterButton.isHidden = true
         trashActionRow.isHidden = !trashDenied

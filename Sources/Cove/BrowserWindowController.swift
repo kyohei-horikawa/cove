@@ -47,6 +47,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   let operationSpinner = NSProgressIndicator()
   var busy = false
   var canUndo = false
+  private var pendingCompletionStatus: String?
   var externalOpenQueue: [ExternalOpenRequest] = []
   var externalOpening = false
   var favoriteValidationCount = 0
@@ -434,13 +435,15 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     operationTask = Task { [weak self] in
       guard let self else { return }
       var revealed: [URL] = []
+      pendingCompletionStatus = nil
       do {
         revealed = try await work()
-        status(L("完了: ") + label)
+        status(pendingCompletionStatus ?? (L("完了: ") + label))
       } catch is CancellationError { status(L("操作をキャンセルしました")) } catch {
         status(L("中断: ") + errorText(error))
         showError(error)
       }
+      pendingCompletionStatus = nil
       busy = false
       canUndo = await operations.canUndo
       updateToolbar()
@@ -586,6 +589,17 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") else { return }
     NSWorkspace.shared.open(url)
   }
+  func revealCoveAppInFinder() {
+    let appURL = Bundle.main.bundleURL
+    if let finder = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.finder") {
+      NSWorkspace.shared.open([appURL.deletingLastPathComponent()], withApplicationAt: finder, configuration: .init()) {
+        [weak self] _, error in
+        if let error { Task { @MainActor [weak self] in self?.showError(error) } }
+      }
+    } else {
+      NSWorkspace.shared.activateFileViewerSelecting([appURL])
+    }
+  }
   @objc func openTrashInFinder(_ sender: Any?) {
     let trashURL = DirectoryService.homeTrashURL()
     if let finder = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.finder") {
@@ -595,6 +609,44 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       }
     } else {
       NSWorkspace.shared.open(trashURL)
+    }
+  }
+  @objc func emptyTrash(_ sender: Any?) {
+    guard !busy else { NSSound.beep(); return }
+    let alert = NSAlert()
+    alert.alertStyle = .critical
+    alert.messageText = L("ゴミ箱を空にしますか？")
+    if activePane.isShowingTrash && !activePane.trashPermissionDenied && !activePane.allEntries.isEmpty {
+      alert.informativeText = L(
+        "ゴミ箱内の%@項目は完全に削除され、⌘Z（取り消す）では元に戻せません。",
+        activePane.allEntries.count.formatted())
+    } else {
+      alert.informativeText = L("ゴミ箱内の項目は完全に削除され、⌘Z（取り消す）では元に戻せません。")
+    }
+    let cancelButton = alert.addButton(withTitle: L("キャンセル"))
+    cancelButton.keyEquivalent = "\r"
+    let emptyButton = alert.addButton(withTitle: L("ゴミ箱を空にする"))
+    emptyButton.hasDestructiveAction = true
+    emptyButton.keyEquivalent = ""
+    guard alert.runModal() == .alertSecondButtonReturn else { return }
+
+    let ops = operations
+    runOperation(L("ゴミ箱を空にする")) { [weak self] in
+      let outcome = try await ops.emptyTrash()
+      await MainActor.run {
+        guard let self else { return }
+        if outcome.permissionDenied {
+          self.pendingCompletionStatus = L("フルディスクアクセスが必要です")
+        } else if !outcome.failures.isEmpty {
+          self.pendingCompletionStatus = L("ゴミ箱から%@項目を削除（%@項目は削除できませんでした）",
+            outcome.removedCount.formatted(), outcome.failures.count.formatted())
+        } else if outcome.removedCount == 0 {
+          self.pendingCompletionStatus = L("ゴミ箱はすでに空です")
+        } else {
+          self.pendingCompletionStatus = L("ゴミ箱を空にしました（%@項目を削除）", outcome.removedCount.formatted())
+        }
+      }
+      return []
     }
   }
   @objc func undo(_ sender: Any?) { undoOperation(sender) }
@@ -1283,6 +1335,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     if a == #selector(newFolder(_:)) { return mainWindowKey && !busy && !activePane.isVirtualLocation }
     if a == #selector(newTag(_:)) { return mainWindowKey }
     if a == #selector(openTrash(_:)) || a == #selector(openTrashInFinder(_:)) { return mainWindowKey }
+    if a == #selector(emptyTrash(_:)) { return mainWindowKey && !busy && !editingText }
     if a == #selector(showGetInfo(_:)) { return mainWindowKey && !getInfoTargets().urls.isEmpty }
     if a == #selector(showCurrentVolumeInfo(_:)) { return mainWindowKey && !activePane.isShowingTag }
     if a == #selector(showStatistics(_:)) { return mainWindowKey && !activePane.isVirtualLocation }

@@ -632,6 +632,9 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
   @objc private func openTrashInFinderMenuItem(_ sender: Any?) {
     owner?.openTrashInFinder(sender)
   }
+  @objc private func emptyTrashMenuItem(_ sender: Any?) {
+    owner?.emptyTrash(sender)
+  }
   @objc private func showRowInfo(_ sender: NSMenuItem) {
     guard let url = sender.representedObject as? URL else { return }
     owner?.showGetInfo(for: url)
@@ -759,6 +762,13 @@ extension SidebarController: NSMenuDelegate {
       let finder = NSMenuItem(title: L("Finderでゴミ箱を開く"), action: #selector(openTrashInFinderMenuItem(_:)), keyEquivalent: "")
       finder.target = self
       menu.addItem(finder)
+
+      menu.addItem(.separator())
+
+      let empty = NSMenuItem(title: L("ゴミ箱を空にする…"), action: #selector(emptyTrashMenuItem(_:)), keyEquivalent: "")
+      empty.target = self
+      empty.isEnabled = owner?.busy != true
+      menu.addItem(empty)
       return
     }
     if data.offersPresetAddition {

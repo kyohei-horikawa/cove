@@ -66,5 +66,11 @@ extension SharedStoreTests {
     // ⌘I on empty selection in Trash targets the home Trash directory cleanly.
     browser.window?.makeFirstResponder(pane.fileView)
     #expect(browser.getInfoTargets().urls.map(\.path) == [DirectoryService.homeTrashURL().path])
+
+    // Trash banner bar is hidden in normal folders and emptyTrash menu validates mainWindowKey.
+    pane.navigate(root)
+    #expect(pane.trashBar.isHidden)
+    let emptyItem = NSMenuItem(title: "", action: #selector(BrowserWindowController.emptyTrash(_:)), keyEquivalent: "")
+    #expect(!browser.validateMenuItem(emptyItem))
   }
 }

@@ -480,5 +480,16 @@
 "フルディスクアクセスを開く…" = "Open Full Disk Access…";
 "フルディスクアクセスが必要です" = "Full Disk Access required";
 "ゴミ箱を表示するには、システム設定の「フルディスクアクセス」でCoveを許可してください。" = "Allow Cove in System Settings > Full Disk Access to view Trash.";
+"ゴミ箱を表示するには、システム設定の「フルディスクアクセス」左下の「＋」からCove.appを追加して許可し、再起動してください。" = "Add Cove.app via the '+' button in System Settings > Full Disk Access, enable it, then relaunch Cove.";
+"Cove.appを表示" = "Reveal Cove.app";
+"ゴミ箱内の項目はコピーで取り出せます" = "Copy items out of Trash to recover them";
+"ゴミ箱を空にする…" = "Empty Trash…";
+"ゴミ箱を空にする" = "Empty Trash";
+"ゴミ箱を空にしますか？" = "Empty Trash?";
+"ゴミ箱内の項目は完全に削除され、⌘Z（取り消す）では元に戻せません。" = "Items in Trash will be permanently deleted and cannot be restored with ⌘Z (Undo).";
+"ゴミ箱内の%@項目は完全に削除され、⌘Z（取り消す）では元に戻せません。" = "%@ items in Trash will be permanently deleted and cannot be restored with ⌘Z (Undo).";
+"ゴミ箱を空にしました（%@項目を削除）" = "Emptied Trash (%@ items deleted)";
+"ゴミ箱はすでに空です" = "Trash is already empty";
+"ゴミ箱から%@項目を削除（%@項目は削除できませんでした）" = "Deleted %@ items from Trash (%@ could not be deleted)";
 "ファイルをドロップしてゴミ箱へ移動" = "Drop files here to move to Trash";
 " ・ %@ボリューム読取不可" = " · %@ volumes unreadable";

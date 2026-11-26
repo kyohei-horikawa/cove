@@ -265,6 +265,7 @@ extension BrowserWindowController {
         (L("対向ペインへ移動…"), "F6", "arrow.right.doc.on.clipboard", "move transfer", #selector(moveToOther(_:))),
         (L("新規フォルダ…"), "⇧⌘N", "folder.badge.plus", "new folder", #selector(newFolder(_:))),
         (L("新しいタグを作成…"), "⌃⌘T", "tag", "new tag create タグ", #selector(newTag(_:))),
+        (L("ゴミ箱を空にする…"), "⇧⌘⌫", "trash.slash", "empty trash clear delete ゴミ箱 空にする 削除", #selector(emptyTrash(_:))),
         (L("Finderでゴミ箱を開く"), "", "trash", "trash finder gomi ゴミ箱 ごみばこ", #selector(openTrashInFinder(_:))),
         (L("名前を変更…"), "↩", "pencil", "rename", #selector(renameSelected(_:))),
         (L("複製"), "⌘D", "plus.square.on.square", "duplicate copy", #selector(duplicateSelected(_:))),
