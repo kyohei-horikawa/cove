@@ -82,6 +82,7 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     scroll.translatesAutoresizingMaskIntoConstraints = false
     table.headerView = nil
     table.style = .sourceList
+    table.floatsGroupRows = false
     table.backgroundColor = .clear
     table.rowHeight = 32
     table.focusRingType = .none
@@ -386,6 +387,7 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     cell.imageView = icon
     cell.textField = text
     var textTrailing = cell.trailingAnchor
+    var volumeEject: VolumeEjectButton?
     if let path = data.favoritePath {
       let remove = FavoriteRemoveButton(
         image: NSImage(systemSymbolName: "xmark", accessibilityDescription: L("お気に入りから削除")) ?? NSImage(),
@@ -423,15 +425,18 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
       eject.contentTintColor = .secondaryLabelColor
       eject.isEnabled = owner?.busy != true && owner?.isEjectingVolume(volumeURL) != true
       eject.translatesAutoresizingMaskIntoConstraints = false
-      cell.addSubview(eject)
+      volumeEject = eject
       cell.accessoryButton = eject
-      NSLayoutConstraint.activate([
-        eject.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -2),
-        eject.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-        eject.widthAnchor.constraint(equalToConstant: 22),
-        eject.heightAnchor.constraint(equalToConstant: 22),
-      ])
-      textTrailing = eject.leadingAnchor
+      if data.volumeCapacity == nil {
+        cell.addSubview(eject)
+        NSLayoutConstraint.activate([
+          eject.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -2),
+          eject.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+          eject.widthAnchor.constraint(equalToConstant: 22),
+          eject.heightAnchor.constraint(equalToConstant: 22),
+        ])
+        textTrailing = eject.leadingAnchor
+      }
     }
     let content: NSView
     let contentLeading: NSLayoutConstraint
@@ -442,7 +447,7 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
       label.setAccessibilityElement(false)
       text.setAccessibilityLabel(L("%@、使用済み %@、総容量 %@", data.title, capacity.used, capacity.total))
       cell.capacityLabel = label
-      content = SidebarVolumeContent(icon: icon, title: text, capacity: label)
+      content = SidebarVolumeContent(icon: icon, title: text, capacity: label, eject: volumeEject)
       contentLeading = content.leadingAnchor.constraint(equalTo: cell.leadingAnchor)
     } else {
       cell.addSubview(icon)
@@ -455,10 +460,10 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
       contentLeading = text.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 8)
     }
     content.translatesAutoresizingMaskIntoConstraints = false
-    cell.addSubview(content, positioned: .below, relativeTo: cell.accessoryButton)
+    cell.addSubview(content, positioned: .below, relativeTo: data.volumeCapacity == nil ? cell.accessoryButton : nil)
     NSLayoutConstraint.activate([
       contentLeading,
-      content.trailingAnchor.constraint(equalTo: textTrailing, constant: -4),
+      content.trailingAnchor.constraint(equalTo: textTrailing, constant: data.volumeCapacity == nil ? -4 : 0),
       content.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
     ])
     if data.volumeCapacity != nil {
@@ -1079,15 +1084,22 @@ extension SidebarController: NSMenuDelegate {
   private let icon: NSImageView
   private let title: NSTextField
   private let capacity: NSTextField
+  private let eject: NSButton?
 
-  init(icon: NSImageView, title: NSTextField, capacity: NSTextField) {
+  init(icon: NSImageView, title: NSTextField, capacity: NSTextField, eject: NSButton?) {
     self.icon = icon
     self.title = title
     self.capacity = capacity
+    self.eject = eject
     super.init(frame: .zero)
+    icon.translatesAutoresizingMaskIntoConstraints = true
+    title.translatesAutoresizingMaskIntoConstraints = true
+    capacity.translatesAutoresizingMaskIntoConstraints = true
+    eject?.translatesAutoresizingMaskIntoConstraints = true
     addSubview(icon)
     addSubview(title)
     addSubview(capacity)
+    if let eject { addSubview(eject) }
   }
 
   required init?(coder: NSCoder) { nil }
@@ -1096,22 +1108,33 @@ extension SidebarController: NSMenuDelegate {
     super.layout()
     let titleSize = title.intrinsicContentSize
     let capacitySize = capacity.intrinsicContentSize
+    let titleWidthNeeded = ceil(titleSize.width)
+    let titleHeight = ceil(titleSize.height)
+    let capacityWidth = ceil(capacitySize.width)
+    let capacityHeight = ceil(capacitySize.height)
     let titleInset: CGFloat = 30
     let spacing: CGFloat = 6
-    let titleWidth = max(0, bounds.width - titleInset)
-    let inline = titleWidth >= titleSize.width + spacing + capacitySize.width
-    let stacked = !inline && bounds.width >= capacitySize.width
-      && bounds.height >= titleSize.height + capacitySize.height
-    let titleY = stacked ? (bounds.height - titleSize.height + capacitySize.height) / 2
-                         : (bounds.height - titleSize.height) / 2
-    let iconY = titleY + (titleSize.height - 16) / 2
+    let ejectWidth: CGFloat = 22
+    let ejectTrailing = bounds.maxX - 2
+    let titleTrailing = eject == nil ? bounds.maxX - 4 : ejectTrailing - ejectWidth - 4
+    let titleWidth = max(0, titleTrailing - titleInset)
+    let inline = titleWidth >= titleWidthNeeded + spacing + capacityWidth
+    let stacked = !inline && bounds.width >= spacing + capacityWidth + 4
+      && bounds.height >= titleHeight + capacityHeight
+    let titleY = stacked ? (bounds.height - titleHeight + capacityHeight) / 2
+                         : (bounds.height - titleHeight) / 2
+    let iconY = titleY + (titleHeight - 16) / 2
     icon.frame = NSRect(x: 6, y: iconY, width: 16, height: 16)
-    title.frame = NSRect(x: titleInset, y: titleY, width: min(titleWidth, titleSize.width), height: titleSize.height)
+    title.frame = NSRect(x: titleInset, y: titleY, width: min(titleWidth, titleWidthNeeded), height: titleHeight)
     capacity.isHidden = !inline && !stacked
     capacity.frame = NSRect(
-      x: inline ? title.frame.maxX + spacing : min(6, max(0, bounds.width - capacitySize.width)),
-      y: inline ? (bounds.height - capacitySize.height) / 2 : titleY - capacitySize.height,
-      width: capacitySize.width, height: capacitySize.height)
+      x: inline ? title.frame.maxX + spacing : spacing,
+      y: inline ? (bounds.height - capacityHeight) / 2 : titleY - capacityHeight,
+      width: capacityWidth, height: capacityHeight)
+    let ejectHeight = stacked ? min(22, bounds.maxY - capacity.frame.maxY) : 22
+    eject?.frame = NSRect(
+      x: ejectTrailing - ejectWidth, y: stacked ? bounds.maxY - ejectHeight : (bounds.height - ejectHeight) / 2,
+      width: ejectWidth, height: ejectHeight)
   }
 }
 

@@ -36,11 +36,17 @@ extension SharedStoreTests {
     sidebar.table.reloadData()
 
     // Root boot volume has NO trailing Eject button; external volume DOES have an Eject button.
+    func allButtons(in view: NSView?) -> [NSButton] {
+      guard let view else { return [] }
+      return view.subviews.flatMap { subview in
+        (subview is NSButton ? [subview as! NSButton] : []) + allButtons(in: subview)
+      }
+    }
     let col = sidebar.table.tableColumns.first
     let rootCell = sidebar.tableView(sidebar.table, viewFor: col, row: 0)
     let extCell = sidebar.tableView(sidebar.table, viewFor: col, row: 1)
-    let rootButtons = rootCell?.subviews.compactMap { $0 as? NSButton } ?? []
-    let extButtons = extCell?.subviews.compactMap { $0 as? NSButton } ?? []
+    let rootButtons = allButtons(in: rootCell)
+    let extButtons = allButtons(in: extCell)
     #expect(rootButtons.isEmpty)
     #expect(extButtons.count == 1)
     #expect(extButtons[0].isEnabled)
@@ -64,24 +70,26 @@ extension SharedStoreTests {
       cell.leadingAnchor.constraint(equalTo: rowHost.leadingAnchor),
       cell.topAnchor.constraint(equalTo: rowHost.topAnchor),
     ])
-    for width: CGFloat in [250, 130, 85, 250] {
+    for width: CGFloat in [250, 130, 60, 250] {
       widthConstraint.constant = width
       rowHost.layoutSubtreeIfNeeded()
       #expect(!eject.isHidden)
       #expect(eject.frame.maxX == width - 2)
-      #expect(content.frame.maxX <= eject.frame.minX)
+      #expect(title.frame.maxX <= eject.frame.minX)
       #expect(title.accessibilityLabel() == accessibilityLabel)
-      if width == 85 {
+      if width == 60 {
         #expect(capacity.isHidden)
       } else {
         #expect(!capacity.isHidden)
         #expect(capacity.stringValue == "1.2 TB / 2 TB")
-        #expect(capacity.frame.width >= capacity.intrinsicContentSize.width)
-        #expect(capacity.frame.maxX <= content.bounds.maxX)
+        #expect(capacity.frame.width >= ceil(capacity.intrinsicContentSize.width))
+        #expect(capacity.frame.maxX <= content.bounds.maxX - 4)
         if width == 130 {
           #expect(capacity.frame.maxY <= title.frame.minY)
+          #expect(capacity.frame.maxY <= eject.frame.minY)
         } else {
           #expect(capacity.frame.minX > title.frame.maxX)
+          #expect(capacity.frame.maxX <= eject.frame.minX)
         }
       }
     }
@@ -100,6 +108,125 @@ extension SharedStoreTests {
     // Menu validation refuses when window is not key and guards root safely.
     let ejectItem = NSMenuItem(title: "", action: #selector(BrowserWindowController.ejectSelectedVolume(_:)), keyEquivalent: "e")
     #expect(!browser.validateMenuItem(ejectItem))
+  }
+
+  @Test @MainActor func sidebarNarrowVolumeCapacityPreservesTrailingBAndEject() throws {
+    let sidebar = SidebarController()
+    _ = sidebar.view
+    func allButtons(in view: NSView?) -> [NSButton] {
+      guard let view else { return [] }
+      return view.subviews.flatMap { subview in
+        (subview is NSButton ? [subview as! NSButton] : []) + allButtons(in: subview)
+      }
+    }
+    let col = sidebar.table.tableColumns.first
+    let narrowSamples: [(name: String, used: String, total: String)] = [
+      ("ExternalArchive6TB", "3.33 TB", "6 TB"),
+      ("PhotographyWorkSSD2TB", "503.87 GB", "2.05 TB"),
+    ]
+    for sample in narrowSamples {
+      sidebar.rows = [
+        SidebarController.Row(
+          title: sample.name, symbol: "externaldrive", url: URL(fileURLWithPath: "/Volumes/\(sample.name)"),
+          customToolTip: "\(sample.name)\n\(L("使用済み %@、総容量 %@", sample.used, sample.total))",
+          isEjectableVolume: true, volumeCapacity: (used: sample.used, total: sample.total)),
+      ]
+      sidebar.table.reloadData()
+      let sampleCell = try #require(sidebar.tableView(sidebar.table, viewFor: col, row: 0) as? NSTableCellView)
+      let sampleTitle = try #require(sampleCell.textField)
+      let sampleContent = try #require(sampleTitle.superview)
+      let sampleCapacity = try #require(sampleContent.subviews.compactMap { $0 as? NSTextField }.last)
+      let sampleEject = try #require(allButtons(in: sampleCell).first)
+      let host = NSView()
+      sampleCell.translatesAutoresizingMaskIntoConstraints = false
+      host.addSubview(sampleCell)
+      let sampleWidth = sampleCell.widthAnchor.constraint(equalToConstant: 138)
+      NSLayoutConstraint.activate([
+        sampleWidth, sampleCell.heightAnchor.constraint(equalToConstant: 32),
+        sampleCell.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+        sampleCell.topAnchor.constraint(equalTo: host.topAnchor),
+      ])
+      for width: CGFloat in [240, 170, 138, 128] {
+        sampleWidth.constant = width
+        host.layoutSubtreeIfNeeded()
+        #expect(!sampleCapacity.isHidden)
+        #expect(sampleCapacity.stringValue == "\(sample.used) / \(sample.total)")
+        #expect(sampleCapacity.frame.width >= ceil(sampleCapacity.intrinsicContentSize.width))
+        #expect(sampleCapacity.frame.minX >= 0)
+        #expect(sampleCapacity.frame.maxX <= sampleContent.bounds.maxX - 4)
+        #expect(sampleTitle.lineBreakMode == .byTruncatingMiddle)
+        #expect(sampleTitle.frame.maxX <= sampleEject.frame.minX - 4)
+        #expect(!sampleEject.isHidden)
+        #expect(sampleEject.isEnabled)
+        #expect(sampleEject.frame.maxX == width - 2)
+        if sampleCapacity.frame.maxY <= sampleTitle.frame.minY {
+          #expect(sampleCapacity.frame.maxY <= sampleEject.frame.minY)
+        } else {
+          #expect(sampleCapacity.frame.maxX <= sampleEject.frame.minX - 4)
+        }
+      }
+      #expect(sampleCell.toolTip?.contains(sample.used) == true)
+      #expect(sampleCell.toolTip?.contains(sample.total) == true)
+    }
+  }
+
+  @Test @MainActor func sidebarDisablesFloatingGroupRowsAndPreservesHeaderControls() throws {
+    let originalRecent = StateStore.shared.state.recent
+    defer { StateStore.shared.state.recent = originalRecent }
+    StateStore.shared.state.recent = (1...6).map { "/tmp/cove-recent-\($0)" }
+
+    let sidebar = SidebarController()
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 200, height: 180),
+      styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentViewController = sidebar
+    window.setContentSize(NSSize(width: 200, height: 180))
+    sidebar.refresh()
+    window.layoutIfNeeded()
+    sidebar.view.layoutSubtreeIfNeeded()
+    defer { window.close() }
+
+    // Floating group rows must be disabled so Shortcuts and other headers scroll with items instead of overlapping.
+    #expect(!sidebar.table.floatsGroupRows)
+
+    let groupIndices = sidebar.rows.indices.filter { sidebar.rows[$0].isGroup }
+    #expect(groupIndices.count == 6)
+    let col = sidebar.table.tableColumns.first
+    for idx in groupIndices {
+      #expect(sidebar.tableView(sidebar.table, isGroupRow: idx))
+      #expect(!sidebar.tableView(sidebar.table, shouldSelectRow: idx))
+      let view = try #require(sidebar.tableView(sidebar.table, viewFor: col, row: idx))
+      let row = sidebar.rows[idx]
+      let buttons = view.subviews.compactMap { $0 as? NSButton }
+      if row.offersFavoriteAddition || row.offersPresetAddition {
+        #expect(buttons.count == 1)
+        #expect(buttons[0].action != nil)
+      } else if row.offersTagHeader {
+        #expect(buttons.count == 2)
+        #expect(buttons.allSatisfy { $0.action != nil })
+      }
+    }
+
+    // Scroll down until Trash is near the top of the clip view; row 0 (Shortcuts) must scroll out, not overlap Trash.
+    let trashIdx = try #require(sidebar.rows.firstIndex(where: { $0.isTrash }))
+    #expect(sidebar.tableView(sidebar.table, shouldSelectRow: trashIdx))
+    let scroll = try #require(sidebar.table.enclosingScrollView)
+    let trashRect = sidebar.table.rect(ofRow: trashIdx)
+    scroll.contentView.scroll(to: NSPoint(x: 0, y: trashRect.minY))
+    scroll.reflectScrolledClipView(scroll.contentView)
+    window.layoutIfNeeded()
+    sidebar.view.layoutSubtreeIfNeeded()
+
+    let visibleRows = sidebar.table.rows(in: sidebar.table.visibleRect)
+    #expect(NSLocationInRange(trashIdx, visibleRows))
+    #expect(!NSLocationInRange(0, visibleRows))
+    if let shortcutsRowView = sidebar.table.rowView(atRow: 0, makeIfNecessary: false) {
+      #expect(!shortcutsRowView.isFloating)
+      if let trashRowView = sidebar.table.rowView(atRow: trashIdx, makeIfNecessary: false) {
+        #expect(!shortcutsRowView.frame.intersects(trashRowView.frame))
+      }
+    }
   }
 }
 
