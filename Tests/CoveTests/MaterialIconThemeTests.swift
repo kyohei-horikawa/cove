@@ -99,6 +99,40 @@ import Testing
   #expect(view.image != nil)
 }
 
+@Test @MainActor func ordinaryFoldersUseNativeIconsAndNamedFoldersKeepMaterialIcons() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent("cove-folder-icon-\(UUID().uuidString)")
+  try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+  defer { try? FileManager.default.removeItem(at: root) }
+
+  let ordinary = root.appendingPathComponent("261115 fromis_9 Tokyo", isDirectory: true)
+  let named = root.appendingPathComponent("idea", isDirectory: true)
+  for url in [ordinary, named] {
+    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+  }
+
+  let theme = MaterialIconTheme()
+  let ordinaryEntry = try FileEntry(url: ordinary)
+  let namedEntry = try FileEntry(url: named)
+  for isLight in [true, false] {
+    #expect(theme.iconName(for: ordinaryEntry, isLight: isLight) == nil)
+    let icon = theme.icon(for: ordinaryEntry, isLight: isLight)
+    #expect(icon.tiffRepresentation == NSWorkspace.shared.icon(forFile: ordinary.path).tiffRepresentation)
+  }
+  #expect(theme.icon(for: namedEntry, isLight: true) === theme.image(named: "folder-intellij_light"))
+  #expect(theme.icon(for: namedEntry, isLight: false) === theme.image(named: "folder-intellij"))
+
+  let customIcon = NSImage(size: NSSize(width: 64, height: 64), flipped: false) { rect in
+    NSColor.systemOrange.setFill()
+    rect.fill()
+    return true
+  }
+  let nativeDefault = NSWorkspace.shared.icon(forFile: ordinary.path).tiffRepresentation
+  try #require(NSWorkspace.shared.setIcon(customIcon, forFile: ordinary.path))
+  let nativeCustom = try #require(NSWorkspace.shared.icon(forFile: ordinary.path).tiffRepresentation)
+  #expect(nativeCustom != nativeDefault)
+  #expect(theme.icon(for: ordinaryEntry, isLight: true).tiffRepresentation == nativeCustom)
+}
+
 @Test @MainActor func photoThumbnailReplacesMaterialFallbackWhileNonPhotosKeepMaterialIcon() async throws {
   let root = FileManager.default.temporaryDirectory.appendingPathComponent("cove-thumb-render-\(UUID().uuidString)", isDirectory: true)
   try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

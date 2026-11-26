@@ -75,7 +75,11 @@ struct MaterialIconManifest: Codable, Sendable {
   func iconName(for entry: FileEntry, isLight: Bool) -> String? {
     // Keep native macOS bundle icons for application packages.
     if entry.isDirectory && entry.fileExtension == "app" { return nil }
-    return manifest?.iconName(fileName: entry.name, isDirectory: entry.isDirectory, isLight: isLight)
+    guard let manifest else { return nil }
+    let id = manifest.iconName(fileName: entry.name, isDirectory: entry.isDirectory, isLight: isLight)
+    // Let macOS supply the default folder icon, including Finder custom icons.
+    if entry.isDirectory && id == manifest.defaultFolder { return nil }
+    return id
   }
 
   func image(named id: String) -> NSImage? {
