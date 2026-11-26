@@ -82,7 +82,8 @@ extension SharedStoreTests {
       } else {
         #expect(!capacity.isHidden)
         #expect(capacity.stringValue == "1.2 TB / 2 TB")
-        #expect(capacity.frame.width >= ceil(capacity.intrinsicContentSize.width))
+        let neededWidth = ceil(max(capacity.fittingSize.width, capacity.cell?.cellSize.width ?? 0, capacity.intrinsicContentSize.width))
+        #expect(capacity.frame.width >= neededWidth)
         #expect(capacity.frame.maxX <= content.bounds.maxX - 4)
         if width == 130 {
           #expect(capacity.frame.maxY <= title.frame.minY)
@@ -146,12 +147,16 @@ extension SharedStoreTests {
         sampleCell.leadingAnchor.constraint(equalTo: host.leadingAnchor),
         sampleCell.topAnchor.constraint(equalTo: host.topAnchor),
       ])
-      for width: CGFloat in [240, 170, 138, 128] {
+      for width: CGFloat in [240, 190, 170, 138, 128] {
         sampleWidth.constant = width
         host.layoutSubtreeIfNeeded()
         #expect(!sampleCapacity.isHidden)
         #expect(sampleCapacity.stringValue == "\(sample.used) / \(sample.total)")
-        #expect(sampleCapacity.frame.width >= ceil(sampleCapacity.intrinsicContentSize.width))
+        let requiredWidth = ceil(max(
+          sampleCapacity.fittingSize.width,
+          sampleCapacity.cell?.cellSize.width ?? 0,
+          sampleCapacity.intrinsicContentSize.width))
+        #expect(sampleCapacity.frame.width >= requiredWidth)
         #expect(sampleCapacity.frame.minX >= 0)
         #expect(sampleCapacity.frame.maxX <= sampleContent.bounds.maxX - 4)
         #expect(sampleTitle.lineBreakMode == .byTruncatingMiddle)
