@@ -63,7 +63,12 @@ public actor DirectoryService: DirectoryListing, FileSearching {
       }
     }
   }
-  public func sorted(entries: [FileEntry], by key: String, ascending: Bool) throws -> [FileEntry] {
+  public func sorted(
+    entries: [FileEntry],
+    by key: String,
+    ascending: Bool,
+    folderSizes: [String: Int64] = [:]
+  ) throws -> [FileEntry] {
     try autoreleasepool {
       try entries.sorted { a, b in
         try Task.checkCancellation()
@@ -71,7 +76,20 @@ public actor DirectoryService: DirectoryListing, FileSearching {
         let comparison: ComparisonResult = autoreleasepool {
           switch key {
           case "size":
-            if a.isDirectory && b.isDirectory { return .orderedSame }
+            if a.isDirectory && b.isDirectory {
+              let sa = folderSizes[a.url.path]
+              let sb = folderSizes[b.url.path]
+              switch (sa, sb) {
+              case let (la?, lb?):
+                return la == lb ? .orderedSame : (la < lb ? .orderedAscending : .orderedDescending)
+              case (.some, .none):
+                return ascending ? .orderedAscending : .orderedDescending
+              case (.none, .some):
+                return ascending ? .orderedDescending : .orderedAscending
+              case (.none, .none):
+                return .orderedSame
+              }
+            }
             return a.size == b.size
               ? .orderedSame
               : a.size < b.size ? .orderedAscending : .orderedDescending
