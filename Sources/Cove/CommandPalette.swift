@@ -258,6 +258,7 @@ extension BrowserWindowController {
         (L("直前の配置に戻す"), L("ワークスペース切替を戻す"), "arrow.uturn.backward", "workspace undo", #selector(restorePreviousWorkspace(_:))),
         (L("情報を見る"), "⌘I", "info.circle", "get info disk volume capacity available format 情報 ディスク ボリューム 容量 空き", #selector(showGetInfo(_:))),
         (L("ディスクの情報を見る"), "", "externaldrive", "disk volume mount capacity available format ディスク ボリューム マウント 容量 空き", #selector(showCurrentVolumeInfo(_:))),
+        (L("ボリュームを取り出す"), "⌘E", "eject.fill", "eject unmount disk volume drive ssd 取り出し アンマウント ディスク ボリューム", #selector(ejectSelectedVolume(_:))),
         (L("フォルダ統計…"), "⇧⌘I", "chart.bar", "statistics size 容量", #selector(showStatistics(_:))),
         (L("操作履歴…"), "⇧⌘H", "clock", "history log", #selector(showHistory(_:))),
         ("Quick Look", "Space", "eye", "preview プレビュー", #selector(quickLook(_:))),

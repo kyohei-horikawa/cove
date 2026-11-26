@@ -261,3 +261,11 @@ Terminal画面への操作ツールアクセスは拒否されたため、別の
 - **GUI自動検証**: ゴミ箱バナーの復元ボタン状態、`putBackSelected`／`restoreSelectedToOtherPane`／`restoreSelectedToFolder` の `validateMenuItem` ガード、および日英翻訳キー・置換個数一致を確認した。
 - **隔離スモーク検証**: 専用一時 `--state-directory` で release 版 `build/Cove.app` の起動・終了およびライブ `~/Library/Application Support/Cove/` 未変更を確認した。
 - **未検証**: 実 `~/.Trash/.DS_Store` に含まれる Finder 削除項目の `ptbL`/`ptbN` 読み取り実機確認、異ボリューム間復元の実ストレージ試験、右クリックメニュー・ゴミ箱バナーボタン・`NSOpenPanel` の GUI 実操作、画面目視、VoiceOver。
+
+## 外付けボリュームの取り出し（Eject）ボタン・メニュー（2026-11-27）
+`swift test --package-path Packages/CoveCore`（46件成功、取り出し判定テスト拡張）、`swift test`（37件成功、新規1件＋日英翻訳6組追加網羅）、`swift build`、`./scripts/build-app.sh release`（警告0件、`Apple Development`署名）、`codesign --verify --deep --strict build/Cove.app`に成功。
+
+- **実機ボリューム属性確認（読み取り専用）**: macOS 27.2.1 実機で `/`（`rootFS=true, internal=true`）、`/Volumes/ELECOM_6TB_1`（`rootFS=false, ejectable=false, removable=false, internal=false`）、`/Volumes/NX-P4SE2TB`（`rootFS=false, ejectable=false, removable=false, internal=false`）の `URLResourceValues` を実測確認し、USB 外付け SSD／HDD でも確実に取り出しボタンが表示される `VolumeInfo.canEject` 判定を実装・単体テストした。
+- **GUI自動検証（新規1件）**: サイドバーセルが起動ボリューム `/` には取り出しボタンを出さず、外付けボリューム行にのみ取り出しボタンを配置すること、選択行からの取り出し対象解決、`validateMenuItem` ガード、および日英翻訳キー・置換個数一致を確認した（ユーザーの接続中ドライブをテスト中にアンマウントしていない）。
+- **隔離スモーク検証**: 専用一時 `--state-directory` で release 版 `build/Cove.app` の起動・終了およびライブ `~/Library/Application Support/Cove/` 未変更を確認した。
+- **未検証**: 実外付けドライブに対する `NSWorkspace.unmountAndEjectDevice(at:)` の実アンマウント実行・使用中エラー時の表示、サイドバー取り出しボタンの画面目視と実クリック操作、VoiceOver。

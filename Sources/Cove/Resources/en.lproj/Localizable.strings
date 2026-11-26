@@ -520,3 +520,9 @@
 "%@項目を「%@」へ復元しました" = "Restored %@ items to “%@”";
 "ゴミ箱の項目を元の場所へ戻す" = "Put back trashed item to its original folder";
 "ゴミ箱の項目を別フォルダへ移動して復元" = "Move trashed item out of Trash to a folder";
+"ボリュームを取り出す" = "Eject Volume";
+"%@を取り出す" = "Eject %@";
+"「%@」を取り出す" = "Eject “%@”";
+"「%@」を取り出しています…" = "Ejecting “%@”…";
+"「%@」を取り出しました" = "Ejected “%@”";
+"「%@」を取り出せませんでした" = "Could not eject “%@”";

@@ -108,6 +108,7 @@ import Carbon
       file, L("開く"), #selector(BrowserWindowController.openSelected(_:)),
       String(UnicodeScalar(NSDownArrowFunctionKey)!), .command)
     add(file, L("情報を見る"), #selector(BrowserWindowController.showGetInfo(_:)), "i")
+    add(file, L("ボリュームを取り出す"), #selector(BrowserWindowController.ejectSelectedVolume(_:)), "e")
     add(file, L("新規フォルダ…"), #selector(BrowserWindowController.newFolder(_:)), "n", [.command, .shift])
     add(file, L("新しいタグを作成…"), #selector(BrowserWindowController.newTag(_:)), "t", [.command, .control])
     let fileTagItem = NSMenuItem(title: L("タグ"), action: nil, keyEquivalent: "")

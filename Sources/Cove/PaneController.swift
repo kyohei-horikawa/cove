@@ -2843,6 +2843,16 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     stopMonitoring()
     if isViewLoaded { suspendVisibleThumbnails() }
   }
+  /// Releases in-flight directory reads, folder size scans, and FSEvents watchers prior to ejecting a volume.
+  func releaseVolumeHandles() {
+    folderSizeTask?.cancel()
+    folderSizeTask = nil
+    loadTask?.cancel()
+    loadTask = nil
+    searchTask?.cancel()
+    searchTask = nil
+    stopMonitoring()
+  }
   func restoreSession(from old: PaneController, isVisible: Bool = true) {
     tabs = old.tabs
     tabIndex = min(max(0, old.tabIndex), max(0, tabs.count - 1))

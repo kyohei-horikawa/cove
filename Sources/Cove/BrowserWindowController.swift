@@ -53,6 +53,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   var favoriteValidationCount = 0
   var operationTask: Task<Void, Never>?
   var statisticsTask: Task<Void, Never>?
+  private var ejectingVolumePaths: Set<String> = []
   var historyTask: Task<Void, Never>?
   var presetStatusTask: Task<Void, Never>?
   var statisticsRunning = false
@@ -586,6 +587,86 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   @objc func openTrash(_ sender: Any?) {
     activePane.openTrash()
     window?.makeFirstResponder(activePane.fileView)
+  }
+  func isEjectingVolume(_ url: URL) -> Bool {
+    ejectingVolumePaths.contains(url.standardizedFileURL.path)
+  }
+  func ejectTargetVolume() -> (url: URL, name: String)? {
+    if window?.firstResponder === sidebar.table, let selected = sidebar.selectedEjectableVolume() {
+      return selected
+    }
+    if !activePane.isVirtualLocation, let containing = sidebar.ejectableVolume(containing: activePane.url) {
+      return containing
+    }
+    return sidebar.selectedEjectableVolume()
+  }
+  @objc func ejectSelectedVolume(_ sender: Any?) {
+    guard let target = ejectTargetVolume() else { NSSound.beep(); return }
+    ejectVolume(at: target.url, name: target.name)
+  }
+  func ejectVolume(at volumeURL: URL, name: String) {
+    let stdURL = URL(fileURLWithPath: volumeURL.standardizedFileURL.path)
+    let mountPath = stdURL.path
+    guard mountPath != "/", !busy, !ejectingVolumePaths.contains(mountPath) else {
+      NSSound.beep()
+      return
+    }
+    ejectingVolumePaths.insert(mountPath)
+    sidebar.refresh(preserveKeyboardSelection: true)
+    status(L("「%@」を取り出しています…", name))
+    operationSpinner.startAnimation(nil)
+
+    var affectedPanes: [PaneController] = []
+    for pane in panes where pane.isViewLoaded && !pane.isVirtualLocation {
+      let panePath = pane.url.standardizedFileURL.path
+      if panePath == mountPath || panePath.hasPrefix(mountPath + "/") {
+        pane.releaseVolumeHandles()
+        affectedPanes.append(pane)
+      }
+    }
+
+    Task { [weak self] in
+      await FolderSizeService.shared.invalidate(affecting: [stdURL])
+      do {
+        try await Task.detached(priority: .userInitiated) {
+          try NSWorkspace.shared.unmountAndEjectDevice(at: stdURL)
+        }.value
+        guard let self else { return }
+        self.ejectingVolumePaths.remove(mountPath)
+        if !self.busy && !self.statisticsRunning {
+          self.operationSpinner.stopAnimation(nil)
+          self.operationSpinner.isHidden = true
+        }
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        for pane in affectedPanes where !pane.isVirtualLocation {
+          let panePath = pane.url.standardizedFileURL.path
+          if panePath == mountPath || panePath.hasPrefix(mountPath + "/") {
+            pane.navigate(home)
+          }
+        }
+        self.sidebar.refreshVolumes()
+        self.getInfoController?.model.reload()
+        self.status(L("「%@」を取り出しました", name))
+        self.scheduleStatusDismiss()
+      } catch {
+        guard let self else { return }
+        self.ejectingVolumePaths.remove(mountPath)
+        if !self.busy && !self.statisticsRunning {
+          self.operationSpinner.stopAnimation(nil)
+          self.operationSpinner.isHidden = true
+        }
+        let visibleSet = Set(self.layout.visibleIndices)
+        for (idx, pane) in self.panes.enumerated()
+          where visibleSet.contains(idx) && affectedPanes.contains(where: { $0 === pane })
+        {
+          pane.reload(background: true)
+        }
+        self.sidebar.refresh(preserveKeyboardSelection: true)
+        self.status(L("「%@」を取り出せませんでした", name))
+        self.scheduleStatusDismiss()
+        self.showError(error)
+      }
+    }
   }
   func openFullDiskAccessSettings() {
     guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") else { return }
@@ -1458,6 +1539,14 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     }
     if a == #selector(showGetInfo(_:)) { return mainWindowKey && !getInfoTargets().urls.isEmpty }
     if a == #selector(showCurrentVolumeInfo(_:)) { return mainWindowKey && !activePane.isShowingTag }
+    if a == #selector(ejectSelectedVolume(_:)) {
+      if let target = ejectTargetVolume() {
+        item.title = L("「%@」を取り出す", target.name)
+        return mainWindowKey && !busy && !isEjectingVolume(target.url)
+      }
+      item.title = L("ボリュームを取り出す")
+      return false
+    }
     if a == #selector(showStatistics(_:)) { return mainWindowKey && !activePane.isVirtualLocation }
     if a == #selector(undo(_:)) || a == #selector(undoOperation(_:)) { return mainWindowKey && !busy && canUndo }
     if a == #selector(pasteFiles(_:)) || a == #selector(pasteAndMove(_:)) {

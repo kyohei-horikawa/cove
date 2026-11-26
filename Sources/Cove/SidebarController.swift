@@ -47,6 +47,7 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     var favoritePath: String?
     var isRecent = false
     var isTrash = false
+    var isEjectableVolume = false
     var offersPresetAddition = false
     var preset: PanePreset?
     var offersTagHeader = false
@@ -63,6 +64,7 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     let format: String?
     let totalBytes: Int64?
     let availableBytes: Int64?
+    let isEjectable: Bool
   }
   private var cachedVolumes: [CachedVolume] = []
   private var volumeRefreshTask: Task<Void, Never>?
@@ -132,7 +134,8 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     volumeRefreshTask = Task { [weak self] in
       let volumes = await Task.detached(priority: .utility) { () -> [CachedVolume] in
         let keys: [URLResourceKey] = [
-          .volumeNameKey, .volumeIsInternalKey, .volumeLocalizedFormatDescriptionKey,
+          .volumeNameKey, .volumeIsInternalKey, .volumeIsEjectableKey, .volumeIsRemovableKey,
+          .volumeIsLocalKey, .volumeIsRootFileSystemKey, .volumeLocalizedFormatDescriptionKey,
           .volumeTotalCapacityKey, .volumeAvailableCapacityKey,
           .volumeAvailableCapacityForImportantUsageKey,
         ]
@@ -151,13 +154,29 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
           } else {
             avail = nil
           }
+          let ejectable = VolumeInfo.canEject(
+            mountURL: volume,
+            isRootFileSystem: values?.volumeIsRootFileSystem,
+            isEjectable: values?.volumeIsEjectable,
+            isRemovable: values?.volumeIsRemovable,
+            isInternal: values?.volumeIsInternal,
+            isLocal: values?.volumeIsLocal)
+          let symbol: String
+          if values?.volumeIsLocal == false {
+            symbol = "externaldrive.connected.to.line.below"
+          } else if values?.volumeIsInternal == false || values?.volumeIsRemovable == true {
+            symbol = "externaldrive"
+          } else {
+            symbol = "internaldrive"
+          }
           return CachedVolume(
             title: values?.volumeName ?? volume.lastPathComponent,
-            symbol: values?.volumeIsInternal == false ? "externaldrive" : "internaldrive",
+            symbol: symbol,
             url: volume,
             format: values?.volumeLocalizedFormatDescription,
             totalBytes: total,
-            availableBytes: avail)
+            availableBytes: avail,
+            isEjectable: ejectable)
         }
       }.value
       guard let self, !Task.isCancelled else { return }
@@ -206,7 +225,10 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
         tipLines.append(L("空き: %@ / %@", GetInfoModel.formatCompactBytes(avail), GetInfoModel.formatCompactBytes(total)))
       }
       tipLines.append(volume.url.path)
-      rows.append(Row(title: volume.title, symbol: volume.symbol, url: volume.url, customToolTip: tipLines.joined(separator: "\n")))
+      rows.append(Row(
+        title: volume.title, symbol: volume.symbol, url: volume.url,
+        customToolTip: tipLines.joined(separator: "\n"),
+        isEjectableVolume: volume.isEjectable))
     }
     if !StateStore.shared.state.recent.isEmpty {
       rows.append(Row(title: L("最近のフォルダ"), symbol: "", url: nil, isRecent: true))
@@ -374,6 +396,30 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
         remove.heightAnchor.constraint(equalToConstant: 22),
       ])
       textTrailing = remove.leadingAnchor
+    } else if data.isEjectableVolume, let volumeURL = data.url {
+      let eject = VolumeEjectButton(
+        image: NSImage(systemSymbolName: "eject.fill", accessibilityDescription: L("%@を取り出す", data.title)) ?? NSImage(),
+        target: self, action: #selector(ejectVolumeButton(_:)))
+      eject.volumeURL = volumeURL
+      eject.volumeName = data.title
+      eject.toolTip = L("%@を取り出す", data.title)
+      eject.setAccessibilityLabel(L("%@を取り出す", data.title))
+      eject.bezelStyle = .inline
+      eject.isBordered = true
+      eject.showsBorderOnlyWhileMouseInside = true
+      eject.symbolConfiguration = .init(pointSize: 10, weight: .medium)
+      eject.contentTintColor = .secondaryLabelColor
+      eject.isEnabled = owner?.busy != true && owner?.isEjectingVolume(volumeURL) != true
+      eject.translatesAutoresizingMaskIntoConstraints = false
+      cell.addSubview(eject)
+      cell.accessoryButton = eject
+      NSLayoutConstraint.activate([
+        eject.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -2),
+        eject.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+        eject.widthAnchor.constraint(equalToConstant: 22),
+        eject.heightAnchor.constraint(equalToConstant: 22),
+      ])
+      textTrailing = eject.leadingAnchor
     }
     NSLayoutConstraint.activate([
       icon.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 6),
@@ -640,6 +686,32 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
   @objc private func showRowInfo(_ sender: NSMenuItem) {
     guard let url = sender.representedObject as? URL else { return }
     owner?.showGetInfo(for: url)
+  }
+  @objc private func ejectVolumeButton(_ sender: VolumeEjectButton) {
+    guard let url = sender.volumeURL else { return }
+    owner?.ejectVolume(at: url, name: sender.volumeName)
+  }
+  @objc private func ejectVolumeMenuItem(_ sender: NSMenuItem) {
+    guard let payload = sender.representedObject as? (URL, String) else { return }
+    owner?.ejectVolume(at: payload.0, name: payload.1)
+  }
+  func selectedEjectableVolume() -> (url: URL, name: String)? {
+    let idx = table.selectedRow
+    guard rows.indices.contains(idx), rows[idx].isEjectableVolume, let url = rows[idx].url else {
+      return nil
+    }
+    return (url, rows[idx].title)
+  }
+  func ejectableVolume(containing url: URL) -> (url: URL, name: String)? {
+    let targetPath = url.standardizedFileURL.path
+    // Pick the longest matching mount point in case of nested mounts.
+    let matches = cachedVolumes.filter { vol in
+      guard vol.isEjectable else { return false }
+      let mount = vol.url.standardizedFileURL.path
+      return targetPath == mount || targetPath.hasPrefix(mount + "/")
+    }
+    guard let best = matches.max(by: { $0.url.path.count < $1.url.path.count }) else { return nil }
+    return (best.url, best.title)
   }
   @objc private func openRowInGhostty(_ sender: NSMenuItem) {
     guard let url = sender.representedObject as? URL else { return }
@@ -939,6 +1011,18 @@ extension SidebarController: NSMenuDelegate {
       copyPath.target = self
       copyPath.representedObject = url
       menu.addItem(copyPath)
+
+      if data.isEjectableVolume {
+        menu.addItem(.separator())
+        let eject = NSMenuItem(
+          title: L("「%@」を取り出す", data.title),
+          action: #selector(ejectVolumeMenuItem(_:)),
+          keyEquivalent: "")
+        eject.target = self
+        eject.representedObject = (url, data.title)
+        eject.isEnabled = owner?.busy != true && owner?.isEjectingVolume(url) != true
+        menu.addItem(eject)
+      }
     }
     if let path = data.favoritePath {
       if !menu.items.isEmpty { menu.addItem(.separator()) }
@@ -972,6 +1056,11 @@ extension SidebarController: NSMenuDelegate {
 
 @MainActor private final class FavoriteRemoveButton: NSButton {
   var favoritePath = ""
+}
+
+@MainActor private final class VolumeEjectButton: NSButton {
+  var volumeURL: URL?
+  var volumeName = ""
 }
 
 @MainActor private final class TagActionButton: NSButton {
