@@ -2,9 +2,14 @@ import Foundation
 
 extension DirectoryService {
   /// Enumerate one directory only; never walk links or decode file contents.
-  public func completePath(_ input: String, relativeTo base: URL) throws -> [String] {
+  public func completePath(_ rawInput: String, relativeTo base: URL) throws -> [String] {
     try Task.checkCancellation()
-    if input == "~" { return ["~/"] }
+    let noNewlines = rawInput.trimmingCharacters(in: .newlines)
+    if noNewlines.trimmingCharacters(in: .whitespaces) == "~" { return ["~/"] }
+    let strippedLeading = String(noNewlines.drop(while: { $0 == " " || $0 == "\t" }))
+    let input =
+      (strippedLeading.hasPrefix("/") || strippedLeading.hasPrefix("~/"))
+      ? strippedLeading : noNewlines
     let prefix: String
     let fragment: String
     if let slash = input.lastIndex(of: "/") {

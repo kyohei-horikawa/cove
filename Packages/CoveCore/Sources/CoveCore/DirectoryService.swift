@@ -9,6 +9,7 @@ public actor DirectoryService: DirectoryListing, FileSearching {
         .isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey,
         .creationDateKey,
       ]
+      let normalizedFolder = URL(fileURLWithPath: folder.standardizedFileURL.path)
       let urls = try FileManager.default.contentsOfDirectory(
         at: folder, includingPropertiesForKeys: keys,
         options: includingHidden ? [] : [.skipsHiddenFiles])
@@ -16,7 +17,8 @@ public actor DirectoryService: DirectoryListing, FileSearching {
       result.reserveCapacity(urls.count)
       for url in urls {
         try Task.checkCancellation()
-        do { result.append(try FileEntry(url: url)) } catch let error as CocoaError
+        let displayURL = normalizedFolder.appendingPathComponent(url.lastPathComponent)
+        do { result.append(try FileEntry(url: url, displayURL: displayURL)) } catch let error as CocoaError
           where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile
             || error.code == .fileReadNoPermission
         { continue } catch let error as NSError

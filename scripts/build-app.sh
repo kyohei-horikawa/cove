@@ -10,6 +10,8 @@ swift build -c "$configuration"
 bin_path="$(swift build -c "$configuration" --show-bin-path)"
 app_path="$PWD/build/Cove.app"
 mkdir -p "$app_path/Contents/MacOS" "$app_path/Contents/Resources"
+rm -f "$app_path/Contents/MacOS/Cove" "$app_path/Contents/MacOS/cove-files"
+rm -rf "$app_path/Contents/Resources/Cove_Cove.bundle"
 cp "$bin_path/Cove" "$app_path/Contents/MacOS/Cove"
 cp "$bin_path/cove-files" "$app_path/Contents/MacOS/cove-files"
 ditto "$bin_path/Cove_Cove.bundle" "$app_path/Contents/Resources/Cove_Cove.bundle"
@@ -31,12 +33,20 @@ cat > "$app_path/Contents/Info.plist" <<'PLIST'
 <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>NSHighResolutionCapable</key><true/>
-<key>CFBundleDocumentTypes</key><array><dict>
+<key>CFBundleDocumentTypes</key><array>
+<dict>
 <key>CFBundleTypeName</key><string>Folders</string>
 <key>CFBundleTypeRole</key><string>Viewer</string>
 <key>LSHandlerRank</key><string>Alternate</string>
 <key>LSItemContentTypes</key><array><string>public.folder</string><string>public.directory</string></array>
-</dict></array>
+</dict>
+<dict>
+<key>CFBundleTypeName</key><string>All Items</string>
+<key>CFBundleTypeRole</key><string>Viewer</string>
+<key>LSHandlerRank</key><string>None</string>
+<key>LSItemContentTypes</key><array><string>public.item</string></array>
+</dict>
+</array>
 <key>CFBundleDevelopmentRegion</key><string>ja</string>
 <key>CFBundleLocalizations</key><array><string>ja</string><string>en</string></array>
 <key>NSHumanReadableCopyright</key><string>Cove — Personal file manager</string>

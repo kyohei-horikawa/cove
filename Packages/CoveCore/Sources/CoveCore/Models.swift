@@ -14,13 +14,17 @@ public struct FileEntry: Identifiable, Hashable, Codable, Sendable {
     isSymbolicLink ? "リンク" : isDirectory ? "フォルダ" : fileExtension.uppercased()
   }
   public init(url: URL) throws {
+    try self.init(url: url, displayURL: url)
+  }
+  init(url: URL, displayURL: URL) throws {
     let v = try url.resourceValues(forKeys: [
       .isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey,
       .creationDateKey,
     ])
-    self.url = URL(fileURLWithPath: url.path)
-    name = url.lastPathComponent
-    fileExtension = url.pathExtension.lowercased()
+    let normalized = URL(fileURLWithPath: displayURL.standardizedFileURL.path)
+    self.url = normalized
+    name = normalized.lastPathComponent
+    fileExtension = normalized.pathExtension.lowercased()
     isSymbolicLink = v.isSymbolicLink ?? false
     isDirectory = (v.isDirectory ?? false) && !isSymbolicLink
     size = (isDirectory || isSymbolicLink) ? 0 : Int64(v.fileSize ?? 0)
