@@ -48,6 +48,7 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     var isRecent = false
     var isTrash = false
     var isEjectableVolume = false
+    var volumeCapacity: (used: String, total: String)?
     var offersPresetAddition = false
     var preset: PanePreset?
     var offersTagHeader = false
@@ -64,6 +65,7 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     let format: String?
     let totalBytes: Int64?
     let availableBytes: Int64?
+    let usedBytes: Int64?
     let isEjectable: Bool
   }
   private var cachedVolumes: [CachedVolume] = []
@@ -146,13 +148,16 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
           let values = try? volume.resourceValues(forKeys: Set(keys))
           let total = values?.volumeTotalCapacity.map(Int64.init)
           let rawAvail = values?.volumeAvailableCapacity.map(Int64.init)
-          let avail: Int64?
+          var available: Int64?
+          var used: Int64?
           if let total, let rawAvail {
-            avail = VolumeInfo.computeCapacities(
+            let capacities = VolumeInfo.computeCapacities(
               total: total, rawAvailable: rawAvail,
-              importantAvailable: values?.volumeAvailableCapacityForImportantUsage).available
-          } else {
-            avail = nil
+              importantAvailable: values?.volumeAvailableCapacityForImportantUsage)
+            available = capacities.available
+            if total > 0, (0...total).contains(rawAvail) {
+              used = capacities.used
+            }
           }
           let ejectable = VolumeInfo.canEject(
             mountURL: volume,
@@ -175,7 +180,8 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
             url: volume,
             format: values?.volumeLocalizedFormatDescription,
             totalBytes: total,
-            availableBytes: avail,
+            availableBytes: available,
+            usedBytes: symbol == "externaldrive" && ejectable ? used : nil,
             isEjectable: ejectable)
         }
       }.value
@@ -224,11 +230,19 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
       if let avail = volume.availableBytes, let total = volume.totalBytes {
         tipLines.append(L("空き: %@ / %@", GetInfoModel.formatCompactBytes(avail), GetInfoModel.formatCompactBytes(total)))
       }
+      var capacity: (used: String, total: String)?
+      if let used = volume.usedBytes, let total = volume.totalBytes {
+        let usedText = GetInfoModel.formatCompactBytes(used)
+        let totalText = GetInfoModel.formatCompactBytes(total)
+        capacity = (usedText, totalText)
+        tipLines.append(L("使用済み %@、総容量 %@", usedText, totalText))
+      }
       tipLines.append(volume.url.path)
       rows.append(Row(
         title: volume.title, symbol: volume.symbol, url: volume.url,
         customToolTip: tipLines.joined(separator: "\n"),
-        isEjectableVolume: volume.isEjectable))
+        isEjectableVolume: volume.isEjectable,
+        volumeCapacity: capacity))
     }
     if !StateStore.shared.state.recent.isEmpty {
       rows.append(Row(title: L("最近のフォルダ"), symbol: "", url: nil, isRecent: true))
@@ -369,8 +383,6 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     text.font = .systemFont(ofSize: 13)
     text.lineBreakMode = .byTruncatingMiddle
     text.translatesAutoresizingMaskIntoConstraints = false
-    cell.addSubview(icon)
-    cell.addSubview(text)
     cell.imageView = icon
     cell.textField = text
     var textTrailing = cell.trailingAnchor
@@ -421,14 +433,37 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
       ])
       textTrailing = eject.leadingAnchor
     }
+    let content: NSView
+    let contentLeading: NSLayoutConstraint
+    if let capacity = data.volumeCapacity {
+      let label = NSTextField(labelWithString: "\(capacity.used) / \(capacity.total)")
+      label.font = .systemFont(ofSize: 10)
+      label.textColor = .secondaryLabelColor
+      label.setAccessibilityElement(false)
+      text.setAccessibilityLabel(L("%@、使用済み %@、総容量 %@", data.title, capacity.used, capacity.total))
+      cell.capacityLabel = label
+      content = SidebarVolumeContent(icon: icon, title: text, capacity: label)
+      contentLeading = content.leadingAnchor.constraint(equalTo: cell.leadingAnchor)
+    } else {
+      cell.addSubview(icon)
+      NSLayoutConstraint.activate([
+        icon.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 6),
+        icon.widthAnchor.constraint(equalToConstant: 16),
+        icon.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+      ])
+      content = text
+      contentLeading = text.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 8)
+    }
+    content.translatesAutoresizingMaskIntoConstraints = false
+    cell.addSubview(content, positioned: .below, relativeTo: cell.accessoryButton)
     NSLayoutConstraint.activate([
-      icon.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 6),
-      icon.widthAnchor.constraint(equalToConstant: 16),
-      icon.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-      text.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 8),
-      text.trailingAnchor.constraint(equalTo: textTrailing, constant: -4),
-      text.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+      contentLeading,
+      content.trailingAnchor.constraint(equalTo: textTrailing, constant: -4),
+      content.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
     ])
+    if data.volumeCapacity != nil {
+      content.heightAnchor.constraint(equalTo: cell.heightAnchor).isActive = true
+    }
     return cell
   }
   private func makePresetCell(_ preset: PanePreset) -> NSView {
@@ -1040,8 +1075,49 @@ extension SidebarController: NSMenuDelegate {
   }
 }
 
+@MainActor private final class SidebarVolumeContent: NSView {
+  private let icon: NSImageView
+  private let title: NSTextField
+  private let capacity: NSTextField
+
+  init(icon: NSImageView, title: NSTextField, capacity: NSTextField) {
+    self.icon = icon
+    self.title = title
+    self.capacity = capacity
+    super.init(frame: .zero)
+    addSubview(icon)
+    addSubview(title)
+    addSubview(capacity)
+  }
+
+  required init?(coder: NSCoder) { nil }
+
+  override func layout() {
+    super.layout()
+    let titleSize = title.intrinsicContentSize
+    let capacitySize = capacity.intrinsicContentSize
+    let titleInset: CGFloat = 30
+    let spacing: CGFloat = 6
+    let titleWidth = max(0, bounds.width - titleInset)
+    let inline = titleWidth >= titleSize.width + spacing + capacitySize.width
+    let stacked = !inline && bounds.width >= capacitySize.width
+      && bounds.height >= titleSize.height + capacitySize.height
+    let titleY = stacked ? (bounds.height - titleSize.height + capacitySize.height) / 2
+                         : (bounds.height - titleSize.height) / 2
+    let iconY = titleY + (titleSize.height - 16) / 2
+    icon.frame = NSRect(x: 6, y: iconY, width: 16, height: 16)
+    title.frame = NSRect(x: titleInset, y: titleY, width: min(titleWidth, titleSize.width), height: titleSize.height)
+    capacity.isHidden = !inline && !stacked
+    capacity.frame = NSRect(
+      x: inline ? title.frame.maxX + spacing : min(6, max(0, bounds.width - capacitySize.width)),
+      y: inline ? (bounds.height - capacitySize.height) / 2 : titleY - capacitySize.height,
+      width: capacitySize.width, height: capacitySize.height)
+  }
+}
+
 @MainActor private final class SidebarCellView: NSTableCellView {
   weak var secondaryLabel: NSTextField?
+  weak var capacityLabel: NSTextField?
   weak var accessoryButton: NSButton?
   override var backgroundStyle: NSView.BackgroundStyle {
     didSet {
@@ -1049,6 +1125,8 @@ extension SidebarController: NSMenuDelegate {
       imageView?.contentTintColor = emphasized ? .alternateSelectedControlTextColor : .controlAccentColor
       secondaryLabel?.textColor = emphasized
         ? NSColor.alternateSelectedControlTextColor.withAlphaComponent(0.85) : .tertiaryLabelColor
+      capacityLabel?.textColor = emphasized
+        ? NSColor.alternateSelectedControlTextColor.withAlphaComponent(0.85) : .secondaryLabelColor
       accessoryButton?.contentTintColor = emphasized ? .alternateSelectedControlTextColor : .secondaryLabelColor
     }
   }

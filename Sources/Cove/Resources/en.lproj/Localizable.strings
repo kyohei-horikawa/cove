@@ -448,6 +448,8 @@
 "使用状況" = "Storage";
 "%@%% 使用中" = "%@%% used";
 "使用済み: %@" = "Used: %@";
+"使用済み %@、総容量 %@" = "Used: %@, total capacity: %@";
+"%@、使用済み %@、総容量 %@" = "%@, used: %@, total capacity: %@";
 "空き: %@" = "Available: %@";
 "空き: %@ / %@" = "Available: %@ / %@";
 "マウント先" = "Mount Point";
