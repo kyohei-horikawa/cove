@@ -291,7 +291,6 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   let activity = NSProgressIndicator()
   let tabBar = NSStackView()
   let header = PaneHeaderView()
-  let paneLabel = NSTextField(labelWithString: "")
   let location = NSView()
   let tabScroll = NSScrollView()
   private var isActive = false
@@ -348,9 +347,8 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     tabScroll.autohidesScrollers = true
     tabScroll.borderType = .noBorder
     tabScroll.documentView = tabBar
-    paneLabel.stringValue = L("ペイン %@", String(number))
-    paneLabel.font = .systemFont(ofSize: 11, weight: .medium)
-    paneLabel.setContentHuggingPriority(.required, for: .horizontal)
+    tabScroll.setContentHuggingPriority(.init(1), for: .horizontal)
+    header.setAccessibilityLabel(L("ペイン %@", String(number)))
     let addTab = symbolButton("plus", L("新規タブ ⌘T"), target: self, action: #selector(newTab))
     let tabMenu = symbolButton("chevron.down", L("タブの一覧"), target: self, action: #selector(showTabMenu(_:)))
     viewModeControl.segmentCount = 2
@@ -361,10 +359,11 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     viewModeControl.setToolTip(L("リスト表示 ⌥⌘1"), forSegment: 0)
     viewModeControl.setToolTip(L("タイル表示 ⌥⌘2"), forSegment: 1)
     viewModeControl.setAccessibilityLabel(L("表示形式 ペイン%@", String(number)))
+    viewModeControl.setContentHuggingPriority(.required, for: .horizontal)
     viewModeControl.target = self
     viewModeControl.action = #selector(changeViewMode(_:))
     viewModeControl.selectedSegment = viewMode == .list ? 0 : 1
-    let tabsRow = horizontal([paneLabel, tabScroll, viewModeControl, addTab, tabMenu], spacing: 8)
+    let tabsRow = horizontal([tabScroll, viewModeControl, addTab, tabMenu], spacing: 8)
     tabsRow.translatesAutoresizingMaskIntoConstraints = false
     backButton = symbolButton("chevron.left", L("戻る ⌘["), target: self, action: #selector(back))
     forwardButton = symbolButton("chevron.right", L("進む ⌘]"), target: self, action: #selector(forward))
@@ -1341,9 +1340,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   func setActive(_ active: Bool) {
     isActive = active
     header.active = active
-    paneLabel.font = .systemFont(ofSize: 11, weight: active ? .semibold : .regular)
-    paneLabel.textColor = active ? .controlAccentColor : .secondaryLabelColor
-    paneLabel.setAccessibilityValue(active ? L("アクティブ") : L("非アクティブ"))
+    header.setAccessibilityValue(active ? L("アクティブ") : L("非アクティブ"))
     for tab in tabBar.arrangedSubviews.compactMap({ $0 as? BrowserTabView }) {
       tab.paneActive = active
     }
