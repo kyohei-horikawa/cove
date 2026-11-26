@@ -38,7 +38,9 @@ import Carbon
     }
     let args = CommandLine.arguments
     let initial: URL? = args.firstIndex(of: "--folder").flatMap {
-      args.indices.contains($0 + 1) ? URL(fileURLWithPath: args[$0 + 1]) : nil
+      guard args.indices.contains($0 + 1) else { return nil }
+      let expanded = NSString(string: args[$0 + 1]).expandingTildeInPath
+      return URL(fileURLWithPath: expanded).standardizedFileURL
     }
     browser = BrowserWindowController(initial: nil)
     makeMenu()
@@ -51,8 +53,10 @@ import Carbon
   }
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
   {
-    browser.showWindow(nil)
-    browser.window?.makeFirstResponder(browser.activePane.fileView)
+    if !flag || browser.window?.isVisible != true {
+      browser.showWindow(nil)
+      browser.window?.makeFirstResponder(browser.activePane.fileView)
+    }
     return true
   }
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

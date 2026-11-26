@@ -172,7 +172,9 @@ enum PaletteMatcher {
   @objc private func executeSelected() {
     guard matches.indices.contains(table.selectedRow) else { NSSound.beep(); return }
     let entry = matches[table.selectedRow]
+    let parentWindow = window?.parent
     close()
+    parentWindow?.makeKey()
     DispatchQueue.main.async { entry.run() }
   }
   func numberOfRows(in tableView: NSTableView) -> Int { matches.count }

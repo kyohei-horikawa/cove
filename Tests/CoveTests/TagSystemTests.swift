@@ -122,6 +122,20 @@ struct TagSystemTests {
   pane.handleTagsChanged()
   #expect(!pane.tabs[0].isTag)
   #expect(pane.tabs[0].url.path == root.standardizedFileURL.path)
+
+  // Closing and restoring a tag tab restores the tag itself, and tag mode disables paste & copyFolderPath.
+  let keepTag = try TagStore.shared.createTag(name: "保存", color: .blue)
+  pane.openTagInNewTab(keepTag.id)
+  #expect(pane.isShowingTag)
+  #expect(pane.table.canPaste?() == false)
+  #expect(pane.grid.canPaste?() == false)
+  let copyFolderItem = NSMenuItem(title: "Copy Folder", action: #selector(PaneController.copyFolderPath), keyEquivalent: "")
+  #expect(!pane.validateMenuItem(copyFolderItem))
+
+  pane.closeTab()
+  #expect(pane.closedTabs.last == .tag(keepTag.id))
+  pane.restoreTab()
+  #expect(pane.activeTagID == keepTag.id)
 }
 
 @Test @MainActor func inspectorModelUpdatesTagCatalogAndSelectionStatesAndExpansionFlag() throws {

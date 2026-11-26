@@ -43,6 +43,7 @@ import CoveCore
   }
   override func menu(for event: NSEvent) -> NSMenu? {
     activate?()
+    window?.makeFirstResponder(self)
     guard let path = indexPathForItem(at: convert(event.locationInWindow, from: nil)) else {
       selectionIndexPaths = []
       selectionChanged?()
@@ -130,6 +131,9 @@ import CoveCore
     return result.accepts ? .copy : []
   }
   override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+    setDropHighlight(nil)
+  }
+  override func draggingEnded(_ sender: any NSDraggingInfo) {
     setDropHighlight(nil)
   }
   override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {

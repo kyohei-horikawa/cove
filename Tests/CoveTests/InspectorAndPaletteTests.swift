@@ -36,6 +36,17 @@ import Testing
   }
   #expect(model.symlinkTarget == "/tmp/example-target")
   #expect(!model.showsPhotoMetadata)
+
+  // Updating with identical entries preserves resolved symlinkTarget instead of clearing & reloading.
+  model.update([entries[3]])
+  #expect(model.symlinkTarget == "/tmp/example-target")
+
+  // clear() resets all selection fields so re-expanding a collapsed inspector never shows stale data.
+  model.clear()
+  #expect(model.entry == nil)
+  #expect(model.entries.isEmpty)
+  #expect(model.selectionCount == 0)
+  #expect(model.symlinkTarget == nil)
 }
 
 @Test func paletteMatcherRanksTitleMatchesAboveKeywordAndPathMatches() {
@@ -76,6 +87,12 @@ import Testing
   #expect(lines[1].contains("⋯ [begin:create-folder]"))
   let raw = BrowserWindowController.formatHistoryText(jsonl, rawMode: true)
   #expect(raw.split(separator: "\n").first?.contains("done:rename") == true)
+
+  // Raw JSONL mode caps huge logs at 1000 lines with a summary header.
+  let huge = (0..<1205).map { "{\"n\":\($0)}" }.joined(separator: "\n")
+  let cappedRaw = BrowserWindowController.formatHistoryText(huge, rawMode: true)
+  #expect(cappedRaw.split(separator: "\n").count == 1001)
+  #expect(cappedRaw.contains("1,000"))
 }
 
 @Test @MainActor func leadingGridLayoutPacksRowsFromLeadingEdgeWithFixedSpacing() throws {

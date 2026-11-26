@@ -72,9 +72,11 @@ extension AppDelegate {
     StateStore.shared.state.language = raw
     StateStore.shared.save()
     let previous = browser!
+    previous.statisticsTask?.cancel()
     previous.panes.forEach { $0.teardown() }
     previous.palette?.close()
     previous.historyWindow?.close()
+    previous.hideQuickLookIfVisible()
     previous.window?.close()
     browser = BrowserWindowController(initial: nil, operations: previous.operations)
     browser.canUndo = previous.canUndo
@@ -82,6 +84,7 @@ extension AppDelegate {
     for (old, pane) in zip(previous.panes, browser.panes) {
       pane.restoreSession(from: old)
     }
+    browser.activate(browser.activePane)
     makeMenu()
     browser.showWindow(nil)
     browser.window?.makeFirstResponder(browser.activePane.fileView)

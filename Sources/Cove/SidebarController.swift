@@ -52,6 +52,13 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
   weak var owner: BrowserWindowController?
   let table: NSTableView = SidebarTable()
   var rows: [Row] = []
+  private struct CachedVolume: Sendable {
+    let title: String
+    let symbol: String
+    let url: URL
+  }
+  private var cachedVolumes: [CachedVolume] = []
+  private var volumeRefreshTask: Task<Void, Never>?
   override func loadView() {
     let effect = NSVisualEffectView()
     effect.material = .sidebar
@@ -72,7 +79,7 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     table.dataSource = self
     table.delegate = self
     table.target = self
-    table.action = #selector(go)
+    table.action = #selector(rowClicked)
     (table as? SidebarTable)?.openSelected = { [weak self] in self?.go() }
     (table as? SidebarTable)?.adjustSelectedTagExpansion = { [weak self] expand in
       guard let self else { return false }
@@ -110,8 +117,32 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
       scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -8),
     ])
     refresh()
+    refreshVolumes()
   }
-  func refresh() {
+  func refreshVolumes() {
+    volumeRefreshTask?.cancel()
+    volumeRefreshTask = Task { [weak self] in
+      let volumes = await Task.detached(priority: .utility) { () -> [CachedVolume] in
+        let urls = FileManager.default.mountedVolumeURLs(
+          includingResourceValuesForKeys: [.volumeNameKey, .volumeIsInternalKey],
+          options: [.skipHiddenVolumes]) ?? []
+        return urls.map { volume in
+          let values = try? volume.resourceValues(forKeys: [.volumeNameKey, .volumeIsInternalKey])
+          return CachedVolume(
+            title: values?.volumeName ?? volume.lastPathComponent,
+            symbol: values?.volumeIsInternal == false ? "externaldrive" : "internaldrive",
+            url: volume)
+        }
+      }.value
+      guard let self, !Task.isCancelled else { return }
+      cachedVolumes = volumes
+      refresh()
+    }
+  }
+  func refresh(preserveKeyboardSelection: Bool = false) {
+    let sidebarFocused = view.window?.firstResponder === table
+    let previousSelectedRow: Row? = (preserveKeyboardSelection || sidebarFocused) && rows.indices.contains(table.selectedRow)
+      ? rows[table.selectedRow] : nil
     let home = FileManager.default.homeDirectoryForCurrentUser
     rows = [
       Row(title: L("よく使う項目"), symbol: "", url: nil), Row(title: L("ホーム"), symbol: "house", url: home),
@@ -133,16 +164,8 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
       rows.append(Row(title: tagRow.tag.name, symbol: "", url: nil, tagRow: tagRow))
     }
     rows.append(Row(title: L("場所"), symbol: "", url: nil))
-    for volume in FileManager.default.mountedVolumeURLs(
-      includingResourceValuesForKeys: [.volumeNameKey, .volumeIsInternalKey],
-      options: [.skipHiddenVolumes]) ?? []
-    {
-      let values = try? volume.resourceValues(forKeys: [.volumeNameKey, .volumeIsInternalKey])
-      rows.append(
-        Row(
-          title: values?.volumeName ?? volume.lastPathComponent,
-          symbol: values?.volumeIsInternal == false ? "externaldrive" : "internaldrive", url: volume
-        ))
+    for volume in cachedVolumes {
+      rows.append(Row(title: volume.title, symbol: volume.symbol, url: volume.url))
     }
     if !StateStore.shared.state.recent.isEmpty {
       rows.append(Row(title: L("最近のフォルダ"), symbol: "", url: nil, isRecent: true))
@@ -155,6 +178,18 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
       }
     }
     table.reloadData()
+    if let prev = previousSelectedRow {
+      if let tagID = prev.tagRow?.tag.id,
+         let idx = rows.firstIndex(where: { $0.tagRow?.tag.id == tagID }) {
+        table.selectRowIndexes(IndexSet(integer: idx), byExtendingSelection: false)
+        return
+      }
+      if let urlPath = prev.url?.standardizedFileURL.path,
+         let idx = rows.firstIndex(where: { $0.url?.standardizedFileURL.path == urlPath }) {
+        table.selectRowIndexes(IndexSet(integer: idx), byExtendingSelection: false)
+        return
+      }
+    }
     if let pane = owner?.activePane {
       selectTarget(pane.target)
     }
@@ -335,9 +370,17 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     cell.setAccessibilityLabel("\(fullPath), \(tagRow.itemCount)")
     return cell
   }
+  @objc private func rowClicked() {
+    let i = table.clickedRow
+    guard rows.indices.contains(i), !rows[i].isGroup else { return }
+    openRow(at: i)
+  }
   @objc func go() {
     let i = table.selectedRow
-    guard rows.indices.contains(i) else { return }
+    guard rows.indices.contains(i), !rows[i].isGroup else { return }
+    openRow(at: i)
+  }
+  private func openRow(at i: Int) {
     if let url = rows[i].url {
       owner?.activePane.navigate(url)
       if let pane = owner?.activePane { owner?.window?.makeFirstResponder(pane.fileView) }

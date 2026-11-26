@@ -102,14 +102,24 @@ import UniformTypeIdentifiers
     task?.cancel()
     ThumbnailPipeline.shared.cancel(previewRequest)
     previewRequest = nil
+    entries = []
+    entry = nil
+    selectionCount = 0
     preview = nil
     previewLoading = false
     metadata = nil
     error = nil
+    fixedOpenWithAppName = nil
     symlinkTarget = nil
+    assignedTags = []
+    tagSelectionStates = [:]
     loading = false
   }
   func update(_ entries: [FileEntry]) {
+    if !entries.isEmpty, entries == self.entries, entry != nil {
+      refresh()
+      return
+    }
     clear()
     self.entries = entries
     selectionCount = entries.count

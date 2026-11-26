@@ -5,7 +5,8 @@ import SwiftUI
 
 @MainActor
 final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate,
-  NSMenuItemValidation, NSToolbarItemValidation, @preconcurrency QLPreviewPanelDataSource
+  NSMenuItemValidation, NSToolbarItemValidation, @preconcurrency QLPreviewPanelDataSource,
+  @preconcurrency QLPreviewPanelDelegate
 {
   let sidebar = SidebarController()
   let paneSplit = NSSplitViewController()
@@ -32,9 +33,14 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   var favoriteValidationCount = 0
   var operationTask: Task<Void, Never>?
   var statisticsTask: Task<Void, Never>?
+  var historyTask: Task<Void, Never>?
+  var statisticsRunning = false
   var previewURLs: [URL] = []
   nonisolated(unsafe) var volumeObservers: [NSObjectProtocol] = []
   nonisolated(unsafe) var tagObserver: NSObjectProtocol?
+  nonisolated(unsafe) var splitObserver: NSObjectProtocol?
+  private var lastSidebarCollapsed = false
+  private var lastInspectorCollapsed = false
   lazy var fileTagMenuDelegate = TagAssignmentMenuDelegate(owner: self)
   var historyWindow: NSWindow?
   private var historyRawText = ""
@@ -102,7 +108,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     }
     paneSplit.splitViewItems[1].isCollapsed = !dualPane
     let center = NSSplitViewItem(viewController: paneSplit)
-    center.minimumThickness = dualPane && paneSplit.splitView.isVertical ? 650 : 330
+    center.minimumThickness = dualPane && paneSplit.splitView.isVertical ? 596 : 330
     center.holdingPriority = .defaultLow
     rootSplit.addSplitViewItem(center)
     inspectorModel.onCopied = { [weak self] _ in self?.status(L("コピーしました")) }
@@ -177,6 +183,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     applyPaneLayout()
     rootSplit.splitViewItems[0].isCollapsed = !(store.state.sidebarVisible ?? true)
     inspectorItem.isCollapsed = !store.state.inspectorVisible
+    lastSidebarCollapsed = rootSplit.splitViewItems[0].isCollapsed
+    lastInspectorCollapsed = inspectorItem.isCollapsed
     let savedActive = store.state.activePane ?? 0
     activate(panes[layout.visibleIndices.contains(savedActive) ? savedActive : 0])
     for name in [
@@ -187,8 +195,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
         NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main)
         { [weak self] _ in
           Task { @MainActor in
-            self?.sidebar.refresh()
-            self?.panes.forEach { $0.reload() }
+            guard let self else { return }
+            self.sidebar.refreshVolumes()
+            for index in self.layout.visibleIndices {
+              self.panes[index].reload(background: true)
+            }
           }
         })
     }
@@ -198,12 +209,22 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       let expansionOnly = (note.userInfo?[TagStore.expansionOnlyKey] as? Bool) == true
       Task { @MainActor [weak self] in
         guard let self else { return }
-        self.sidebar.refresh()
+        self.sidebar.refresh(preserveKeyboardSelection: expansionOnly)
         guard !expansionOnly else { return }
-        for pane in self.panes where pane.isViewLoaded { pane.handleTagsChanged() }
+        let visible = Set(self.layout.visibleIndices)
+        for (idx, pane) in self.panes.enumerated() where pane.isViewLoaded {
+          pane.handleTagsChanged(isVisible: visible.contains(idx))
+        }
         self.inspectorModel.refresh()
         self.window?.title = "Cove — " + self.activePane.tabDisplayTitle
         self.updateToolbar()
+      }
+    }
+    splitObserver = NotificationCenter.default.addObserver(
+      forName: NSSplitView.didResizeSubviewsNotification, object: rootSplit.splitView, queue: .main
+    ) { [weak self] _ in
+      Task { @MainActor [weak self] in
+        self?.handleRootSplitResize()
       }
     }
     initializing = false
@@ -216,9 +237,25 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     if let tagObserver {
       NotificationCenter.default.removeObserver(tagObserver)
     }
+    if let splitObserver {
+      NotificationCenter.default.removeObserver(splitObserver)
+    }
+  }
+  private func handleRootSplitResize() {
+    guard !initializing, !restoringWorkspace, inspectorItem != nil,
+          rootSplit.splitViewItems.count > 0 else { return }
+    let sidebarCollapsed = rootSplit.splitViewItems[0].isCollapsed
+    let inspectorCollapsed = inspectorItem.isCollapsed
+    guard sidebarCollapsed != lastSidebarCollapsed || inspectorCollapsed != lastInspectorCollapsed else { return }
+    let inspectorChanged = inspectorCollapsed != lastInspectorCollapsed
+    lastSidebarCollapsed = sidebarCollapsed
+    lastInspectorCollapsed = inspectorCollapsed
+    if inspectorChanged { updateInspector() }
+    saveState()
   }
   func activate(_ pane: PaneController) {
-    if let i = panes.firstIndex(where: { $0 === pane }) { activeIndex = i }
+    guard let i = panes.firstIndex(where: { $0 === pane }), layout.visibleIndices.contains(i) else { return }
+    activeIndex = i
     for p in panes { p.setActive(p === pane) }
     sidebar.selectTarget(pane.target)
     window?.title = "Cove — " + pane.tabDisplayTitle
@@ -265,7 +302,17 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     store.save()
     updateToolbar()
   }
-  func windowWillClose(_ notification: Notification) { saveState() }
+  func windowWillClose(_ notification: Notification) {
+    statisticsTask?.cancel()
+    historyTask?.cancel()
+    hideQuickLookIfVisible()
+    saveState()
+  }
+  func hideQuickLookIfVisible() {
+    if QLPreviewPanel.sharedPreviewPanelExists(), let panel = QLPreviewPanel.shared(), panel.isVisible {
+      panel.orderOut(nil)
+    }
+  }
   func windowShouldClose(_ sender: NSWindow) -> Bool {
     if busy {
       status(L("ファイル操作完了後にウィンドウを閉じてください"))
@@ -283,7 +330,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   }
   private func scheduleStatusDismiss() {
     statusDismissTask?.cancel()
-    guard !busy else { return }
+    guard !busy && !statisticsRunning else { return }
     statusDismissTask = Task { [weak self] in
       do { try await Task.sleep(for: .seconds(3)) } catch { return }
       guard !Task.isCancelled else { return }
@@ -354,7 +401,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       operationSpinner.stopAnimation(nil)
       operationSpinner.isHidden = true
       scheduleStatusDismiss()
-      for pane in panes {
+      for index in layout.visibleIndices {
+        let pane = panes[index]
         if !revealed.isEmpty {
           if let tagID = pane.activeTagID {
             let tagPaths = Set(TagStore.shared.paths(matching: tagID))
@@ -449,7 +497,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     trashSelection(requiresConfirmation: true)
   }
   @objc func trashSelectedImmediately(_ sender: Any?) {
-    guard window?.firstResponder === activePane.fileView else { return }
+    guard window?.isKeyWindow == true, window?.firstResponder === activePane.fileView else { return }
     trashSelection(requiresConfirmation: false)
   }
   private func trashSelection(requiresConfirmation: Bool) {
@@ -509,6 +557,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   @objc func copyFiles(_ sender: Any?) { activePane.copyToPasteboard() }
   @objc func copyPaths(_ sender: Any?) {
     let selected = activePane.selection.map { $0.url.path }
+    guard !selected.isEmpty || !activePane.isShowingTag else { return }
     let text = selected.isEmpty ? activePane.url.path : selected.joined(separator: "\n")
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(text, forType: .string)
@@ -656,6 +705,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   }
   @objc func newTab(_ sender: Any?) { activePane.newTab() }
   @objc func closeTab(_ sender: Any?) {
+    if let keyWindow = NSApp.keyWindow, keyWindow !== window {
+      keyWindow.performClose(sender)
+      return
+    }
     if activePane.tabs.count > 1 { activePane.closeTab() } else { window?.performClose(nil) }
   }
   @objc func restoreTab(_ sender: Any?) { activePane.restoreTab() }
@@ -685,10 +738,15 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     if value != .single { lastSplitLayout = value }
     layout = value
     applyPaneLayout(balance: true)
-    for index in layout.visibleIndices {
-      panes[index].reload(background: true)
+    let visible = Set(layout.visibleIndices)
+    for index in panes.indices {
+      if visible.contains(index) {
+        panes[index].reload(background: true)
+      } else if panes[index].isViewLoaded {
+        panes[index].stopMonitoring()
+      }
     }
-    if !layout.visibleIndices.contains(activeIndex) { activate(panes[activeIndex % layout.paneCount]) }
+    if !visible.contains(activeIndex) { activate(panes[activeIndex % layout.paneCount]) }
     window?.makeFirstResponder(activePane.fileView)
     saveState()
   }
@@ -698,8 +756,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     paneSplit.splitView.isVertical = layout != .rows
     paneSplit.splitViewItems[1].isCollapsed = !dualPane
     for group in paneGroups { group.splitViewItems[1].isCollapsed = layout != .grid }
-    for item in paneSplit.splitViewItems { item.minimumThickness = layout == .rows ? 180 : 320 }
-    rootSplit.splitViewItems[1].minimumThickness = layout.hasColumns ? 650 : 330
+    for item in paneSplit.splitViewItems { item.minimumThickness = layout == .rows ? 180 : 290 }
+    rootSplit.splitViewItems[1].minimumThickness = layout.hasColumns ? 596 : 330
     if let window {
       let screen = window.screen?.visibleFrame
       let minimumHeight: CGFloat = layout.hasRows ? max(500, min(680, screen?.height ?? 680)) : 500
@@ -726,6 +784,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   }
   @objc func toggleInspector(_ sender: Any?) {
     inspectorItem.isCollapsed.toggle()
+    lastInspectorCollapsed = inspectorItem.isCollapsed
     updateInspector()
     saveState()
   }
@@ -769,6 +828,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   }
   @objc func toggleSidebar(_ sender: Any?) {
     rootSplit.splitViewItems[0].isCollapsed.toggle()
+    lastSidebarCollapsed = rootSplit.splitViewItems[0].isCollapsed
     saveState()
   }
   @objc func addFavorite(_ sender: Any?) {
@@ -861,12 +921,14 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     guard !activePane.isShowingTag else { return }
     statisticsTask?.cancel()
     let folder = activePane.url
+    statisticsRunning = true
     status(L("フォルダ容量を計算中…"))
     statisticsTask = Task { [weak self] in
-      guard let self else { return }
+      let service = DirectoryService()
       do {
-        let stats = try await DirectoryService().statistics(at: folder)
-        guard !Task.isCancelled else { return }
+        let stats = try await service.statistics(at: folder)
+        guard let self, !Task.isCancelled else { return }
+        statisticsRunning = false
         let summary = Self.formatStatisticsSummary(stats)
         let alert = NSAlert()
         alert.messageText = (folder.lastPathComponent.isEmpty ? "/" : folder.lastPathComponent) + L(" の統計")
@@ -893,15 +955,32 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
         } else {
           status(L("集計完了"))
         }
-      } catch is CancellationError { return } catch {
-        if !Task.isCancelled { showError(error) }
+      } catch is CancellationError {
+        await MainActor.run { [weak self] in
+          self?.statisticsRunning = false
+          self?.scheduleStatusDismiss()
+        }
+        return
+      } catch {
+        guard let self, !Task.isCancelled else { return }
+        statisticsRunning = false
+        scheduleStatusDismiss()
+        showError(error)
       }
     }
   }
   static func formatHistoryText(_ raw: String, rawMode: Bool) -> String {
     let lines = raw.split(whereSeparator: \.isNewline).map(String.init)
     guard !lines.isEmpty else { return L("操作履歴はまだありません。") }
-    if rawMode { return lines.reversed().joined(separator: "\n") }
+    if rawMode {
+      let rawLimit = 1000
+      let recentRaw = Array(lines.suffix(rawLimit).reversed())
+      if lines.count > rawLimit {
+        let header = L("最新 %@ 件を表示（全 %@ 件）", rawLimit.formatted(), lines.count.formatted())
+        return ([header, ""] + recentRaw).joined(separator: "\n")
+      }
+      return recentRaw.joined(separator: "\n")
+    }
     let limit = 500
     let recent = Array(lines.suffix(limit).reversed())
     let iso = ISO8601DateFormatter()
@@ -939,12 +1018,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     historyTextView?.string = Self.formatHistoryText(historyRawText, rawMode: sender.selectedSegment == 1)
   }
   private func reloadHistoryWindow(bringToFront: Bool) {
+    historyTask?.cancel()
     let path = StateStore.shared.directory.appendingPathComponent("operations.jsonl")
-    Task { [weak self] in
+    historyTask = Task { [weak self] in
       let raw = await Task.detached(priority: .utility) {
         (try? String(contentsOf: path, encoding: .utf8)) ?? ""
       }.value
-      guard let self else { return }
+      guard let self, !Task.isCancelled else { return }
       historyRawText = raw
       if historyWindow == nil {
         let win = NSWindow(
@@ -1002,63 +1082,89 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   @objc func quickLook(_ sender: Any?) {
     if QLPreviewPanel.sharedPreviewPanelExists(), let panel = QLPreviewPanel.shared(), panel.isVisible {
       panel.orderOut(nil)
+      updateToolbar()
       return
     }
     previewURLs = activePane.selection.map(\.url)
     guard !previewURLs.isEmpty, let panel = QLPreviewPanel.shared() else { return }
     panel.updateController()
     panel.makeKeyAndOrderFront(nil)
+    panel.reloadData()
+    updateToolbar()
   }
   override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool { true }
   nonisolated override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {
     MainActor.assumeIsolated {
       panel.dataSource = self
+      panel.delegate = self
       panel.reloadData()
     }
   }
   nonisolated override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
-    MainActor.assumeIsolated { panel.dataSource = nil }
+    MainActor.assumeIsolated {
+      panel.dataSource = nil
+      panel.delegate = nil
+      updateToolbar()
+    }
   }
   func numberOfPreviewItems(in panel: QLPreviewPanel!) -> Int { previewURLs.count }
   func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> (any QLPreviewItem)! {
     previewURLs.indices.contains(index) ? previewURLs[index] as NSURL : nil
   }
+  func previewPanel(_ panel: QLPreviewPanel!, handle event: NSEvent!) -> Bool {
+    guard let event, event.type == .keyDown,
+          [123, 124, 125, 126].contains(event.keyCode) else { return false }
+    activePane.fileView.keyDown(with: event)
+    return true
+  }
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
     let a = item.action
-    let editingText = window?.firstResponder is NSTextView
+    let mainWindowKey = window?.isKeyWindow == true
+    let editingText = NSApp.keyWindow?.firstResponder is NSTextView
+    if a == #selector(closeTab(_:)) {
+      if let keyWindow = NSApp.keyWindow, keyWindow !== window {
+        return keyWindow.styleMask.contains(.closable)
+      }
+      return window?.isVisible == true
+    }
     if a == #selector(selectPane(_:)) {
       item.state = item.tag == activeIndex ? .on : .off
-      return layout.visibleIndices.contains(item.tag)
+      return mainWindowKey && layout.visibleIndices.contains(item.tag)
     }
-    if a == #selector(switchPane(_:)) { return dualPane }
-    if a == #selector(back(_:)) { return activePane.canGoBack }
-    if a == #selector(forward(_:)) { return activePane.canGoForward }
-    if a == #selector(parentFolder(_:)) { return !editingText && activePane.canGoUp }
-    if a == #selector(breadcrumbLeft(_:)) { return !editingText && activePane.canBreadcrumbLeft }
-    if a == #selector(breadcrumbRight(_:)) { return !editingText && activePane.canBreadcrumbRight }
-    if a == #selector(openSelected(_:)) { return !editingText && !activePane.selection.isEmpty }
+    if a == #selector(switchPane(_:)) { return mainWindowKey && dualPane }
+    if a == #selector(back(_:)) { return mainWindowKey && activePane.canGoBack }
+    if a == #selector(forward(_:)) { return mainWindowKey && activePane.canGoForward }
+    if a == #selector(focusPath(_:)) || a == #selector(focusSearch(_:)) { return mainWindowKey }
+    if a == #selector(parentFolder(_:)) { return mainWindowKey && !editingText && activePane.canGoUp }
+    if a == #selector(breadcrumbLeft(_:)) { return mainWindowKey && !editingText && activePane.canBreadcrumbLeft }
+    if a == #selector(breadcrumbRight(_:)) { return mainWindowKey && !editingText && activePane.canBreadcrumbRight }
+    if a == #selector(openSelected(_:)) { return mainWindowKey && !editingText && !activePane.selection.isEmpty }
     if a == #selector(quickLook(_:)) {
       let panelOpen = QLPreviewPanel.sharedPreviewPanelExists() && QLPreviewPanel.shared()?.isVisible == true
-      return !editingText && (!activePane.selection.isEmpty || panelOpen)
+      return !editingText && (panelOpen || (mainWindowKey && !activePane.selection.isEmpty))
     }
-    if a == #selector(restoreTab(_:)) { return !activePane.closedTabs.isEmpty }
+    if a == #selector(restoreTab(_:)) { return mainWindowKey && !activePane.closedTabs.isEmpty }
     if a == #selector(selectPreviousTab(_:)) || a == #selector(selectNextTab(_:)) {
-      return activePane.tabs.count > 1
+      return mainWindowKey && activePane.tabs.count > 1
     }
     if a == #selector(chooseFavoriteFolders(_:)) { return window?.attachedSheet == nil }
     if a == #selector(addFavorite(_:)) {
       item.state = !activePane.isShowingTag
         && StateStore.shared.state.favorites.contains(activePane.url.standardizedFileURL.path) ? .on : .off
-      return !activePane.isShowingTag
+      return mainWindowKey && !activePane.isShowingTag
     }
-    if a == #selector(newFolder(_:)) { return !busy && !activePane.isShowingTag }
-    if a == #selector(showStatistics(_:)) { return !activePane.isShowingTag }
-    if a == #selector(undo(_:)) || a == #selector(undoOperation(_:)) { return !busy && canUndo }
+    if a == #selector(newFolder(_:)) { return mainWindowKey && !busy && !activePane.isShowingTag }
+    if a == #selector(newTag(_:)) { return mainWindowKey }
+    if a == #selector(showStatistics(_:)) { return mainWindowKey && !activePane.isShowingTag }
+    if a == #selector(undo(_:)) || a == #selector(undoOperation(_:)) { return mainWindowKey && !busy && canUndo }
     if a == #selector(pasteFiles(_:)) || a == #selector(pasteAndMove(_:)) {
-      return !busy && !activePane.isShowingTag && hasPasteboardFileURLs
+      return mainWindowKey && !busy && !activePane.isShowingTag && hasPasteboardFileURLs
     }
     if a == #selector(trashSelectedImmediately(_:)) {
-      return !busy && !activePane.selection.isEmpty && window?.firstResponder === activePane.fileView
+      return mainWindowKey && !busy && !activePane.selection.isEmpty && window?.firstResponder === activePane.fileView
+    }
+    if a == #selector(copyPaths(_:)) {
+      return mainWindowKey && (!activePane.selection.isEmpty || !activePane.isShowingTag)
     }
     if a == #selector(toggleColumns(_:)) { item.state = layout.hasColumns ? .on : .off; return !busy }
     if a == #selector(toggleRows(_:)) { item.state = layout.hasRows ? .on : .off; return !busy }
@@ -1115,11 +1221,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
         item.title = a == #selector(copyToOther(_:)) ? L("ペイン%@へコピー", String(otherPane.number))
           : L("ペイン%@へ移動…", String(otherPane.number))
       }
-      return dualPane && otherPane?.isShowingTag == false && !activePane.selection.isEmpty
+      return mainWindowKey && dualPane && otherPane?.isShowingTag == false && !activePane.selection.isEmpty
     }
-    if a == #selector(renameSelected(_:)) { return activePane.selection.count == 1 }
+    if a == #selector(renameSelected(_:)) { return mainWindowKey && activePane.selection.count == 1 }
     if a == #selector(openSelectedWithApp(_:)) {
-      guard !activePane.selection.isEmpty, let path = item.representedObject as? String else { return false }
+      guard mainWindowKey, !activePane.selection.isEmpty, let path = item.representedObject as? String else { return false }
       return OpenWithHelper.appExists(at: path)
     }
     let selectionActions: [Selector] = [
@@ -1128,18 +1234,19 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       #selector(toggleTagOnSelection(_:)), #selector(createTagAndAssignToSelection(_:)),
       #selector(removeAllTagsFromSelection(_:)),
     ]
-    if let a, selectionActions.contains(a) { return !activePane.selection.isEmpty }
+    if let a, selectionActions.contains(a) { return mainWindowKey && !activePane.selection.isEmpty }
     return true
   }
   func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
     let id = item.itemIdentifier.rawValue
+    let panelOpen = QLPreviewPanel.sharedPreviewPanelExists() && QLPreviewPanel.shared()?.isVisible == true
     let enabled: Bool
     switch id {
     case "folder": enabled = !busy && !activePane.isShowingTag
     case "favorite": enabled = !activePane.isShowingTag
     case "panes", "rows": enabled = !busy
     case "transfer": enabled = !busy && dualPane && otherPane?.isShowingTag == false && !activePane.selection.isEmpty
-    case "preview": enabled = !activePane.selection.isEmpty
+    case "preview": enabled = !activePane.selection.isEmpty || panelOpen
     default: enabled = true
     }
     if let button = item.view as? ToolbarIconButton {

@@ -15,20 +15,20 @@ import Foundation
     mutating func run() async throws {
       let service = DirectoryService()
       let entries = try await service.entries(at: url(path), includingHidden: all)
-      emit(try await service.search(in: entries, query: search, regularExpression: regex))
+      try emit(try await service.search(in: entries, query: search, regularExpression: regex))
     }
   }
   struct Stats: AsyncParsableCommand {
     static let configuration = CommandConfiguration(abstract: "フォルダ容量・形式別統計（symlinkは追跡しない）")
     @Argument var path: String = "."
     mutating func run() async throws {
-      emit(try await DirectoryService().statistics(at: url(path)))
+      try emit(try await DirectoryService().statistics(at: url(path)))
     }
   }
   struct Metadata: AsyncParsableCommand {
     static let configuration = CommandConfiguration(abstract: "ImageIO EXIF（撮影日と作成日は区別）")
     @Argument var path: String
-    mutating func run() async throws { emit(try await MetadataService().metadata(at: url(path))) }
+    mutating func run() async throws { try emit(try await MetadataService().metadata(at: url(path))) }
   }
   struct Hash: AsyncParsableCommand {
     static let configuration = CommandConfiguration(abstract: "通常ファイルのSHA-256")
@@ -55,11 +55,9 @@ import Foundation
 private func url(_ path: String) -> URL {
   URL(fileURLWithPath: NSString(string: path).expandingTildeInPath).standardizedFileURL
 }
-private func emit<T: Encodable>(_ value: T) {
+private func emit<T: Encodable>(_ value: T) throws {
   let encoder = JSONEncoder()
   encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
   encoder.dateEncodingStrategy = .iso8601
-  do { print(String(decoding: try encoder.encode(value), as: UTF8.self)) } catch {
-    fputs("JSON encoding failed\n", stderr)
-  }
+  print(String(decoding: try encoder.encode(value), as: UTF8.self))
 }

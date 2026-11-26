@@ -12,7 +12,7 @@ UI改善: 2段のペインヘッダー、幅に応じた場所表示、⌘Lの�
 
 ## 安全性と機能制約
 - フォルダ/リンクの移動は未対応。コピーは内容manifestのSHA-256照合後に同一保存先volume上で非上書き公開。ディレクトリ/リンクもコピー可能で、リンクを再帰追跡しない。容量は論理file sizeで、APFS共有extent・圧縮・resource fork込みの物理占有量ではない。
-- コピー/移動は完全なfilesystem transactionではない。外部プロセスが同時に書き換えるファイルではraceを完全に排除できない。作業中ファイルの移動は避ける。manifestは通常data fork/リンク文字列/構造を検証し、ACL/xattr/resource fork一致までは検証しない。FileManagerは可能な属性をコピーするが、その同一性を保証しない。
+- コピー/移動は完全なfilesystem transactionではない。外部プロセスが同時に書き換えるファイルではraceを完全に排除できない。作業中ファイルの移動は避ける。manifestは通常data fork/リンク文字列/構造を検証し、ACL/xattr/resource fork一致までは検証しない。FileManagerは可能な属性をコピーするが、その同一性を保証しない。非上書きの原子的公開・リネーム・Undoには`renamex_np(..., RENAME_EXCL)`を使用するため、`VOL_CAP_INT_RENAME_EXCL`非対応ボリューム（exFAT／FAT32のSDカードや一部SMB／NFS等）では安全側として`CoveError.unsupported`で拒否する。
 - Undoは起動中のメモリ内だけ。コピーのUndoは意図的に未実装。移動をUndoすると元を復元するが、コピー先は保持する。Undoはinodeと非衝突を検査し、追加された内容を持つフォルダは削除しない。跨volumeのUndoは保守的に拒否する。case-insensitive volume上の大文字・小文字のみのリネームとUndoは同一inodeかつ別エントリ非存在を確認したうえで2段階の非上書きリネーム（`RENAME_EXCL`）で安全に実行する。
 - 複数ファイル操作は順次実行。途中失敗時はそれ以前の成功が残り、全体rollbackをしない。FileManager.copyItem実行途中のキャンセル/byte進捗は未対応。ログ書き込み失敗が操作後に発生した場合、実ファイルの結果を確認する。履歴windowはログ全体を読むため長期運用でローテーションが必要。
 - 状態復元はタブパス・選択タブ・隠し設定・表示形式・種類フィルター・密度・ソート・ペイン数・分割方向・サイドバー・情報panel・操作対象ペイン・ウィンドウframe。表示列は保存するが、列の順序・幅と分割比率は名前付きワークスペースに含めない。symlink先のフォルダをダブルクリックすると既定アプリで開く。アプリpackageも現時点でフォルダ扱いになる。

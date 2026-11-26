@@ -40,7 +40,7 @@ import Testing
 @Test @MainActor func unloadedPaneRestoreSessionKeepsViewLazyAndNavigationFlagsAccurate() {
   let saved = SavedPane(paths: ["/"], selectedTab: 0, showHidden: false)
   let oldPane = PaneController(number: 3, saved: saved, initial: URL(fileURLWithPath: "/"))
-  oldPane.closedTabs = [URL(fileURLWithPath: "/tmp")]
+  oldPane.closedTabs = [.folder(URL(fileURLWithPath: "/tmp"))]
   #expect(!oldPane.isViewLoaded)
   #expect(!oldPane.canGoUp)
   #expect(!oldPane.canGoBack)
@@ -50,7 +50,7 @@ import Testing
   newPane.restoreSession(from: oldPane)
   #expect(!newPane.isViewLoaded)
   #expect(newPane.url.path == "/")
-  #expect(newPane.closedTabs == [URL(fileURLWithPath: "/tmp")])
+  #expect(newPane.closedTabs == [.folder(URL(fileURLWithPath: "/tmp"))])
 }
 
 @Test @MainActor func thumbnailPipelineSupportsAllRawExtensionsAndKeyDistinguishesKind() throws {
@@ -147,7 +147,7 @@ import Testing
   pane.closeOtherTabs(keeping: 1)
   #expect(pane.tabs.count == 1)
   #expect(pane.tabs[0].url.path == "/usr")
-  #expect(pane.closedTabs.map(\.path) == ["/tmp", "/var"])
+  #expect(pane.closedTabs == [.folder(URL(fileURLWithPath: "/tmp")), .folder(URL(fileURLWithPath: "/var"))])
 }
 
 @Test @MainActor func nextAvailableFolderNameAvoidsCaseInsensitiveCollisions() {
@@ -300,4 +300,32 @@ import Testing
   window.makeFirstResponder(pane.fileView)
   #expect(pane.pathField.isHidden)
   #expect(!pane.breadcrumb.isHidden)
+
+  // Menu validation on BrowserWindowController blocks background destructive/navigation actions when not key window.
+  let browser = BrowserWindowController(
+    initial: root,
+    operations: FileOperations(journalURL: root.appendingPathComponent("ops.jsonl")))
+  browser.restoringWorkspace = true // Prevent any test write to user's live state.json.
+  defer {
+    browser.restoringWorkspace = true
+    browser.panes.forEach { $0.teardown() }
+    browser.window?.close()
+  }
+  #expect(browser.window?.isKeyWindow == false)
+  for selector in [
+    #selector(BrowserWindowController.trashSelectedImmediately(_:)),
+    #selector(BrowserWindowController.breadcrumbLeft(_:)),
+    #selector(BrowserWindowController.breadcrumbRight(_:)),
+    #selector(BrowserWindowController.parentFolder(_:)),
+    #selector(BrowserWindowController.duplicateSelected(_:)),
+    #selector(BrowserWindowController.newFolder(_:)),
+    #selector(BrowserWindowController.focusPath(_:)),
+  ] {
+    let item = NSMenuItem(title: "", action: selector, keyEquivalent: "")
+    #expect(!browser.validateMenuItem(item))
+  }
+  // Collapsed pane cannot become active even if activate(_:) is invoked directly.
+  browser.setPaneLayout(.single)
+  browser.activate(browser.panes[1])
+  #expect(browser.activeIndex == 0)
 }

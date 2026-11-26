@@ -144,7 +144,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   let number: Int
   var tabs: [BrowserTab]
   var tabIndex: Int
-  var closedTabs: [URL] = []
+  var closedTabs: [PaneTarget] = []
   var showHidden: Bool
   var viewMode: BrowserViewMode
   var kindFilter: FileKindFilter
@@ -177,6 +177,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   }
   private var missingTaggedCount = 0
   private var loadedTagPaths: [String] = []
+  private var updatingSortDescriptors = false
   var currentSortKey: String { table.sortDescriptors.first?.key ?? "name" }
   var currentSortAscending: Bool { table.sortDescriptors.first?.ascending ?? true }
   var selection: [FileEntry] {
@@ -361,7 +362,9 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     table.pasteFiles = { [weak self] in self?.owner?.pasteFiles(nil) }
     table.undoFiles = { [weak self] in self?.owner?.undoOperation(nil) }
     table.canCopy = { [weak self] in !(self?.selection.isEmpty ?? true) }
-    table.canPaste = { [weak self] in self?.owner?.busy == false && self?.owner?.hasPasteboardFileURLs == true }
+    table.canPaste = { [weak self] in
+      self?.owner?.busy == false && self?.isShowingTag == false && self?.owner?.hasPasteboardFileURLs == true
+    }
     table.canUndoFiles = { [weak self] in self?.owner?.busy == false && self?.owner?.canUndo == true }
     table.trashFiles = { [weak self] in self?.owner?.trashSelectedImmediately(nil) }
     table.parent = { [weak self] in self?.up() }
@@ -376,7 +379,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     if let initialDisplay {
       restoreDisplay(initialDisplay)
     } else {
-      table.sortDescriptors = [NSSortDescriptor(key: "name", ascending: true)]
+      setSortDescriptorsQuietly([NSSortDescriptor(key: "name", ascending: true)])
     }
     initialDisplay = nil
     scroll.documentView = fileView
@@ -520,7 +523,9 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     grid.pasteFiles = { [weak self] in self?.owner?.pasteFiles(nil) }
     grid.undoFiles = { [weak self] in self?.owner?.undoOperation(nil) }
     grid.canCopy = { [weak self] in !(self?.selection.isEmpty ?? true) }
-    grid.canPaste = { [weak self] in self?.owner?.busy == false && self?.owner?.hasPasteboardFileURLs == true }
+    grid.canPaste = { [weak self] in
+      self?.owner?.busy == false && self?.isShowingTag == false && self?.owner?.hasPasteboardFileURLs == true
+    }
     grid.canUndoFiles = { [weak self] in self?.owner?.busy == false && self?.owner?.canUndo == true }
     grid.canAcceptDrop = { [weak self] urls in
       guard let self else { return false }
@@ -691,9 +696,19 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   }
   func setSort(key: String, ascending: Bool) {
     guard BrowserColumn(rawValue: key) != nil else { return }
-    table.sortDescriptors = [NSSortDescriptor(key: key, ascending: ascending)]
+    setSortDescriptorsQuietly([NSSortDescriptor(key: key, ascending: ascending)])
     applyFilter()
     owner?.saveState()
+  }
+  private func setSortDescriptorsQuietly(_ descriptors: [NSSortDescriptor]) {
+    updatingSortDescriptors = true
+    table.sortDescriptors = descriptors
+    updatingSortDescriptors = false
+  }
+  private func resetKindFilter() {
+    kindFilter = .all
+    kindFilterControl.selectItem(at: 0)
+    kindFilterControl.contentTintColor = nil
   }
   private func makeSortSubmenu() -> NSMenu {
     let menu = NSMenu(title: L("並べ替え"))
@@ -752,8 +767,14 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     if item.action == #selector(pasteHere(_:)) || item.action == #selector(pasteAndMoveHere(_:)) {
       return owner?.busy == false && !isShowingTag && owner?.hasPasteboardFileURLs == true
     }
-    if item.action == #selector(showStatisticsHere(_:)) || item.action == #selector(openCurrentFolderInGhostty(_:)) {
+    if item.action == #selector(showStatisticsHere(_:)) || item.action == #selector(openCurrentFolderInGhostty(_:))
+      || item.action == #selector(copyFolderPath)
+    {
       return !isShowingTag
+    }
+    if item.action == #selector(openSelectionInGhostty(_:)) {
+      if isShowingTag { return selection.count == 1 }
+      return true
     }
     if item.action == #selector(revealSelectedParentFolder(_:)) {
       let ok = isShowingTag && selection.count == 1
@@ -902,6 +923,12 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   @objc private func openSelectionInGhostty(_ sender: Any?) {
     owner?.activate(self)
     let selected = selection
+    if isShowingTag {
+      guard selected.count == 1 else { return }
+      let folder = selected[0].isDirectory ? selected[0].url : selected[0].url.deletingLastPathComponent()
+      owner?.openGhostty(at: folder)
+      return
+    }
     let folder = selected.count == 1 && selected[0].isDirectory ? selected[0].url : url
     owner?.openGhostty(at: folder)
   }
@@ -1079,7 +1106,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     let kept = tabs[index]
     let selectedWasKept = tabIndex == index
     for (i, tab) in tabs.enumerated() where i != index {
-      closedTabs.append(tab.url)
+      closedTabs.append(tab.target)
     }
     tabs = [kept]
     tabIndex = 0
@@ -1098,7 +1125,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   private func closeTab(at index: Int) {
     guard tabs.count > 1, tabs.indices.contains(index) else { return }
     let selected = tabIndex == index
-    closedTabs.append(tabs[index].url)
+    closedTabs.append(tabs[index].target)
     tabs.remove(at: index)
     if index < tabIndex { tabIndex -= 1 }
     tabIndex = min(tabIndex, tabs.count - 1)
@@ -1128,8 +1155,17 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     }
   }
   func restoreTab() {
-    guard let path = closedTabs.popLast() else { return }
-    tabs.append(BrowserTab(url: path))
+    guard let restored = closedTabs.popLast() else { return }
+    switch restored {
+    case .folder(let path):
+      tabs.append(BrowserTab(url: path))
+    case .tag(let id):
+      if TagStore.shared.tag(id: id) != nil {
+        tabs.append(BrowserTab(tagID: id, fallbackFolder: url))
+      } else {
+        tabs.append(BrowserTab(url: url))
+      }
+    }
     tabIndex = tabs.count - 1
     changeTab()
   }
@@ -1156,7 +1192,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       setLocationMode(search.stringValue.isEmpty ? .breadcrumb : .search)
       owner?.activate(self)
       if pendingSessionSelection != nil {
-        applyFilter()
+        if !listingLoading { applyFilter() }
       } else {
         reload(background: true)
       }
@@ -1416,8 +1452,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     if let index = tabs.firstIndex(where: { !$0.isTag && $0.url.standardizedFileURL.path == location.folder.path }) { tabIndex = index }
     else { tabs.append(BrowserTab(url: location.folder)); tabIndex = tabs.count - 1 }
     if !location.selection.isEmpty {
-      kindFilter = .all
-      kindFilterControl.selectItem(at: 0)
+      resetKindFilter()
       if location.selection.contains(where: { $0.lastPathComponent.hasPrefix(".") }) { showHidden = true }
     }
     pendingSessionSelection = location.selection.isEmpty ? nil : Set(location.selection)
@@ -1441,6 +1476,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       guard let self else { return }
       if let locations = try? await service.openLocations(for: [target]), let first = locations.first, !first.selection.isEmpty {
         guard tabIndex == expectedTab, url == expectedFolder else { return }
+        resetKindFilter()
         if first.selection.contains(where: { $0.lastPathComponent.hasPrefix(".") }) { showHidden = true }
         pendingSessionSelection = Set(first.selection)
         navigate(first.folder)
@@ -1491,6 +1527,15 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       scheduleWatchRefresh()
     }
   }
+  func stopMonitoring() {
+    watchRefreshTask?.cancel()
+    watchRefreshTask = nil
+    pendingWatchRefresh = false
+    monitorTask?.cancel()
+    monitorTask = nil
+    let monitor = monitor
+    Task { await monitor.stop() }
+  }
   func reload(background: Bool = false) {
     // Collapsed panes create their controls lazily when first shown.
     guard isViewLoaded else { return }
@@ -1500,7 +1545,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     pendingWatchRefresh = false
     loadTask?.cancel()
     if case .tag(let tagID) = target {
-      monitorTask?.cancel()
+      stopMonitoring()
       snapshotFolder = nil
       searchTask?.cancel()
       revision += 1
@@ -1564,7 +1609,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       do {
         try await monitor.watch(folder) { [weak self] in
           Task { @MainActor [weak self] in
-            guard let self, self.url == folder else { return }
+            guard let self, case .folder(let current) = self.target, current == folder else { return }
             self.scheduleWatchRefresh()
           }
         }
@@ -1625,7 +1670,6 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     let entries = allEntries
     let query = search.stringValue
     let kind = kindFilter
-    let selected = pendingSessionSelection ?? Set(selection.map(\.url))
     let sortKey = table.sortDescriptors.first?.key
     let ascending = table.sortDescriptors.first?.ascending ?? true
     searchTask = Task { [weak self] in
@@ -1642,9 +1686,10 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
           sorted = filtered
         }
         guard !Task.isCancelled && token == filterRevision else { return }
-        rows = sorted
         let reveal = pendingSessionSelection != nil
+        let selected = pendingSessionSelection ?? Set(selection.map(\.url))
         pendingSessionSelection = nil
+        rows = sorted
         reloadFileViews(preserving: selected)
         if reveal, let index = rows.firstIndex(where: { selected.contains($0.url) }) {
           scrollToRow(index)
@@ -1687,7 +1732,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       + tagSuffix
     footer.toolTip = footer.stringValue
   }
-  func handleTagsChanged() {
+  func handleTagsChanged(isVisible: Bool = true) {
     guard isViewLoaded else { return }
     let store = TagStore.shared
     var activeTargetChanged = false
@@ -1699,7 +1744,15 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       }
     }
     if activeTargetChanged {
-      changeTab()
+      search.stringValue = ""
+      setLocationMode(.breadcrumb)
+      allEntries = []
+      rows = []
+      reloadFileViews()
+      rebuildTabs()
+      if isVisible { reload() } else { stopMonitoring() }
+      if owner?.activePane === self { owner?.activate(self) }
+      owner?.saveState()
       return
     }
     if let tagID = activeTagID {
@@ -1707,7 +1760,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       updateBreadcrumb()
       let nextPaths = store.paths(matching: tagID)
       if nextPaths != loadedTagPaths {
-        reload()
+        if isVisible { reload() }
       } else {
         updateFooter()
         refreshVisibleTagDots()
@@ -1715,7 +1768,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       return
     }
     if anyTabChanged || tabs.contains(where: { $0.activeTagID != nil }) { rebuildTabs() }
-    refreshVisibleTagDots()
+    if isVisible { refreshVisibleTagDots() }
   }
   private func refreshVisibleTagDots() {
     let store = TagStore.shared
@@ -1736,7 +1789,11 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   }
   func tableView(
     _ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]
-  ) { applyFilter(); owner?.saveState() }
+  ) {
+    guard !updatingSortDescriptors else { return }
+    applyFilter()
+    owner?.saveState()
+  }
   func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
   func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
     let identifier = NSUserInterfaceItemIdentifier("FileRow")
@@ -1961,17 +2018,16 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       for column in table.tableColumns { column.isHidden = !["name", "size"].contains(column.identifier.rawValue) }
     }
     if let key = saved.sortKey, BrowserColumn(rawValue: key) != nil {
-      table.sortDescriptors = [NSSortDescriptor(key: key, ascending: saved.sortAscending ?? true)]
+      setSortDescriptorsQuietly([NSSortDescriptor(key: key, ascending: saved.sortAscending ?? true)])
     } else {
-      table.sortDescriptors = [NSSortDescriptor(key: "name", ascending: true)]
+      setSortDescriptorsQuietly([NSSortDescriptor(key: "name", ascending: true)])
     }
   }
   func teardown() {
     loadTask?.cancel()
     searchTask?.cancel()
-    watchRefreshTask?.cancel()
-    monitorTask?.cancel()
     pathCompletionTask?.cancel()
+    stopMonitoring()
     if isViewLoaded { suspendVisibleThumbnails() }
   }
   func restoreSession(from old: PaneController) {
@@ -2070,5 +2126,10 @@ private actor PaneFolderMonitor {
     folder = nil
     watcher = try FolderWatcher(url: url, onChange: onChange)
     folder = url
+  }
+
+  func stop() {
+    watcher = nil
+    folder = nil
   }
 }
