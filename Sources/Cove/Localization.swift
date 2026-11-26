@@ -52,6 +52,15 @@ enum LocalizedText {
     case .invalidParent: return L("自分自身または子孫タグの下へ移動できません。")
     }
   }
+  if let error = error as? PanePresetError {
+    switch error {
+    case .invalidName: return L("プリセット名は1〜60文字で、改行は使用できません。")
+    case .duplicateName(let name): return L("同じ名前のプリセットが存在します: %@", name)
+    case .invalidFolderCount: return L("ペイン数とフォルダ数の設定が一致しません。")
+    case .invalidPath(let path): return L("有効な絶対フォルダパスを指定してください: %@", path)
+    case .presetNotFound: return L("指定されたプリセットが見つかりません。")
+    }
+  }
   return error.localizedDescription
 }
 

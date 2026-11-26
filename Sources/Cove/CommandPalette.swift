@@ -245,6 +245,7 @@ extension BrowserWindowController {
         (L("閉じたタブを復元"), "⇧⌘T", "arrow.uturn.backward", "restore tab", #selector(restoreTab(_:))),
         (L("お気に入りを切り替え"), "⇧⌘D", "star", "favorite bookmark", #selector(addFavorite(_:))),
         (L("お気に入りフォルダを追加…"), L("フォルダを選択"), "folder.badge.plus", "favorite add folder", #selector(chooseFavoriteFolders(_:))),
+        (L("現在のペインをプリセットに保存…"), "⌃⌘S", "rectangle.split.2x1", "preset save pane layout プリセット 保存 ペイン", #selector(saveCurrentPanesAsPreset(_:))),
         (L("現在の状態をワークスペースに保存…"), "⇧⌘S", "rectangle.3.group", "workspace save", #selector(saveWorkspace(_:))),
         (L("直前の配置に戻す"), L("ワークスペース切替を戻す"), "arrow.uturn.backward", "workspace undo", #selector(restorePreviousWorkspace(_:))),
         (L("フォルダ統計…"), "⇧⌘I", "chart.bar", "statistics size 容量", #selector(showStatistics(_:))),
@@ -369,6 +370,14 @@ extension BrowserWindowController {
           location(u, title: u.lastPathComponent.isEmpty ? "/" : u.lastPathComponent, symbol: "folder", category: L("開いているタブ"))
         }
       }
+    }
+    for preset in PresetStore.shared.presets where !busy {
+      entries.append(PaletteEntry(
+        title: preset.name,
+        detail: L("プリセット") + " ・ " + preset.layout.localizedTitle + " ・ " + preset.folderSummary,
+        symbol: preset.layout.symbol,
+        keywords: "preset プリセット " + preset.layout.rawValue + " " + preset.folderPaths.joined(separator: " "),
+        run: { [weak self] in self?.applyPreset(preset, openInNewTabs: false) }))
     }
     let tagStore = TagStore.shared
     for row in tagStore.flattenedRows(respectingExpansion: false) {

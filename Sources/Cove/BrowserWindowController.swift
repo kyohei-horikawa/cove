@@ -38,10 +38,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   var previewURLs: [URL] = []
   nonisolated(unsafe) var volumeObservers: [NSObjectProtocol] = []
   nonisolated(unsafe) var tagObserver: NSObjectProtocol?
+  nonisolated(unsafe) var presetObserver: NSObjectProtocol?
   nonisolated(unsafe) var splitObserver: NSObjectProtocol?
   private var lastSidebarCollapsed = false
   private var lastInspectorCollapsed = false
   lazy var fileTagMenuDelegate = TagAssignmentMenuDelegate(owner: self)
+  lazy var presetMenuDelegate = PresetMenuDelegate(owner: self)
+  var presetMenu: NSMenu?
   var historyWindow: NSWindow?
   private var historyRawText = ""
   private var historyTextView: NSTextView?
@@ -227,6 +230,17 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
         self?.handleRootSplitResize()
       }
     }
+    presetObserver = NotificationCenter.default.addObserver(
+      forName: PresetStore.didChangeNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      Task { @MainActor [weak self] in
+        guard let self else { return }
+        self.sidebar.refresh(preserveKeyboardSelection: false)
+        if let presetMenu = self.presetMenu {
+          self.presetMenuDelegate.menuNeedsUpdate(presetMenu)
+        }
+      }
+    }
     initializing = false
   }
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -236,6 +250,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     }
     if let tagObserver {
       NotificationCenter.default.removeObserver(tagObserver)
+    }
+    if let presetObserver {
+      NotificationCenter.default.removeObserver(presetObserver)
     }
     if let splitObserver {
       NotificationCenter.default.removeObserver(splitObserver)
@@ -489,6 +506,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       let renamed = try await ops.rename(sourceURL, to: name)
       await MainActor.run {
         TagStore.shared.migratePath(from: sourceURL.path, to: renamed.path, includeDescendants: selectedIsDir)
+        if selectedIsDir {
+          PresetStore.shared.migratePath(from: sourceURL.path, to: renamed.path, includeDescendants: true)
+        }
       }
       return [renamed]
     }
@@ -529,6 +549,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
         await MainActor.run {
           TagStore.shared.migratePath(
             from: previous.path, to: revealed.path, includeDescendants: outcome.isDirectory)
+          if outcome.isDirectory {
+            PresetStore.shared.migratePath(from: previous.path, to: revealed.path, includeDescendants: true)
+          }
         }
       }
       return outcome.revealedURL.map { [$0] } ?? []
@@ -1172,6 +1195,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     if a == #selector(toggleOrientation(_:)) { return !busy && layout.paneCount == 2 }
     if a == #selector(saveWorkspace(_:)) || a == #selector(openWorkspace(_:))
       || a == #selector(renameWorkspace(_:)) || a == #selector(deleteWorkspace(_:)) { return !busy }
+    if a == #selector(saveCurrentPanesAsPreset(_:)) || a == #selector(createNewPreset(_:))
+      || a == #selector(openPresetFromMenu(_:)) || a == #selector(openPresetInNewTabsFromMenu(_:))
+      || a == #selector(editPresetFromMenu(_:)) || a == #selector(updatePresetFromCurrentPanesMenu(_:))
+      || a == #selector(deletePresetFromMenu(_:))
+    {
+      return mainWindowKey && !busy
+    }
     if a == #selector(restorePreviousWorkspace(_:)) { return !busy && previousWorkspace != nil }
     if a == #selector(showList(_:)) { item.state = activePane.viewMode == .list ? .on : .off }
     if a == #selector(showTiles(_:)) { item.state = activePane.viewMode == .tiles ? .on : .off }

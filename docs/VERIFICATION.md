@@ -204,3 +204,11 @@ Terminal画面への操作ツールアクセスは拒否されたため、別の
 - **GUI・CLI修正とUI改善（`b2045ba`＋本パス）**: コマンドパレット／操作履歴ウィンドウ表示中に背景ペインへ`⌘⌫`・`⌥←`/`⌥→`・`⌘↑`/`⌘↓`等が誤発火する重大バグを`window?.isKeyWindow`厳密検査で修正、`⌘W`のフロントウィンドウ優先、`BrowserWindowController.activate`での不可視ペイン防御、`PaneFolderMonitor.stop()`によるタグ切替／折りたたみ／終了時のFSEvents確実停止、検索欄（`⌘F`）フォーカス中の右クリックフォーカス移行、`applyFilter`の`await`後選択復元によるクリック上書き防止、スプリット仕切りドラッグ時のインスペクタ／ツールバー同期、`SidebarController`のボリューム一覧非同期キャッシュ化とグループ見出し誤遷移修正・キーボード展開時の選択維持、`InspectorModel`のタグ一覧即時公開と変更なし時の再読込抑止、タグタブの色ドットと非選択タブコントラスト改善、タイル表示のサブフォルダD&Dとハイライト、タグタブの`⇧⌘T`復元・タグモード時のペースト／パスコピー／Ghostty／コマンドパレット整合、Quick Look矢印移動と再表示更新、生JSONL履歴の1,000行上限、`--folder ~/`展開、`cove-files`のJSON失敗時エラー伝播を実装・単体テストで検証した。
 - **隔離スモーク検証**: 専用一時ディレクトリと`--state-directory`でrelease版`build/Cove.app/Contents/MacOS/cove-files`（`list`/`stats`/`hash`）および`Cove.app`の起動・`state.json`保存・正常終了を確認。ライブ設定とユーザー写真は変更していない。
 - **未検証**: 画面収録による外観確認、実マウスでのD&D／スプリット仕切りドラッグ操作、Quick Look実パネル上の矢印移動、exFAT／FAT32実ボリューム上の`ENOTSUP`動作、VoiceOver。
+
+## ペイン・フォルダのプリセット機能（2026-11-26）
+`swift test --package-path Packages/CoveCore`（39件成功、新規2件）、`swift test`（31件成功、新規1件＋日英翻訳46組網羅確認）、`swift build`、`./scripts/build-app.sh release`（警告0件、`Apple Development`署名）、`codesign --verify --deep --strict build/Cove.app`に成功。
+
+- **CoveCore自動検証（新規2件）**: `PanePresetCatalog`の作成・更新・重複名拒否・ペイン数不一致／相対パス拒否・複製連番命名・上下並べ替え・フォルダリネーム時のパス移行・JSON往復永続化、および重複ID／不正パス／ペイン数不一致を含む破損JSONの安全サニタイズを確認した。
+- **GUI自動検証（新規1件＋翻訳監査）**: 隔離一時ファイル上の`PresetStore`永続化、`BrowserWindowController.applyPreset`による4ペイン／左右2ペインのレイアウト切替と全ペインのフォルダ一括オープン・新規タブオープン、`PresetMenuDelegate`による上位9件への`⌃⇧1〜9`ショートカット付与、およびサイドバーへのプリセット行反映を確認した。
+- **隔離スモーク検証**: 専用一時ディレクトリと`--state-directory`へ`presets.json`を配置したrelease版`build/Cove.app`の起動・`presets.json`保持・`state.json`保存・正常終了を確認。ライブの`~/Library/Application Support/Cove/`およびユーザー写真は変更していない。
+- **未検証**: プリセット編集ダイアログ（レイアウト切替・`NSOpenPanel`フォルダ選択）・サイドバー右クリックメニュー・`⌃⌘S`／`⌃⇧1〜9`の実GUI操作、画面収録による外観目視、VoiceOver。

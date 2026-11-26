@@ -45,9 +45,11 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     var offersFavoriteAddition = false
     var favoritePath: String?
     var isRecent = false
+    var offersPresetAddition = false
+    var preset: PanePreset?
     var offersTagHeader = false
     var tagRow: FlattenedTagRow?
-    var isGroup: Bool { url == nil && tagRow == nil }
+    var isGroup: Bool { url == nil && tagRow == nil && preset == nil }
   }
   weak var owner: BrowserWindowController?
   let table: NSTableView = SidebarTable()
@@ -159,6 +161,10 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
       rows.append(Row(title: url.lastPathComponent.isEmpty ? "/" : url.lastPathComponent,
                       symbol: "star", url: url, favoritePath: path))
     }
+    rows.append(Row(title: L("プリセット"), symbol: "", url: nil, offersPresetAddition: true))
+    for preset in PresetStore.shared.presets {
+      rows.append(Row(title: preset.name, symbol: preset.layout.symbol, url: nil, preset: preset))
+    }
     rows.append(Row(title: L("タグ"), symbol: "", url: nil, offersTagHeader: true))
     for tagRow in TagStore.shared.flattenedRows(respectingExpansion: true) {
       rows.append(Row(title: tagRow.tag.name, symbol: "", url: nil, tagRow: tagRow))
@@ -181,6 +187,11 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     if let prev = previousSelectedRow {
       if let tagID = prev.tagRow?.tag.id,
          let idx = rows.firstIndex(where: { $0.tagRow?.tag.id == tagID }) {
+        table.selectRowIndexes(IndexSet(integer: idx), byExtendingSelection: false)
+        return
+      }
+      if let presetID = prev.preset?.id,
+         let idx = rows.firstIndex(where: { $0.preset?.id == presetID }) {
         table.selectRowIndexes(IndexSet(integer: idx), byExtendingSelection: false)
         return
       }
@@ -242,6 +253,20 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
         text.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         return horizontal([text, NSView(), add], spacing: 4)
       }
+      if data.offersPresetAddition {
+        let add = symbolButton("plus", L("現在のペインをプリセットに保存…"), target: self, action: #selector(saveCurrentPreset))
+        add.bezelStyle = .inline
+        add.showsBorderOnlyWhileMouseInside = true
+        add.symbolConfiguration = .init(pointSize: 11, weight: .medium)
+        add.contentTintColor = .secondaryLabelColor
+        add.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+          add.widthAnchor.constraint(equalToConstant: 22),
+          add.heightAnchor.constraint(equalToConstant: 22),
+        ])
+        text.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        return horizontal([text, NSView(), add], spacing: 4)
+      }
       if data.offersTagHeader {
         let add = symbolButton("plus", L("新しいタグを作成…"), target: self, action: #selector(createRootTag))
         let more = symbolButton("ellipsis.circle", L("タグのオプション"), target: self, action: #selector(showTagOptionsMenu(_:)))
@@ -260,6 +285,9 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
         return horizontal([text, NSView(), add, more], spacing: 2)
       }
       return text
+    }
+    if let preset = data.preset {
+      return makePresetCell(preset)
     }
     if let tagRow = data.tagRow {
       return makeTagCell(tagRow)
@@ -307,6 +335,45 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
       text.trailingAnchor.constraint(equalTo: textTrailing, constant: -4),
       text.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
     ])
+    return cell
+  }
+  private func makePresetCell(_ preset: PanePreset) -> NSView {
+    let cell = NSTableCellView()
+    cell.toolTip = preset.detailedToolTip
+    let icon = NSImageView(
+      image: NSImage(systemSymbolName: preset.layout.symbol, accessibilityDescription: preset.layout.localizedTitle) ?? NSImage())
+    icon.contentTintColor = .controlAccentColor
+    icon.translatesAutoresizingMaskIntoConstraints = false
+
+    let text = NSTextField(labelWithString: preset.name)
+    text.font = .systemFont(ofSize: 13)
+    text.lineBreakMode = .byTruncatingTail
+    text.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    text.translatesAutoresizingMaskIntoConstraints = false
+
+    let count = NSTextField(labelWithString: "\(preset.layout.paneCount)")
+    count.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+    count.textColor = .tertiaryLabelColor
+    count.alignment = .right
+    count.setContentHuggingPriority(.required, for: .horizontal)
+    count.setContentCompressionResistancePriority(.required, for: .horizontal)
+    count.translatesAutoresizingMaskIntoConstraints = false
+
+    cell.addSubview(icon)
+    cell.addSubview(text)
+    cell.addSubview(count)
+    NSLayoutConstraint.activate([
+      icon.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 6),
+      icon.widthAnchor.constraint(equalToConstant: 16),
+      icon.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+      text.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 8),
+      text.trailingAnchor.constraint(lessThanOrEqualTo: count.leadingAnchor, constant: -6),
+      text.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+      count.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -8),
+      count.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+    ])
+    cell.textField = text
+    cell.setAccessibilityLabel("\(preset.name), \(preset.layout.localizedTitle), \(preset.folderSummary)")
     return cell
   }
   private func makeTagCell(_ tagRow: FlattenedTagRow) -> NSView {
@@ -384,10 +451,52 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     if let url = rows[i].url {
       owner?.activePane.navigate(url)
       if let pane = owner?.activePane { owner?.window?.makeFirstResponder(pane.fileView) }
+    } else if let preset = rows[i].preset {
+      owner?.applyPreset(preset, openInNewTabs: false)
     } else if let tagRow = rows[i].tagRow {
       owner?.activePane.openTag(tagRow.tag.id)
       if let pane = owner?.activePane { owner?.window?.makeFirstResponder(pane.fileView) }
     }
+  }
+  @objc private func saveCurrentPreset() {
+    owner?.saveCurrentPanesAsPreset(nil)
+  }
+  @objc private func createNewPresetFromSidebar() {
+    owner?.createNewPreset(nil)
+  }
+  @objc private func openPresetMenuItem(_ sender: NSMenuItem) {
+    guard let id = (sender.representedObject as? String).flatMap(UUID.init(uuidString:)),
+          let preset = PresetStore.shared.preset(id: id) else { return }
+    owner?.applyPreset(preset, openInNewTabs: false)
+  }
+  @objc private func openPresetInNewTabsMenuItem(_ sender: NSMenuItem) {
+    guard let id = (sender.representedObject as? String).flatMap(UUID.init(uuidString:)),
+          let preset = PresetStore.shared.preset(id: id) else { return }
+    owner?.applyPreset(preset, openInNewTabs: true)
+  }
+  @objc private func editPresetMenuItem(_ sender: NSMenuItem) {
+    guard let id = (sender.representedObject as? String).flatMap(UUID.init(uuidString:)) else { return }
+    owner?.editPreset(id: id)
+  }
+  @objc private func updatePresetMenuItem(_ sender: NSMenuItem) {
+    guard let id = (sender.representedObject as? String).flatMap(UUID.init(uuidString:)) else { return }
+    owner?.updatePresetFromCurrentPanes(id: id)
+  }
+  @objc private func duplicatePresetMenuItem(_ sender: NSMenuItem) {
+    guard let id = (sender.representedObject as? String).flatMap(UUID.init(uuidString:)) else { return }
+    owner?.duplicatePreset(id: id)
+  }
+  @objc private func movePresetUpMenuItem(_ sender: NSMenuItem) {
+    guard let id = (sender.representedObject as? String).flatMap(UUID.init(uuidString:)) else { return }
+    owner?.movePreset(id: id, by: -1)
+  }
+  @objc private func movePresetDownMenuItem(_ sender: NSMenuItem) {
+    guard let id = (sender.representedObject as? String).flatMap(UUID.init(uuidString:)) else { return }
+    owner?.movePreset(id: id, by: 1)
+  }
+  @objc private func deletePresetMenuItem(_ sender: NSMenuItem) {
+    guard let id = (sender.representedObject as? String).flatMap(UUID.init(uuidString:)) else { return }
+    owner?.deletePreset(id: id)
   }
   @objc private func createRootTag() {
     owner?.createTag(parentID: nil)
@@ -552,6 +661,67 @@ extension SidebarController: NSMenuDelegate {
     let row = table.clickedRow
     guard rows.indices.contains(row) else { return }
     let data = rows[row]
+    if data.offersPresetAddition {
+      let save = NSMenuItem(title: L("現在のペインをプリセットに保存…"), action: #selector(saveCurrentPreset), keyEquivalent: "")
+      save.target = self
+      menu.addItem(save)
+      let create = NSMenuItem(title: L("新しいプリセットを作成…"), action: #selector(createNewPresetFromSidebar), keyEquivalent: "")
+      create.target = self
+      menu.addItem(create)
+      return
+    }
+    if let preset = data.preset {
+      let open = NSMenuItem(title: L("プリセットを開く"), action: #selector(openPresetMenuItem(_:)), keyEquivalent: "")
+      open.target = self
+      open.representedObject = preset.id.uuidString
+      menu.addItem(open)
+
+      let openTabs = NSMenuItem(title: L("新しいタブで開く"), action: #selector(openPresetInNewTabsMenuItem(_:)), keyEquivalent: "")
+      openTabs.target = self
+      openTabs.representedObject = preset.id.uuidString
+      menu.addItem(openTabs)
+
+      menu.addItem(.separator())
+
+      let edit = NSMenuItem(title: L("プリセットを編集…"), action: #selector(editPresetMenuItem(_:)), keyEquivalent: "")
+      edit.target = self
+      edit.representedObject = preset.id.uuidString
+      menu.addItem(edit)
+
+      let update = NSMenuItem(title: L("現在のペインで更新"), action: #selector(updatePresetMenuItem(_:)), keyEquivalent: "")
+      update.target = self
+      update.representedObject = preset.id.uuidString
+      menu.addItem(update)
+
+      let duplicate = NSMenuItem(title: L("複製"), action: #selector(duplicatePresetMenuItem(_:)), keyEquivalent: "")
+      duplicate.target = self
+      duplicate.representedObject = preset.id.uuidString
+      menu.addItem(duplicate)
+
+      let all = PresetStore.shared.presets
+      if let idx = all.firstIndex(where: { $0.id == preset.id }), all.count > 1 {
+        if idx > 0 {
+          let up = NSMenuItem(title: L("上へ移動"), action: #selector(movePresetUpMenuItem(_:)), keyEquivalent: "")
+          up.target = self
+          up.representedObject = preset.id.uuidString
+          menu.addItem(up)
+        }
+        if idx + 1 < all.count {
+          let down = NSMenuItem(title: L("下へ移動"), action: #selector(movePresetDownMenuItem(_:)), keyEquivalent: "")
+          down.target = self
+          down.representedObject = preset.id.uuidString
+          menu.addItem(down)
+        }
+      }
+
+      menu.addItem(.separator())
+
+      let del = NSMenuItem(title: L("プリセットを削除…"), action: #selector(deletePresetMenuItem(_:)), keyEquivalent: "")
+      del.target = self
+      del.representedObject = preset.id.uuidString
+      menu.addItem(del)
+      return
+    }
     if data.offersTagHeader {
       let create = NSMenuItem(title: L("新しいタグを作成…"), action: #selector(createRootTag), keyEquivalent: "")
       create.target = self
