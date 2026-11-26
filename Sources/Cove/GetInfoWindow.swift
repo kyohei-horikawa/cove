@@ -851,14 +851,22 @@ private struct GetInfoView: View {
 extension BrowserWindowController {
   func getInfoTargets() -> (urls: [URL], entries: [FileEntry]) {
     if window?.firstResponder === sidebar.table,
-       sidebar.rows.indices.contains(sidebar.table.selectedRow),
-       let sidebarURL = sidebar.rows[sidebar.table.selectedRow].url
+       sidebar.rows.indices.contains(sidebar.table.selectedRow)
     {
-      return ([sidebarURL], [])
+      let row = sidebar.rows[sidebar.table.selectedRow]
+      if let sidebarURL = row.url {
+        return ([sidebarURL], [])
+      }
+      if row.isTrash {
+        return ([DirectoryService.homeTrashURL()], [])
+      }
     }
     let selected = activePane.selection
     if !selected.isEmpty {
       return (selected.map(\.url), selected)
+    }
+    if activePane.isShowingTrash {
+      return ([DirectoryService.homeTrashURL()], [])
     }
     if !activePane.isShowingTag {
       return ([activePane.url], [])
@@ -891,6 +899,7 @@ extension BrowserWindowController {
 
   @objc func showCurrentVolumeInfo(_ sender: Any?) {
     guard !activePane.isShowingTag else { NSSound.beep(); return }
-    ensureGetInfoController().presentVolume(relativeTo: window, at: activePane.url)
+    let probe = activePane.isShowingTrash ? DirectoryService.homeTrashURL() : activePane.url
+    ensureGetInfoController().presentVolume(relativeTo: window, at: probe)
   }
 }

@@ -292,6 +292,8 @@ import Carbon
     add(
       go, L("お気に入りを切り替え"), #selector(BrowserWindowController.addFavorite(_:)), "d", [.command, .shift])
     add(go, L("お気に入りにフォルダを追加…"), #selector(BrowserWindowController.chooseFavoriteFolders(_:)))
+    go.addItem(.separator())
+    add(go, L("ゴミ箱"), #selector(BrowserWindowController.openTrash(_:)))
     let presets = menu(L("プリセット"))
     browser.presetMenu = presets
     presets.delegate = browser.presetMenuDelegate

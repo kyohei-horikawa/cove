@@ -491,7 +491,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     return base
   }
   @objc func newFolder(_ sender: Any?) {
-    guard !busy, !activePane.isShowingTag else { return }
+    guard !busy, !activePane.isVirtualLocation else { return }
     let existing = Set(activePane.allEntries.map(\.name))
     let suggested = Self.nextAvailableFolderName(base: L("新しいフォルダ"), existingNames: existing)
     guard let name = prompt(L("新規フォルダ"), value: suggested) else { return }
@@ -551,7 +551,16 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   }
   private func trashSelection(requiresConfirmation: Bool) {
     let urls = activePane.selection.map(\.url)
-    guard !busy, !urls.isEmpty else { return }
+    guard !busy, !urls.isEmpty, !activePane.isShowingTrash,
+          !urls.contains(where: { DirectoryService.isPathInTrash($0) }) else { return }
+    trashURLs(urls, requiresConfirmation: requiresConfirmation)
+  }
+  func trashDroppedURLs(_ urls: [URL]) {
+    let eligible = urls.filter { !DirectoryService.isPathInTrash($0) }
+    guard !busy, !eligible.isEmpty else { return }
+    trashURLs(eligible, requiresConfirmation: true)
+  }
+  private func trashURLs(_ urls: [URL], requiresConfirmation: Bool) {
     if requiresConfirmation && !confirm(
         L("%@項目をゴミ箱に入れますか？", String(urls.count)),
         urls.prefix(5).map(\.lastPathComponent).joined(separator: "\n"), button: L("ゴミ箱に入れる"))
@@ -567,6 +576,25 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
         try await ops.trash(url)
       }
       return []
+    }
+  }
+  @objc func openTrash(_ sender: Any?) {
+    activePane.openTrash()
+    window?.makeFirstResponder(activePane.fileView)
+  }
+  func openFullDiskAccessSettings() {
+    guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") else { return }
+    NSWorkspace.shared.open(url)
+  }
+  @objc func openTrashInFinder(_ sender: Any?) {
+    let trashURL = DirectoryService.homeTrashURL()
+    if let finder = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.finder") {
+      NSWorkspace.shared.open([trashURL], withApplicationAt: finder, configuration: .init()) {
+        [weak self] _, error in
+        if let error { Task { @MainActor [weak self] in self?.showError(error) } }
+      }
+    } else {
+      NSWorkspace.shared.open(trashURL)
     }
   }
   @objc func undo(_ sender: Any?) { undoOperation(sender) }
@@ -609,32 +637,32 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   @objc func copyFiles(_ sender: Any?) { activePane.copyToPasteboard() }
   @objc func copyPaths(_ sender: Any?) {
     let selected = activePane.selection.map { $0.url.path }
-    guard !selected.isEmpty || !activePane.isShowingTag else { return }
+    guard !selected.isEmpty || !activePane.isVirtualLocation else { return }
     let text = selected.isEmpty ? activePane.url.path : selected.joined(separator: "\n")
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(text, forType: .string)
     status(L("絶対パスをコピーしました"))
   }
   @objc func pasteFiles(_ sender: Any?) {
-    guard !busy, !activePane.isShowingTag,
+    guard !busy, !activePane.isVirtualLocation,
       let urls = NSPasteboard.general.readObjects(
         forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty
     else { return }
     transfer(urls, to: activePane.url, moving: false)
   }
   @objc func pasteAndMove(_ sender: Any?) {
-    guard !busy, !activePane.isShowingTag,
+    guard !busy, !activePane.isVirtualLocation,
       let urls = NSPasteboard.general.readObjects(
         forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty
     else { return }
     transfer(urls, to: activePane.url, moving: true)
   }
   @objc func copyToOther(_ sender: Any?) {
-    guard let target = otherPane, !target.isShowingTag else { return }
+    guard let target = otherPane, !target.isVirtualLocation else { return }
     transfer(activePane.selection.map(\.url), to: target.url, moving: false)
   }
   @objc func moveToOther(_ sender: Any?) {
-    guard let target = otherPane, !target.isShowingTag else { return }
+    guard let target = otherPane, !target.isVirtualLocation, !activePane.isShowingTrash else { return }
     transfer(activePane.selection.map(\.url), to: target.url, moving: true)
   }
   func transfer(_ sources: [URL], to destination: URL, moving: Bool) {
@@ -903,7 +931,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     saveState()
   }
   @objc func addFavorite(_ sender: Any?) {
-    guard !activePane.isShowingTag else { return }
+    guard !activePane.isVirtualLocation else { return }
     let path = activePane.url.standardizedFileURL.path
     let store = StateStore.shared
     if store.state.favorites.contains(path) {
@@ -989,7 +1017,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     return lines.joined(separator: "\n")
   }
   @objc func showStatistics(_ sender: Any?) {
-    guard !activePane.isShowingTag else { return }
+    guard !activePane.isVirtualLocation else { return }
     statisticsTask?.cancel()
     statisticsRevision += 1
     let rev = statisticsRevision
@@ -1248,24 +1276,33 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     }
     if a == #selector(chooseFavoriteFolders(_:)) { return mainWindowKey }
     if a == #selector(addFavorite(_:)) {
-      item.state = !activePane.isShowingTag
+      item.state = !activePane.isVirtualLocation
         && StateStore.shared.state.favorites.contains(activePane.url.standardizedFileURL.path) ? .on : .off
-      return mainWindowKey && !activePane.isShowingTag
+      return mainWindowKey && !activePane.isVirtualLocation
     }
-    if a == #selector(newFolder(_:)) { return mainWindowKey && !busy && !activePane.isShowingTag }
+    if a == #selector(newFolder(_:)) { return mainWindowKey && !busy && !activePane.isVirtualLocation }
     if a == #selector(newTag(_:)) { return mainWindowKey }
+    if a == #selector(openTrash(_:)) || a == #selector(openTrashInFinder(_:)) { return mainWindowKey }
     if a == #selector(showGetInfo(_:)) { return mainWindowKey && !getInfoTargets().urls.isEmpty }
     if a == #selector(showCurrentVolumeInfo(_:)) { return mainWindowKey && !activePane.isShowingTag }
-    if a == #selector(showStatistics(_:)) { return mainWindowKey && !activePane.isShowingTag }
+    if a == #selector(showStatistics(_:)) { return mainWindowKey && !activePane.isVirtualLocation }
     if a == #selector(undo(_:)) || a == #selector(undoOperation(_:)) { return mainWindowKey && !busy && canUndo }
     if a == #selector(pasteFiles(_:)) || a == #selector(pasteAndMove(_:)) {
-      return mainWindowKey && !busy && !activePane.isShowingTag && hasPasteboardFileURLs
+      return mainWindowKey && !busy && !activePane.isVirtualLocation && hasPasteboardFileURLs
     }
     if a == #selector(trashSelectedImmediately(_:)) {
-      return mainWindowKey && !busy && !activePane.selection.isEmpty && window?.firstResponder === activePane.fileView
+      let selection = activePane.selection
+      return mainWindowKey && !busy && !activePane.isShowingTrash && !selection.isEmpty
+        && !selection.contains(where: { DirectoryService.isPathInTrash($0.url) })
+        && window?.firstResponder === activePane.fileView
+    }
+    if a == #selector(trashSelected(_:)) {
+      let selection = activePane.selection
+      return mainWindowKey && !busy && !activePane.isShowingTrash && !selection.isEmpty
+        && !selection.contains(where: { DirectoryService.isPathInTrash($0.url) })
     }
     if a == #selector(copyPaths(_:)) {
-      return mainWindowKey && (!activePane.selection.isEmpty || !activePane.isShowingTag)
+      return mainWindowKey && (!activePane.selection.isEmpty || !activePane.isVirtualLocation)
     }
     if a == #selector(toggleColumns(_:)) { item.state = layout.hasColumns ? .on : .off; return mainWindowKey && !busy }
     if a == #selector(toggleRows(_:)) { item.state = layout.hasRows ? .on : .off; return mainWindowKey && !busy }
@@ -1325,7 +1362,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
         item.title = a == #selector(copyToOther(_:)) ? L("ペイン%@へコピー", String(otherPane.number))
           : L("ペイン%@へ移動…", String(otherPane.number))
       }
-      return mainWindowKey && dualPane && otherPane?.isShowingTag == false && !activePane.selection.isEmpty
+      if a == #selector(moveToOther(_:)), activePane.isShowingTrash { return false }
+      return mainWindowKey && dualPane && otherPane?.isVirtualLocation == false && !activePane.selection.isEmpty
     }
     if a == #selector(renameSelected(_:)) { return mainWindowKey && activePane.selection.count == 1 }
     if a == #selector(openSelectedWithApp(_:)) {
@@ -1346,10 +1384,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     let panelOpen = QLPreviewPanel.sharedPreviewPanelExists() && QLPreviewPanel.shared()?.isVisible == true
     let enabled: Bool
     switch id {
-    case "folder": enabled = !busy && !activePane.isShowingTag
-    case "favorite": enabled = !activePane.isShowingTag
+    case "folder": enabled = !busy && !activePane.isVirtualLocation
+    case "favorite": enabled = !activePane.isVirtualLocation
     case "panes", "rows": enabled = !busy
-    case "transfer": enabled = !busy && dualPane && otherPane?.isShowingTag == false && !activePane.selection.isEmpty
+    case "transfer": enabled = !busy && dualPane && otherPane?.isVirtualLocation == false && !activePane.selection.isEmpty
     case "preview": enabled = !activePane.selection.isEmpty || panelOpen
     default: enabled = true
     }
@@ -1359,7 +1397,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       switch id {
       case "sidebar": selected = !rootSplit.splitViewItems[0].isCollapsed
       case "favorite":
-        selected = !activePane.isShowingTag
+        selected = !activePane.isVirtualLocation
           && StateStore.shared.state.favorites.contains(activePane.url.standardizedFileURL.path)
       case "panes": selected = layout.hasColumns
       case "rows": selected = layout.hasRows

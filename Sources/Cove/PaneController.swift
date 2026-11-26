@@ -4,6 +4,7 @@ import CoveCore
 enum PaneTarget: Equatable {
   case folder(URL)
   case tag(UUID)
+  case trash
 }
 
 enum BreadcrumbTrail {
@@ -38,6 +39,8 @@ enum BreadcrumbTrail {
     return nil
   }
   var isTag: Bool { activeTagID != nil }
+  var isTrash: Bool { if case .trash = target { return true }; return false }
+  var isVirtual: Bool { isTag || isTrash }
   var breadcrumbTrail: URL
   var tagTrail: UUID?
 
@@ -57,10 +60,19 @@ enum BreadcrumbTrail {
     tagTrail = tagID
   }
 
+  init(trashWithFallbackFolder fallbackFolder: URL) {
+    let normalized = BreadcrumbTrail.normalize(fallbackFolder)
+    history = [.trash]
+    lastFolderURL = normalized
+    breadcrumbTrail = normalized
+    tagTrail = nil
+  }
+
   var displayName: String {
     switch target {
     case .folder(let u): return u.lastPathComponent.isEmpty ? "/" : u.lastPathComponent
     case .tag(let id): return TagStore.shared.tag(id: id)?.name ?? L("タグ")
+    case .trash: return L("ゴミ箱")
     }
   }
 
@@ -68,6 +80,7 @@ enum BreadcrumbTrail {
     switch target {
     case .folder(let u): return u.path
     case .tag(let id): return TagStore.shared.fullPathName(of: id)
+    case .trash: return DirectoryService.homeTrashURL().path
     }
   }
 
@@ -89,6 +102,14 @@ enum BreadcrumbTrail {
     syncBreadcrumbTrail()
   }
 
+  func navigateTrash() {
+    if case .trash = target { return }
+    history = Array(history.prefix(index + 1))
+    history.append(.trash)
+    index += 1
+    syncBreadcrumbTrail()
+  }
+
   func syncBreadcrumbTrail() {
     switch target {
     case .folder(let current):
@@ -103,6 +124,8 @@ enum BreadcrumbTrail {
         return
       }
       tagTrail = id
+    case .trash:
+      tagTrail = nil
     }
   }
 
@@ -115,7 +138,7 @@ enum BreadcrumbTrail {
     for (i, item) in history.enumerated() {
       let keep: Bool
       switch item {
-      case .folder: keep = true
+      case .folder, .trash: keep = true
       case .tag(let id): keep = store.tag(id: id) != nil
       }
       if keep {
@@ -156,6 +179,8 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   var url: URL { tabs[tabIndex].url }
   var activeTagID: UUID? { tabs[tabIndex].activeTagID }
   var isShowingTag: Bool { activeTagID != nil }
+  var isShowingTrash: Bool { tabs[tabIndex].isTrash }
+  var isVirtualLocation: Bool { isShowingTag || isShowingTrash }
   var tabDisplayTitle: String { tabs[tabIndex].displayName }
   var canGoBack: Bool { tabs[tabIndex].index > 0 }
   var canGoForward: Bool { tabs[tabIndex].index + 1 < tabs[tabIndex].history.count }
@@ -163,6 +188,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     switch target {
     case .folder(let u): return u.standardizedFileURL.path != "/"
     case .tag(let id): return TagStore.shared.tag(id: id)?.parentID != nil
+    case .trash: return false
     }
   }
   var canBreadcrumbLeft: Bool { canGoUp }
@@ -173,10 +199,14 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
         || (selection.count == 1 && selection[0].isDirectory)
     case .tag(let id):
       return nextTagInTrail(from: id) != nil || (selection.count == 1 && selection[0].isDirectory)
+    case .trash:
+      return selection.count == 1 && selection[0].isDirectory
     }
   }
   private var missingTaggedCount = 0
   private var loadedTagPaths: [String] = []
+  private var trashInaccessibleCount = 0
+  private(set) var trashPermissionDenied = false
   private var updatingSortDescriptors = false
   var currentSortKey: String { table.sortDescriptors.first?.key ?? "name" }
   var currentSortAscending: Bool { table.sortDescriptors.first?.ascending ?? true }
@@ -208,6 +238,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   let emptyIcon = NSImageView()
   let emptyLabel = NSTextField(labelWithString: "")
   let clearFilterButton = NSButton(title: L("フィルターを解除"), target: nil, action: nil)
+  let trashActionRow = NSStackView()
   let activity = NSProgressIndicator()
   let tabBar = NSStackView()
   let header = PaneHeaderView()
@@ -365,7 +396,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     table.undoFiles = { [weak self] in self?.owner?.undoOperation(nil) }
     table.canCopy = { [weak self] in !(self?.selection.isEmpty ?? true) }
     table.canPaste = { [weak self] in
-      self?.owner?.busy == false && self?.isShowingTag == false && self?.owner?.hasPasteboardFileURLs == true
+      self?.owner?.busy == false && self?.isVirtualLocation == false && self?.owner?.hasPasteboardFileURLs == true
     }
     table.canUndoFiles = { [weak self] in self?.owner?.busy == false && self?.owner?.canUndo == true }
     table.trashFiles = { [weak self] in self?.owner?.trashSelectedImmediately(nil) }
@@ -454,12 +485,29 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     clearFilterButton.target = self
     clearFilterButton.action = #selector(clearFilters(_:))
     clearFilterButton.isHidden = true
+    let openFDA = NSButton(
+      title: L("フルディスクアクセスを開く…"), target: self, action: #selector(openFullDiskAccessSettings(_:)))
+    let openFinderTrash = NSButton(
+      title: L("Finderでゴミ箱を開く"), target: self, action: #selector(openTrashInFinderHere(_:)))
+    let retryTrash = NSButton(title: L("再読み込み"), target: self, action: #selector(refresh))
+    for btn in [openFDA, openFinderTrash, retryTrash] {
+      btn.bezelStyle = .rounded
+      btn.controlSize = .small
+    }
+    trashActionRow.orientation = .horizontal
+    trashActionRow.alignment = .centerY
+    trashActionRow.spacing = 8
+    trashActionRow.addArrangedSubview(openFDA)
+    trashActionRow.addArrangedSubview(openFinderTrash)
+    trashActionRow.addArrangedSubview(retryTrash)
+    trashActionRow.isHidden = true
     emptyOverlay.orientation = .vertical
     emptyOverlay.alignment = .centerX
     emptyOverlay.spacing = 8
     emptyOverlay.addArrangedSubview(emptyIcon)
     emptyOverlay.addArrangedSubview(emptyLabel)
     emptyOverlay.addArrangedSubview(clearFilterButton)
+    emptyOverlay.addArrangedSubview(trashActionRow)
     emptyOverlay.translatesAutoresizingMaskIntoConstraints = false
     emptyOverlay.isHidden = true
     let emptyBackgroundMenu = makeBackgroundMenu()
@@ -527,7 +575,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     grid.undoFiles = { [weak self] in self?.owner?.undoOperation(nil) }
     grid.canCopy = { [weak self] in !(self?.selection.isEmpty ?? true) }
     grid.canPaste = { [weak self] in
-      self?.owner?.busy == false && self?.isShowingTag == false && self?.owner?.hasPasteboardFileURLs == true
+      self?.owner?.busy == false && self?.isVirtualLocation == false && self?.owner?.hasPasteboardFileURLs == true
     }
     grid.canUndoFiles = { [weak self] in self?.owner?.busy == false && self?.owner?.canUndo == true }
     grid.canAcceptDrop = { [weak self] urls in
@@ -538,6 +586,11 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       guard let self else { return (false, nil, nil) }
       if self.isShowingTag {
         return (self.owner?.busy != true && !urls.isEmpty, nil, nil)
+      }
+      if self.isShowingTrash {
+        let ok = self.owner?.busy != true && !urls.isEmpty
+          && !urls.allSatisfy { DirectoryService.isPathInTrash($0) }
+        return (ok, nil, nil)
       }
       if let hitPath, self.rows.indices.contains(hitPath.item), self.rows[hitPath.item].isDirectory {
         let dest = self.rows[hitPath.item].url
@@ -558,6 +611,8 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       guard let self else { return }
       if let tagID = self.activeTagID {
         self.assignDroppedURLs(urls, toTag: tagID)
+      } else if self.isShowingTrash {
+        self.owner?.trashDroppedURLs(urls)
       } else {
         self.owner?.transfer(urls, to: self.url, moving: false)
       }
@@ -566,6 +621,8 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       guard let self else { return }
       if let tagID = self.activeTagID {
         self.assignDroppedURLs(urls, toTag: tagID)
+      } else if self.isShowingTrash {
+        self.owner?.trashDroppedURLs(urls)
       } else {
         let target = destination ?? self.url
         guard self.shouldAcceptDrop(urls, into: target) else { return }
@@ -773,18 +830,25 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     }
   }
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
-    if item.action == #selector(newFolderHere(_:)) { return owner?.busy == false && !isShowingTag }
+    if item.action == #selector(newFolderHere(_:)) { return owner?.busy == false && !isVirtualLocation }
     if item.action == #selector(pasteHere(_:)) || item.action == #selector(pasteAndMoveHere(_:)) {
-      return owner?.busy == false && !isShowingTag && owner?.hasPasteboardFileURLs == true
+      return owner?.busy == false && !isVirtualLocation && owner?.hasPasteboardFileURLs == true
     }
-    if item.action == #selector(showStatisticsHere(_:)) || item.action == #selector(showInfoHere(_:))
+    if item.action == #selector(showStatisticsHere(_:))
       || item.action == #selector(openCurrentFolderInGhostty(_:))
       || item.action == #selector(copyFolderPath)
     {
+      return !isVirtualLocation
+    }
+    if item.action == #selector(showInfoHere(_:)) {
       return !isShowingTag
     }
+    if item.action == #selector(openTrashInFinderHere(_:)) {
+      item.isHidden = !isShowingTrash
+      return isShowingTrash
+    }
     if item.action == #selector(openSelectionInGhostty(_:)) {
-      if isShowingTag { return selection.count == 1 }
+      if isVirtualLocation { return selection.count == 1 }
       return true
     }
     if item.action == #selector(revealSelectedParentFolder(_:)) {
@@ -898,6 +962,9 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     let infoItem = NSMenuItem(title: L("情報を見る"), action: #selector(showInfoHere(_:)), keyEquivalent: "")
     infoItem.target = self
     menu.addItem(infoItem)
+    let finderTrashItem = NSMenuItem(title: L("Finderでゴミ箱を開く"), action: #selector(openTrashInFinderHere(_:)), keyEquivalent: "")
+    finderTrashItem.target = self
+    menu.addItem(finderTrashItem)
     let statsItem = NSMenuItem(title: L("フォルダ統計…"), action: #selector(showStatisticsHere(_:)), keyEquivalent: "")
     statsItem.target = self
     menu.addItem(statsItem)
@@ -922,12 +989,18 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   }
   @objc private func showInfoHere(_ sender: Any?) {
     owner?.activate(self)
-    owner?.showGetInfo(for: url)
+    owner?.showGetInfo(for: isShowingTrash ? DirectoryService.homeTrashURL() : url)
+  }
+  @objc private func openFullDiskAccessSettings(_ sender: Any?) {
+    owner?.openFullDiskAccessSettings()
+  }
+  @objc private func openTrashInFinderHere(_ sender: Any?) {
+    owner?.openTrashInFinder(sender)
   }
   func updateActionButtons() {
-    newFolderButton?.isEnabled = owner?.busy == false && !isShowingTag
-    terminalButton?.isEnabled = !isShowingTag
-    copyPathButton?.isEnabled = !isShowingTag
+    newFolderButton?.isEnabled = owner?.busy == false && !isVirtualLocation
+    terminalButton?.isEnabled = !isVirtualLocation
+    copyPathButton?.isEnabled = !isVirtualLocation
   }
   @objc private func newFolderHere(_ sender: Any?) {
     owner?.activate(self)
@@ -1039,10 +1112,19 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       v.removeFromSuperview()
     }
     for (i, tab) in tabs.enumerated() {
-      let tagDot = tab.activeTagID.flatMap { TagStore.shared.tag(id: $0)?.color.dotImage(diameter: 8) }
+      let badge: NSImage?
+      if let tagID = tab.activeTagID {
+        badge = TagStore.shared.tag(id: tagID)?.color.dotImage(diameter: 8)
+      } else if tab.isTrash {
+        let img = NSImage(systemSymbolName: "trash", accessibilityDescription: L("ゴミ箱"))
+        img?.isTemplate = true
+        badge = img?.withSymbolConfiguration(.init(pointSize: 10, weight: .regular)) ?? img
+      } else {
+        badge = nil
+      }
       let item = BrowserTabView(name: tab.displayName, path: tab.displayPath, index: i,
                                 selected: i == tabIndex, canClose: tabs.count > 1,
-                                tagDot: tagDot, target: self)
+                                tagDot: badge, target: self)
       item.paneActive = isActive
       tabBar.addArrangedSubview(item)
     }
@@ -1062,6 +1144,8 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       item.toolTip = tab.displayPath
       if let tagID = tab.activeTagID, let tag = TagStore.shared.tag(id: tagID) {
         item.image = tag.color.dotImage(diameter: 8)
+      } else if tab.isTrash {
+        item.image = NSImage(systemSymbolName: "trash", accessibilityDescription: L("ゴミ箱"))
       }
       menu.addItem(item)
     }
@@ -1070,9 +1154,37 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   @objc func newTab() {
     if let tagID = activeTagID {
       openTagInNewTab(tagID)
+    } else if isShowingTrash {
+      openTrashInNewTab()
     } else {
       openInNewTab(url)
     }
+  }
+  func openTrash() {
+    let hadLocationFocus = pathField.currentEditor() != nil || search.currentEditor() != nil
+    if case .trash = target {
+      setLocationMode(search.stringValue.isEmpty ? .breadcrumb : .search)
+      if hadLocationFocus && locationMode == .breadcrumb { view.window?.makeFirstResponder(fileView) }
+      owner?.activate(self)
+      reload()
+      return
+    }
+    tabs[tabIndex].navigateTrash()
+    search.stringValue = ""
+    setLocationMode(.breadcrumb)
+    if hadLocationFocus { view.window?.makeFirstResponder(fileView) }
+    allEntries = []
+    rows = []
+    reloadFileViews()
+    rebuildTabs()
+    reload()
+    owner?.activate(self)
+    owner?.saveState()
+  }
+  func openTrashInNewTab() {
+    tabs.append(BrowserTab(trashWithFallbackFolder: url))
+    tabIndex = tabs.count - 1
+    changeTab()
   }
   func openInNewTab(_ folder: URL) {
     tabs.append(BrowserTab(url: folder.standardizedFileURL))
@@ -1110,8 +1222,14 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   func duplicateTab(at index: Int) {
     guard tabs.indices.contains(index) else { return }
     let source = tabs[index]
-    let copy = source.activeTagID.map { BrowserTab(tagID: $0, fallbackFolder: source.lastFolderURL) }
-      ?? BrowserTab(url: source.url)
+    let copy: BrowserTab
+    if let tagID = source.activeTagID {
+      copy = BrowserTab(tagID: tagID, fallbackFolder: source.lastFolderURL)
+    } else if source.isTrash {
+      copy = BrowserTab(trashWithFallbackFolder: source.lastFolderURL)
+    } else {
+      copy = BrowserTab(url: source.url)
+    }
     tabs.insert(copy, at: index + 1)
     tabIndex = index + 1
     changeTab()
@@ -1190,6 +1308,8 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       } else {
         tabs.append(BrowserTab(url: url))
       }
+    case .trash:
+      tabs.append(BrowserTab(trashWithFallbackFolder: url))
     }
     tabIndex = tabs.count - 1
     changeTab()
@@ -1270,6 +1390,8 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       if let parentID = TagStore.shared.tag(id: id)?.parentID {
         openTag(parentID)
       }
+    case .trash:
+      break
     }
   }
   @objc func breadcrumbLeft() {
@@ -1293,9 +1415,28 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       } else if selection.count == 1, let folder = selection.first, folder.isDirectory {
         navigate(folder.url)
       }
+    case .trash:
+      if selection.count == 1, let folder = selection.first, folder.isDirectory {
+        navigate(folder.url)
+      }
     }
   }
   func updateBreadcrumb() {
+    if case .trash = target {
+      breadcrumbTagIDs = []
+      let item = NSPathControlItem()
+      item.title = L("ゴミ箱")
+      let img = NSImage(systemSymbolName: "trash", accessibilityDescription: L("ゴミ箱"))
+      img?.isTemplate = true
+      item.image = img
+      item.attributedTitle = NSAttributedString(
+        string: L("ゴミ箱"),
+        attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: NSColor.labelColor])
+      breadcrumb.url = nil
+      breadcrumb.pathItems = [item]
+      breadcrumb.toolTip = L("ゴミ箱") + "\n" + DirectoryService.homeTrashURL().path
+      return
+    }
     if case .tag(let tagID) = target {
       let store = TagStore.shared
       let displayTrailID = tabs[tabIndex].tagTrail ?? tagID
@@ -1486,7 +1627,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   }
   func openLocation(_ location: OpenLocation) {
     _ = view
-    if let index = tabs.firstIndex(where: { !$0.isTag && $0.url.standardizedFileURL.path == location.folder.path }) { tabIndex = index }
+    if let index = tabs.firstIndex(where: { !$0.isVirtual && $0.url.standardizedFileURL.path == location.folder.path }) { tabIndex = index }
     else { tabs.append(BrowserTab(url: location.folder)); tabIndex = tabs.count - 1 }
     if !location.selection.isEmpty {
       resetKindFilter()
@@ -1532,6 +1673,14 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   }
   func pathControl(_ pathControl: NSPathControl, willPopUp menu: NSMenu) {
     guard pathControl === breadcrumb else { return }
+    if case .trash = target {
+      menu.removeAllItems()
+      let item = NSMenuItem(title: L("ゴミ箱"), action: nil, keyEquivalent: "")
+      item.image = NSImage(systemSymbolName: "trash", accessibilityDescription: L("ゴミ箱"))
+      item.state = .on
+      menu.addItem(item)
+      return
+    }
     if case .tag(let tagID) = target {
       menu.removeAllItems()
       let chain = TagStore.shared.lineage(of: tagID)
@@ -1616,7 +1765,92 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     watchRefreshTask = nil
     pendingWatchRefresh = false
     loadTask?.cancel()
+    if case .trash = target {
+      missingTaggedCount = 0
+      loadedTagPaths = []
+      snapshotFolder = nil
+      searchTask?.cancel()
+      revision += 1
+      let token = revision
+      let hidden = showHidden
+      updateBreadcrumb()
+      updateActionButtons()
+      backButton.isEnabled = tabs[tabIndex].index > 0
+      forwardButton.isEnabled = tabs[tabIndex].index + 1 < tabs[tabIndex].history.count
+      listingLoading = true
+      backgroundRefreshing = background && !allEntries.isEmpty
+      if !backgroundRefreshing {
+        activity.startAnimation(nil)
+        emptyOverlay.isHidden = true
+        trashActionRow.isHidden = true
+        footer.stringValue = L("読み込み中…")
+      }
+      loadTask = Task { [weak self] in
+        guard let self else { return }
+        do {
+          let snapshot = try await DirectoryService().trashEntries(includingHidden: hidden)
+          guard !Task.isCancelled && token == revision else { return }
+          trashPermissionDenied = snapshot.permissionDenied
+          trashInaccessibleCount = snapshot.inaccessibleDirectories.count
+          finishWatchRefresh()
+          if snapshot.permissionDenied {
+            stopMonitoring()
+            allEntries = []
+            rows = []
+            reloadFileViews()
+            emptyIcon.image = NSImage(systemSymbolName: "lock.shield", accessibilityDescription: nil)
+            emptyLabel.stringValue = L("ゴミ箱を表示するには、システム設定の「フルディスクアクセス」でCoveを許可してください。")
+            clearFilterButton.isHidden = true
+            trashActionRow.isHidden = false
+            emptyOverlay.isHidden = false
+            footer.stringValue = L("フルディスクアクセスが必要です")
+            footer.toolTip = footer.stringValue
+            return
+          }
+          trashActionRow.isHidden = true
+          allEntries = snapshot.entries
+          applyFilter()
+          let homeTrash = DirectoryService.homeTrashURL()
+          if snapshot.scannedDirectories.contains(where: { $0.standardizedFileURL.path == homeTrash.path }) {
+            monitorTask?.cancel()
+            let monitor = monitor
+            monitorTask = Task { [weak self] in
+              do {
+                try await monitor.watch(homeTrash) { [weak self] in
+                  Task { @MainActor [weak self] in
+                    guard let self, self.isShowingTrash else { return }
+                    self.scheduleWatchRefresh()
+                  }
+                }
+              } catch {
+                // Best-effort live watch for Trash.
+              }
+            }
+          } else {
+            stopMonitoring()
+          }
+        } catch {
+          guard !Task.isCancelled && token == revision else { return }
+          stopMonitoring()
+          finishWatchRefresh()
+          allEntries = []
+          rows = []
+          reloadFileViews()
+          emptyIcon.image = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: nil)
+          emptyLabel.stringValue = L("ゴミ箱を読み込めません")
+          clearFilterButton.isHidden = true
+          trashActionRow.isHidden = false
+          emptyOverlay.isHidden = false
+          footer.stringValue = errorText(error)
+          footer.toolTip = errorText(error)
+        }
+      }
+      return
+    }
     if case .tag(let tagID) = target {
+      trashPermissionDenied = false
+      trashInaccessibleCount = 0
+      trashActionRow.isHidden = true
       stopMonitoring()
       snapshotFolder = nil
       searchTask?.cancel()
@@ -1655,6 +1889,9 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     }
     missingTaggedCount = 0
     loadedTagPaths = []
+    trashPermissionDenied = false
+    trashInaccessibleCount = 0
+    trashActionRow.isHidden = true
     updateActionButtons()
     let folder = url
     let hidden = showHidden
@@ -1715,11 +1952,17 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
         allEntries = []
         rows = []
         reloadFileViews()
-        emptyIcon.image = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: nil)
-        emptyLabel.stringValue = L("このフォルダを読み込めません")
+        let trashDenied = DirectoryService.isPathInTrash(folder) && DirectoryService.isTrashPermissionError(error)
+        emptyIcon.image = NSImage(
+          systemSymbolName: trashDenied ? "lock.shield" : "exclamationmark.triangle",
+          accessibilityDescription: nil)
+        emptyLabel.stringValue = trashDenied
+          ? L("ゴミ箱を表示するには、システム設定の「フルディスクアクセス」でCoveを許可してください。")
+          : L("このフォルダを読み込めません")
         clearFilterButton.isHidden = true
+        trashActionRow.isHidden = !trashDenied
         emptyOverlay.isHidden = false
-        footer.stringValue = errorText(error)
+        footer.stringValue = trashDenied ? L("フルディスクアクセスが必要です") : errorText(error)
         footer.toolTip = errorText(error)
       }
     }
@@ -1768,9 +2011,13 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
           scrollToRow(index)
         }
         let isFiltered = !query.isEmpty || kind != .all
+        trashActionRow.isHidden = true
         if isShowingTag && !isFiltered && rows.isEmpty && missingTaggedCount > 0 {
           emptyIcon.image = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: nil)
           emptyLabel.stringValue = L("タグ付けされた%@件の項目が見つかりません", String(missingTaggedCount))
+        } else if isShowingTrash && !isFiltered && rows.isEmpty {
+          emptyIcon.image = NSImage(systemSymbolName: "trash", accessibilityDescription: nil)
+          emptyLabel.stringValue = L("ゴミ箱は空です")
         } else {
           emptyIcon.image = NSImage(
             systemSymbolName: isFiltered ? "line.3.horizontal.decrease.circle" : (isShowingTag ? "tag" : "folder"),
@@ -1797,6 +2044,10 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     if let tagID = activeTagID, let tag = TagStore.shared.tag(id: tagID) {
       let missing = missingTaggedCount > 0 ? L(" ・ %@件見つかりません", String(missingTaggedCount)) : ""
       tagSuffix = " · " + L("タグ: %@", tag.name) + missing
+    } else if isShowingTrash {
+      let extra = trashInaccessibleCount > 0
+        ? L(" ・ %@ボリューム読取不可", String(trashInaccessibleCount)) : ""
+      tagSuffix = " · " + L("ゴミ箱") + extra
     } else {
       tagSuffix = ""
     }
@@ -2015,6 +2266,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   func shouldAcceptDrop(_ urls: [URL], into target: URL) -> Bool {
     guard owner?.busy != true, !urls.isEmpty else { return false }
     if isShowingTag { return true }
+    if isShowingTrash { return !urls.allSatisfy { DirectoryService.isPathInTrash($0) } }
     let destinationPath = target.standardizedFileURL.path
     // Refuse drops onto self, into a dragged folder's own descendant, or when every item already lives there.
     let standardized = urls.map(\.standardizedFileURL)
@@ -2045,6 +2297,11 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       tableView.setDropRow(-1, dropOperation: .above)
       return owner?.busy == true ? [] : .copy
     }
+    if isShowingTrash {
+      tableView.setDropRow(-1, dropOperation: .above)
+      let ok = owner?.busy != true && !urls.allSatisfy { DirectoryService.isPathInTrash($0) }
+      return ok ? .copy : []
+    }
     if dropOperation == .on, rows.indices.contains(row), rows[row].isDirectory {
       return shouldAcceptDrop(urls, into: rows[row].url) ? .copy : []
     }
@@ -2062,6 +2319,12 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     if let tagID = activeTagID {
       owner?.activate(self)
       assignDroppedURLs(urls, toTag: tagID)
+      return true
+    }
+    if isShowingTrash {
+      guard owner?.busy != true, !urls.allSatisfy({ DirectoryService.isPathInTrash($0) }) else { return false }
+      owner?.activate(self)
+      owner?.trashDroppedURLs(urls)
       return true
     }
     let destination =

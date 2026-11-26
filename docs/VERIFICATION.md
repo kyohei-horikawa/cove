@@ -227,3 +227,12 @@ Terminal画面への操作ツールアクセスは拒否されたため、別の
 - **GUI自動検証（新規1件）**: `BrowserWindowController.getInfoTargets()`によるサイドバー選択ボリューム・ペイン選択項目・無選択時カレントフォルダ／ボリューム・タグ空状態の解決、`GetInfoModel`のボリューム情報非同期取得、フォルダおよびフォルダ含む複数選択の再帰容量・項目数・拡張子別内訳計算（シンボリックリンク循環を追跡しない）、ExFAT／APFS表示整形、および`GetInfoWindow`の`Esc`クローズを検証した。
 - **隔離スモーク検証**: 専用一時`--state-directory`でrelease版`build/Cove.app`を起動・`state.json`保存・正常終了すること、およびライブの`~/Library/Application Support/Cove/`が未変更であることを確認した。
 - **未検証**: `⌘I`ウィンドウの実画面目視（ライト／ダーク外観、外付けExFAT SSDの実画面レイアウト、右クリック「情報を見る」実操作）、`cove <ファイル>`の実LaunchServices起動、VoiceOver。
+
+## ゴミ箱表示（2026-11-26）
+`swift test --package-path Packages/CoveCore`（42件成功、新規1件）、`swift test`（35件成功、新規1件＋日英翻訳10組追加網羅）、`swift build`、`./scripts/build-app.sh release`（警告0件、`Apple Development`署名）、`codesign --verify --deep --strict build/Cove.app`に成功。
+
+- **実機API・TCC挙動確認**: macOS 27.2.1 実機で `FileManager.urls(for: .trashDirectory, in: .userDomainMask)` が `~/.Trash` を返し、外付けボリューム上の `.Trashes/501` を含めフルディスクアクセス未許可時は `NSCocoaErrorDomain Code=257`（`EPERM`）となること、また `com.apple.finder`（`/System/Library/CoreServices/Finder.app`）および `x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles`（`/System/Applications/System Settings.app`）の URL ハンドラ解決を確認した。
+- **CoveCore自動検証（新規1件）**: 隔離一時ディレクトリで `DirectoryService.trashDirectories` のホーム＋外付け `.Trashes/<uid>` 収集、`trashEntries` の統合一覧・隠しファイル切替・権限拒否（`chmod 000`）時の `permissionDenied` 判定・部分読取時の不可件数報告、`isPathInTrash` の判定を検証した。
+- **GUI自動検証（新規1件）**: サイドバーのゴミ箱行表示とドロップ検証（通常ファイル受け入れ・ゴミ箱内パス拒否）、ゴミ箱ビューのタブ／パンくず／`SavedPane`互換、ゴミ箱内でのペースト／フォルダパスコピー／二重ゴミ箱無効化、`⇧⌘T`でのゴミ箱タブ復元、`⌘I`ターゲット解決を検証した。
+- **隔離スモーク検証**: 専用一時 `--state-directory` で release 版 `build/Cove.app` の起動・終了および `~/Library/Application Support/Cove/` 未変更を確認した。
+- **未検証**: フルディスクアクセス許可後の実 `~/.Trash` / `.Trashes/<uid>` 一覧表示、サイドバー「ゴミ箱」への実ポインターD&D、「フルディスクアクセスを開く…」「Finderでゴミ箱を開く」ボタンの実クリック操作、画面収録による外観目視、VoiceOver。

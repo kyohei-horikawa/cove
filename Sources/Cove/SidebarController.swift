@@ -46,11 +46,12 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     var offersFavoriteAddition = false
     var favoritePath: String?
     var isRecent = false
+    var isTrash = false
     var offersPresetAddition = false
     var preset: PanePreset?
     var offersTagHeader = false
     var tagRow: FlattenedTagRow?
-    var isGroup: Bool { url == nil && tagRow == nil && preset == nil }
+    var isGroup: Bool { url == nil && tagRow == nil && preset == nil && !isTrash }
   }
   weak var owner: BrowserWindowController?
   let table: NSTableView = SidebarTable()
@@ -178,6 +179,10 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     ] {
       rows.append(Row(title: name, symbol: symbol, url: home.appendingPathComponent(folder)))
     }
+    rows.append(Row(
+      title: L("ゴミ箱"), symbol: "trash", url: nil,
+      customToolTip: L("ゴミ箱") + "\n" + L("ファイルをドロップしてゴミ箱へ移動"),
+      isTrash: true))
     rows.append(Row(title: L("お気に入り"), symbol: "", url: nil, offersFavoriteAddition: true))
     for path in StateStore.shared.state.favorites {
       let url = URL(fileURLWithPath: path)
@@ -225,6 +230,10 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
         table.selectRowIndexes(IndexSet(integer: idx), byExtendingSelection: false)
         return
       }
+      if prev.isTrash, let idx = rows.firstIndex(where: { $0.isTrash }) {
+        table.selectRowIndexes(IndexSet(integer: idx), byExtendingSelection: false)
+        return
+      }
       if let urlPath = prev.url?.standardizedFileURL.path,
          let idx = rows.firstIndex(where: { $0.url?.standardizedFileURL.path == urlPath }) {
         table.selectRowIndexes(IndexSet(integer: idx), byExtendingSelection: false)
@@ -248,6 +257,9 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     switch target {
     case .folder(let url): selectLocation(url)
     case .tag(let id): selectTag(id)
+    case .trash:
+      let index = rows.firstIndex { $0.isTrash }
+      table.selectRowIndexes(index.map { IndexSet(integer: $0) } ?? [], byExtendingSelection: false)
     }
   }
   func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
@@ -487,6 +499,9 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     if let url = rows[i].url {
       owner?.activePane.navigate(url)
       if let pane = owner?.activePane { owner?.window?.makeFirstResponder(pane.fileView) }
+    } else if rows[i].isTrash {
+      owner?.activePane.openTrash()
+      if let pane = owner?.activePane { owner?.window?.makeFirstResponder(pane.fileView) }
     } else if let preset = rows[i].preset {
       owner?.applyPreset(preset, openInNewTabs: false)
     } else if let tagRow = rows[i].tagRow {
@@ -606,6 +621,17 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     owner.activePane.openInNewTab(url)
     owner.window?.makeFirstResponder(owner.activePane.fileView)
   }
+  @objc private func openTrashMenuItem(_ sender: Any?) {
+    owner?.openTrash(sender)
+  }
+  @objc private func openTrashInNewTabMenuItem(_ sender: Any?) {
+    guard let owner else { return }
+    owner.activePane.openTrashInNewTab()
+    owner.window?.makeFirstResponder(owner.activePane.fileView)
+  }
+  @objc private func openTrashInFinderMenuItem(_ sender: Any?) {
+    owner?.openTrashInFinder(sender)
+  }
   @objc private func showRowInfo(_ sender: NSMenuItem) {
     guard let url = sender.representedObject as? URL else { return }
     owner?.showGetInfo(for: url)
@@ -654,8 +680,21 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
             options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty else { return nil }
     return (tagRow.tag, urls)
   }
+  func trashDropURLs(pasteboard: NSPasteboard, sourceOperations: NSDragOperation,
+                     row: Int, operation: NSTableView.DropOperation) -> [URL]? {
+    guard owner?.busy != true, operation == .on, rows.indices.contains(row), rows[row].isTrash,
+          sourceOperations.contains(.copy),
+          let urls = pasteboard.readObjects(forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty,
+          !urls.allSatisfy({ DirectoryService.isPathInTrash($0) }) else { return nil }
+    return urls
+  }
   func tableView(_ tableView: NSTableView, validateDrop info: any NSDraggingInfo,
                  proposedRow row: Int, proposedDropOperation operation: NSTableView.DropOperation) -> NSDragOperation {
+    if trashDropURLs(pasteboard: info.draggingPasteboard, sourceOperations: info.draggingSourceOperationMask,
+                     row: row, operation: operation) != nil {
+      return .copy
+    }
     if tagDropTarget(pasteboard: info.draggingPasteboard, sourceOperations: info.draggingSourceOperationMask,
                      row: row, operation: operation) != nil {
       return .copy
@@ -678,6 +717,11 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
   func tableView(_ tableView: NSTableView, acceptDrop info: any NSDraggingInfo,
                  row: Int, dropOperation: NSTableView.DropOperation) -> Bool {
     guard let owner else { return false }
+    if let urls = trashDropURLs(pasteboard: info.draggingPasteboard, sourceOperations: info.draggingSourceOperationMask,
+                                row: row, operation: dropOperation) {
+      owner.trashDroppedURLs(urls)
+      return true
+    }
     if let drop = tagDropTarget(pasteboard: info.draggingPasteboard, sourceOperations: info.draggingSourceOperationMask,
                                 row: row, operation: dropOperation) {
       let added = TagStore.shared.assign(tagID: drop.tag.id, to: drop.urls.map(\.path))
@@ -701,6 +745,22 @@ extension SidebarController: NSMenuDelegate {
     let row = table.clickedRow
     guard rows.indices.contains(row) else { return }
     let data = rows[row]
+    if data.isTrash {
+      let open = NSMenuItem(title: L("ゴミ箱を開く"), action: #selector(openTrashMenuItem(_:)), keyEquivalent: "")
+      open.target = self
+      menu.addItem(open)
+
+      let openTab = NSMenuItem(title: L("新しいタブで開く"), action: #selector(openTrashInNewTabMenuItem(_:)), keyEquivalent: "")
+      openTab.target = self
+      menu.addItem(openTab)
+
+      menu.addItem(.separator())
+
+      let finder = NSMenuItem(title: L("Finderでゴミ箱を開く"), action: #selector(openTrashInFinderMenuItem(_:)), keyEquivalent: "")
+      finder.target = self
+      menu.addItem(finder)
+      return
+    }
     if data.offersPresetAddition {
       let save = NSMenuItem(title: L("現在のペインをプリセットに保存…"), action: #selector(saveCurrentPreset), keyEquivalent: "")
       save.target = self

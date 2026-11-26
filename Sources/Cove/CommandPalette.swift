@@ -265,6 +265,7 @@ extension BrowserWindowController {
         (L("対向ペインへ移動…"), "F6", "arrow.right.doc.on.clipboard", "move transfer", #selector(moveToOther(_:))),
         (L("新規フォルダ…"), "⇧⌘N", "folder.badge.plus", "new folder", #selector(newFolder(_:))),
         (L("新しいタグを作成…"), "⌃⌘T", "tag", "new tag create タグ", #selector(newTag(_:))),
+        (L("Finderでゴミ箱を開く"), "", "trash", "trash finder gomi ゴミ箱 ごみばこ", #selector(openTrashInFinder(_:))),
         (L("名前を変更…"), "↩", "pencil", "rename", #selector(renameSelected(_:))),
         (L("複製"), "⌘D", "plus.square.on.square", "duplicate copy", #selector(duplicateSelected(_:))),
         (L("ゴミ箱に入れる…"), "⌘⌫", "trash", "trash delete remove", #selector(trashSelected(_:))),
@@ -279,19 +280,19 @@ extension BrowserWindowController {
             NSApp.sendAction(selector, to: self, from: item)
           }))
       }
-      if !activePane.isShowingTag {
+      if !activePane.isVirtualLocation {
         entries.append(PaletteEntry(
           title: L("現在のフォルダをGhosttyで開く"), detail: L("操作 ・ ") + activePane.url.lastPathComponent,
           symbol: "terminal", keywords: "ghostty terminal shell 端末",
           run: { [weak self] in
-            guard let self, !self.activePane.isShowingTag else { return }
+            guard let self, !self.activePane.isVirtualLocation else { return }
             self.openGhostty(at: self.activePane.url)
           }))
         entries.append(PaletteEntry(
           title: L("現在のフォルダパスをコピー"), detail: L("操作 ・ ") + activePane.url.path,
           symbol: "doc.on.doc", keywords: "copy folder path directory",
           run: { [weak self] in
-            guard let self, !self.activePane.isShowingTag else { return }
+            guard let self, !self.activePane.isVirtualLocation else { return }
             self.activePane.copyFolderPath()
           }))
       }
@@ -384,6 +385,16 @@ extension BrowserWindowController {
         }
       }
     }
+    entries.append(PaletteEntry(
+      title: L("ゴミ箱"),
+      detail: L("場所") + " ・ " + DirectoryService.homeTrashURL().path,
+      symbol: "trash",
+      keywords: "trash bin gomi ゴミ箱 ごみばこ",
+      run: { [weak self] in
+        guard let self else { return }
+        self.activePane.openTrash()
+        self.window?.makeFirstResponder(self.activePane.fileView)
+      }))
     for preset in PresetStore.shared.presets where !busy {
       entries.append(PaletteEntry(
         title: preset.name,

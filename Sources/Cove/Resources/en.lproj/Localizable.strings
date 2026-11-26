@@ -472,3 +472,13 @@
 "形式別" = "By Format";
 "読取不可: %@件" = "%@ unreadable";
 "他 %@形式" = "%@ more formats";
+"ゴミ箱" = "Trash";
+"ゴミ箱を開く" = "Open Trash";
+"ゴミ箱は空です" = "Trash is empty";
+"ゴミ箱を読み込めません" = "Cannot load Trash";
+"Finderでゴミ箱を開く" = "Open Trash in Finder";
+"フルディスクアクセスを開く…" = "Open Full Disk Access…";
+"フルディスクアクセスが必要です" = "Full Disk Access required";
+"ゴミ箱を表示するには、システム設定の「フルディスクアクセス」でCoveを許可してください。" = "Allow Cove in System Settings > Full Disk Access to view Trash.";
+"ファイルをドロップしてゴミ箱へ移動" = "Drop files here to move to Trash";
+" ・ %@ボリューム読取不可" = " · %@ volumes unreadable";
