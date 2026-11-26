@@ -345,7 +345,7 @@ extension PaneController: NSCollectionViewDataSource, NSCollectionViewDelegate {
     let entry = rows[path.item]
     item.configure(
       entry,
-      density: Double(table.rowHeight),
+      density: density,
       folderSize: folderSize(for: entry),
       folderSizePending: isFolderSizePending(for: entry))
     return item

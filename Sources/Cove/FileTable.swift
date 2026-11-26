@@ -40,6 +40,7 @@ import AppKit
   var preview: (() -> Void)?
   var renameItem: (() -> Void)?
   var openItem: (() -> Void)?
+  var navigateDisclosure: ((Bool) -> Bool)?
   var copyFiles: (() -> Void)?
   var pasteFiles: (() -> Void)?
   var undoFiles: (() -> Void)?
@@ -105,6 +106,8 @@ import AppKit
       breadcrumbRight?()
       return
     }
+    if mods.isEmpty, event.keyCode == 123 || event.keyCode == 124,
+       navigateDisclosure?(event.keyCode == 124) == true { return }
     super.keyDown(with: event)
   }
   override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {

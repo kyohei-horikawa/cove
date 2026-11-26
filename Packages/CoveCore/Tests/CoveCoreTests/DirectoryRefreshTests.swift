@@ -66,3 +66,17 @@ private actor DirectoryEventCounter {
   #expect(await counter.count > 0)
   withExtendedLifetime(watcher) {}
 }
+
+@Test func directoryEventsRefreshOnlyExpandedDescendantListings() {
+  let scope = DirectoryEventScope(path: "/private/tmp/cove-watch-test")
+  let expanded: Set<String> = ["Parent", "Parent/Nested"]
+  #expect(scope.affectsExpandedListing(
+    eventPath: "/tmp/cove-watch-test/Parent/Nested/photo.txt", flags: 0, expandedRelativePaths: expanded))
+  #expect(!scope.affectsExpandedListing(
+    eventPath: "/tmp/cove-watch-test/Parent/Closed/photo.txt", flags: 0, expandedRelativePaths: expanded))
+  #expect(!scope.affectsExpandedListing(
+    eventPath: "/tmp/cove-watch-test-other/Parent/Nested/photo.txt", flags: 0, expandedRelativePaths: expanded))
+  #expect(scope.affectsExpandedListing(
+    eventPath: "/tmp/cove-watch-test/Parent", flags: FSEventStreamEventFlags(kFSEventStreamEventFlagMustScanSubDirs),
+    expandedRelativePaths: ["Parent/Nested"]))
+}
