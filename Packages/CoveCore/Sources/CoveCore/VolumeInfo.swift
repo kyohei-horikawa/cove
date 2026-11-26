@@ -67,6 +67,32 @@ public struct VolumeInfo: Equatable, Codable, Sendable {
     return min(1, max(0, Double(usedBytes) / Double(totalBytes)))
   }
 
+  /// Whether this volume should expose an Eject action in the UI (never true for `/`).
+  public var canEject: Bool {
+    Self.canEject(
+      mountURL: mountURL,
+      isRootFileSystem: mountURL.standardizedFileURL.path == "/",
+      isEjectable: isEjectable,
+      isRemovable: isRemovable,
+      isInternal: isInternal,
+      isLocal: isLocal)
+  }
+
+  /// Pure ejectability rule matching macOS Finder: external drives (`isInternal == false`),
+  /// removable media, ejectable disk images, and network shares are ejectable; `/` is never ejectable.
+  public static func canEject(
+    mountURL: URL,
+    isRootFileSystem: Bool?,
+    isEjectable: Bool?,
+    isRemovable: Bool?,
+    isInternal: Bool?,
+    isLocal: Bool?
+  ) -> Bool {
+    let path = mountURL.standardizedFileURL.path
+    if path == "/" || isRootFileSystem == true { return false }
+    return isEjectable == true || isRemovable == true || isInternal == false || isLocal == false
+  }
+
   /// Pure capacity calculation matching macOS Finder Get Info across APFS and ExFAT/FAT volumes.
   /// Note: macOS returns `0` (not `nil`) for `volumeAvailableCapacityForImportantUsage` on ExFAT,
   /// so purgeable space is only counted when `importantAvailable > rawAvailable`.

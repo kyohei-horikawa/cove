@@ -29,6 +29,24 @@ import Testing
   #expect(clamped.total == 0)
   #expect(clamped.available == 0)
   #expect(clamped.used == 0)
+
+  // Ejectability rule covers USB external SSDs/HDDs (where macOS reports ejectable=false, internal=false),
+  // removable media, disk images, and network shares while always protecting root `/`.
+  #expect(!VolumeInfo.canEject(
+    mountURL: URL(fileURLWithPath: "/"), isRootFileSystem: true,
+    isEjectable: false, isRemovable: false, isInternal: true, isLocal: true))
+  #expect(VolumeInfo.canEject(
+    mountURL: URL(fileURLWithPath: "/Volumes/NX-P4SE2TB"), isRootFileSystem: false,
+    isEjectable: false, isRemovable: false, isInternal: false, isLocal: true))
+  #expect(VolumeInfo.canEject(
+    mountURL: URL(fileURLWithPath: "/Volumes/SDCARD"), isRootFileSystem: false,
+    isEjectable: true, isRemovable: true, isInternal: false, isLocal: true))
+  #expect(VolumeInfo.canEject(
+    mountURL: URL(fileURLWithPath: "/Volumes/NAS"), isRootFileSystem: false,
+    isEjectable: false, isRemovable: false, isInternal: true, isLocal: false))
+  #expect(!VolumeInfo.canEject(
+    mountURL: URL(fileURLWithPath: "/Volumes/InternalData"), isRootFileSystem: false,
+    isEjectable: false, isRemovable: false, isInternal: true, isLocal: true))
 }
 
 @Test func directoryServiceReadsVolumeAndItemInfoWithoutFollowingSymlinks() async throws {
