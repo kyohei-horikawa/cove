@@ -56,9 +56,11 @@ public enum FileIntegrity {
 public struct UndoOutcome: Sendable, Equatable {
   public let message: String
   public let revealedURL: URL?
-  public init(message: String, revealedURL: URL?) {
+  public let previousURL: URL?
+  public init(message: String, revealedURL: URL?, previousURL: URL? = nil) {
     self.message = message
     self.revealedURL = revealedURL
+    self.previousURL = previousURL
   }
 }
 
@@ -266,6 +268,7 @@ public actor FileOperations: FileOperating {
   public func undoWithOutcome() throws -> UndoOutcome {
     guard let last = undoStack.last else { throw CoveError.noUndo }
     let revealed: URL?
+    let previous: URL?
     switch last {
     case .folder(let url, let id):
       try same(url, id)
@@ -277,6 +280,7 @@ public actor FileOperations: FileOperating {
       try fm.trashItem(at: url, resultingItemURL: nil)
       try log("done:undo-create", url)
       revealed = nil
+      previous = nil
     case .rename(let current, let original, let id):
       try same(current, id)
       let caseOnly = isCaseOnlySameEntry(current, original)
@@ -290,6 +294,7 @@ public actor FileOperations: FileOperating {
       }
       try log("done:undo-restore", current, original)
       revealed = original
+      previous = current
     case .trash(let current, let original, let id):
       try same(current, id)
       try ensureFree(original)
@@ -298,8 +303,9 @@ public actor FileOperations: FileOperating {
       try exclusiveRename(current, original)
       try log("done:undo-restore", current, original)
       revealed = original
+      previous = nil
     }
     undoStack.removeLast()
-    return UndoOutcome(message: "操作を取り消しました", revealedURL: revealed)
+    return UndoOutcome(message: "操作を取り消しました", revealedURL: revealed, previousURL: previous)
   }
 }
