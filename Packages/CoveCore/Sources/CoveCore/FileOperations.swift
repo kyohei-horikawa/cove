@@ -98,6 +98,34 @@ public struct UndoOutcome: Sendable, Equatable {
   }
 }
 
+public struct EmptyTrashFailure: Sendable, Equatable {
+  public let path: String
+  public let reason: String
+  public init(path: String, reason: String) {
+    self.path = path
+    self.reason = reason
+  }
+}
+
+public struct EmptyTrashOutcome: Sendable, Equatable {
+  public let removedCount: Int
+  public let failures: [EmptyTrashFailure]
+  public let inaccessibleDirectories: [URL]
+  public let permissionDenied: Bool
+
+  public init(
+    removedCount: Int,
+    failures: [EmptyTrashFailure] = [],
+    inaccessibleDirectories: [URL] = [],
+    permissionDenied: Bool = false
+  ) {
+    self.removedCount = removedCount
+    self.failures = failures
+    self.inaccessibleDirectories = inaccessibleDirectories
+    self.permissionDenied = permissionDenied
+  }
+}
+
 public actor FileOperations: FileOperating {
   private let fm = FileManager.default
   private let journalURL: URL
@@ -346,6 +374,119 @@ public actor FileOperations: FileOperating {
     try fm.trashItem(at: url, resultingItemURL: &result)
     if let trashed = result as URL? { undoStack.append(.trash(trashed, url, id)) }
     logBestEffort("done:trash", url, result as URL?)
+  }
+
+  /// Permanently removes direct children of verified Trash directories only.
+  /// Never removes the Trash directory itself, never deletes outside Trash, and never follows symlinks.
+  public func emptyTrash(
+    in directories: [URL]? = nil,
+    homeTrash: URL = DirectoryService.homeTrashURL()
+  ) throws -> EmptyTrashOutcome {
+    try Task.checkCancellation()
+    let dirs = directories ?? DirectoryService.trashDirectories(homeTrash: homeTrash)
+    var removedCount = 0
+    var failures: [EmptyTrashFailure] = []
+    var inaccessible: [URL] = []
+    var scannedCount = 0
+    var sawPermissionDenied = false
+
+    for rawDir in dirs {
+      try Task.checkCancellation()
+      let dir = URL(fileURLWithPath: rawDir.standardizedFileURL.path)
+      guard DirectoryService.isPathInTrash(dir, homeTrash: homeTrash) else {
+        throw CoveError.unsupported("ゴミ箱以外のフォルダは空にできません: \(dir.path)")
+      }
+      let dirValues: URLResourceValues
+      do {
+        dirValues = try dir.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+      } catch let error where DirectoryService.isTrashPermissionError(error) {
+        inaccessible.append(dir)
+        sawPermissionDenied = true
+        continue
+      } catch {
+        continue
+      }
+      guard dirValues.isSymbolicLink != true else {
+        inaccessible.append(dir)
+        continue
+      }
+      if dirValues.isDirectory != true {
+        continue
+      }
+
+      let children: [URL]
+      do {
+        children = try fm.contentsOfDirectory(
+          at: dir,
+          includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+          options: [])
+        scannedCount += 1
+      } catch let error where DirectoryService.isTrashPermissionError(error) {
+        inaccessible.append(dir)
+        sawPermissionDenied = true
+        continue
+      } catch let error as CocoaError
+        where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile
+      {
+        continue
+      } catch {
+        inaccessible.append(dir)
+        continue
+      }
+
+      guard !children.isEmpty else { continue }
+      try log("begin:empty-trash", dir)
+      for child in children {
+        try Task.checkCancellation()
+        let childURL = URL(fileURLWithPath: dir.appendingPathComponent(child.lastPathComponent).standardizedFileURL.path)
+        guard DirectoryService.isPathInTrash(childURL, homeTrash: homeTrash), childURL.path != dir.path else {
+          continue
+        }
+        let childValues = try? childURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        if childValues?.isDirectory == true && childValues?.isSymbolicLink != true {
+          // Make read-only trashed subdirectories writable without following symlinks.
+          var stack: [URL] = [childURL]
+          while let currentDir = stack.popLast() {
+            _ = currentDir.withUnsafeFileSystemRepresentation { ptr -> Int32 in
+              guard let ptr else { return -1 }
+              return chmod(ptr, 0o700)
+            }
+            if let grandChildren = try? fm.contentsOfDirectory(
+              at: currentDir, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey], options: [])
+            {
+              for gc in grandChildren {
+                if let v = try? gc.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+                   v.isDirectory == true, v.isSymbolicLink != true
+                {
+                  stack.append(gc)
+                }
+              }
+            }
+          }
+        }
+        do {
+          try fm.removeItem(at: childURL)
+          removedCount += 1
+        } catch {
+          failures.append(EmptyTrashFailure(path: childURL.path, reason: error.localizedDescription))
+        }
+      }
+      logBestEffort("done:empty-trash", dir)
+    }
+
+    // Prune undo entries whose trashed files were just permanently deleted.
+    undoStack.removeAll { item in
+      if case .trash(let trashedURL, _, _) = item {
+        return !exists(trashedURL)
+      }
+      return false
+    }
+
+    return EmptyTrashOutcome(
+      removedCount: removedCount,
+      failures: failures,
+      inaccessibleDirectories: inaccessible,
+      permissionDenied: sawPermissionDenied && scannedCount == 0)
   }
   public func undo() throws -> String {
     try undoWithOutcome().message

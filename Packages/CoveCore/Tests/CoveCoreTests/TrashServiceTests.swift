@@ -56,3 +56,48 @@ import Testing
   #expect(DirectoryService.isPathInTrash(fileB, homeTrash: homeTrash))
   #expect(!DirectoryService.isPathInTrash(root.appendingPathComponent("normal.jpg"), homeTrash: homeTrash))
 }
+
+@Test func fileOperationsEmptyTrashDeletesOnlyInsideTrashPreservesSymlinkTargetsAndRefusesNonTrash() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent("cove-empty-trash-\(UUID().uuidString)", isDirectory: true)
+  let homeTrash = root.appendingPathComponent(".Trash", isDirectory: true)
+  let outsideDir = root.appendingPathComponent("ImportantPhotos", isDirectory: true)
+  let outsideFile = outsideDir.appendingPathComponent("keep.arw")
+  let trashedSubdir = homeTrash.appendingPathComponent("ReadOnlyFolder", isDirectory: true)
+  let journal = root.appendingPathComponent("ops.jsonl")
+  try FileManager.default.createDirectory(at: trashedSubdir, withIntermediateDirectories: true)
+  try FileManager.default.createDirectory(at: outsideDir, withIntermediateDirectories: true)
+  try Data("precious".utf8).write(to: outsideFile)
+  try Data("trash-file".utf8).write(to: homeTrash.appendingPathComponent("discard.txt"))
+  try Data("nested".utf8).write(to: trashedSubdir.appendingPathComponent("inner.txt"))
+  let linkToOutside = homeTrash.appendingPathComponent("link-to-photos")
+  try FileManager.default.createSymbolicLink(atPath: linkToOutside.path, withDestinationPath: outsideDir.path)
+  _ = trashedSubdir.withUnsafeFileSystemRepresentation { p in p.map { chmod($0, 0o500) } ?? -1 }
+  defer {
+    _ = trashedSubdir.withUnsafeFileSystemRepresentation { p in p.map { chmod($0, 0o700) } ?? -1 }
+    try? FileManager.default.removeItem(at: root)
+  }
+
+  let ops = FileOperations(journalURL: journal)
+
+  // Refuses any non-Trash directory unconditionally.
+  await #expect(throws: (any Error).self) {
+    _ = try await ops.emptyTrash(in: [outsideDir], homeTrash: homeTrash)
+  }
+  #expect(FileManager.default.fileExists(atPath: outsideFile.path))
+
+  // Emptying Trash deletes direct children (including read-only subfolders and symlinks)
+  // while keeping the Trash folder itself and all external symlink targets intact.
+  let outcome = try await ops.emptyTrash(in: [homeTrash], homeTrash: homeTrash)
+  #expect(outcome.removedCount == 3)
+  #expect(outcome.failures.isEmpty)
+  #expect(!outcome.permissionDenied)
+  #expect(FileManager.default.fileExists(atPath: homeTrash.path))
+  #expect(try FileManager.default.contentsOfDirectory(atPath: homeTrash.path).isEmpty)
+  #expect(FileManager.default.fileExists(atPath: outsideFile.path))
+  #expect(try Data(contentsOf: outsideFile) == Data("precious".utf8))
+
+  // Audit log recorded begin:empty-trash and done:empty-trash.
+  let logText = try String(contentsOf: journal, encoding: .utf8)
+  #expect(logText.contains("begin:empty-trash"))
+  #expect(logText.contains("done:empty-trash"))
+}
