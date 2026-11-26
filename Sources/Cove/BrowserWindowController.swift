@@ -1203,12 +1203,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     status(next ? L("フォルダサイズの自動計算をオンにしました") : L("フォルダサイズの自動計算をオフにしました"))
   }
   @objc func increaseDisplaySize(_ sender: Any?) {
-    guard let height = [24.0, 30.0, 38.0].first(where: { $0 > Double(activePane.table.rowHeight) }) else { return }
+    guard let height = [24.0, 30.0, 38.0].first(where: { $0 > activePane.density }) else { return }
     activePane.setDensity(height)
     saveState()
   }
   @objc func decreaseDisplaySize(_ sender: Any?) {
-    guard let height = [38.0, 30.0, 24.0].first(where: { $0 < Double(activePane.table.rowHeight) }) else { return }
+    guard let height = [38.0, 30.0, 24.0].first(where: { $0 < activePane.density }) else { return }
     activePane.setDensity(height)
     saveState()
   }
@@ -1660,10 +1660,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       item.state = (activePane.currentSortAscending ? 1 : 0) == item.tag ? .on : .off
       return mainWindowKey
     }
-    if a == #selector(increaseDisplaySize(_:)) { return mainWindowKey && activePane.table.rowHeight < 38 }
-    if a == #selector(decreaseDisplaySize(_:)) { return mainWindowKey && activePane.table.rowHeight > 24 }
+    if a == #selector(increaseDisplaySize(_:)) { return mainWindowKey && activePane.density < 38 }
+    if a == #selector(decreaseDisplaySize(_:)) { return mainWindowKey && activePane.density > 24 }
     if a == #selector(setDensity(_:)) {
-      item.state = Int(activePane.table.rowHeight) == item.tag ? .on : .off
+      item.state = Int(activePane.density) == item.tag ? .on : .off
       return mainWindowKey
     }
     if a == #selector(toggleHidden(_:)) { item.state = activePane.showHidden ? .on : .off; return mainWindowKey }

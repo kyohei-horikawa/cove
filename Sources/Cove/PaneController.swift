@@ -225,6 +225,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   private var snapshotShowHidden = false
   private var pendingWatchRefresh = false
   private var watchRefreshTask: Task<Void, Never>?
+  private(set) var density = 30.0
   let table = FileTable()
   let grid = FileGrid()
   let contentScroll = NSScrollView()
@@ -383,7 +384,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     table.headerView = NSTableHeaderView()
     table.usesAlternatingRowBackgroundColors = false
     table.style = .inset
-    table.rowHeight = 30
+    table.rowHeight = 24
     table.intercellSpacing = NSSize(width: 12, height: 2)
     table.allowsMultipleSelection = true
     table.allowsEmptySelection = true
@@ -2581,7 +2582,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     guard rows.indices.contains(row), let id = tableColumn?.identifier else { return nil }
     let e = rows[row]
     let cell = (table.makeView(withIdentifier: id, owner: self) as? NSTableCellView) ?? makeCell(id)
-    let nameSize: CGFloat = table.rowHeight < 30 ? 12 : table.rowHeight > 30 ? 15 : 13
+    let nameSize: CGFloat = density < 30 ? 12 : density > 30 ? 15 : 13
     let detailSize = nameSize - 1
     let monospaced = id.rawValue == "size" || id.rawValue == "created" || id.rawValue == "modified"
     cell.textField?.font = id.rawValue == "name" ? .systemFont(ofSize: nameSize)
@@ -2592,7 +2593,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     case "name":
       cell.textField?.stringValue = e.name
       if let nameCell = cell as? NameTableCellView {
-        let iconSize: CGFloat = table.rowHeight < 30 ? 16 : table.rowHeight > 30 ? 26 : 20
+        let iconSize: CGFloat = density < 30 ? 16 : density > 30 ? 26 : 20
         nameCell.setIconSize(iconSize)
         nameCell.tagDots.colors = itemTags.map(\.color)
       }
@@ -2809,8 +2810,9 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   func setDensity(_ requested: Double) {
     let height = [24.0, 30.0, 38.0].contains(requested) ? requested : 30
     let selected = Set(selection.map(\.url))
-    table.rowHeight = CGFloat(height)
-    table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<rows.count))
+    // The density also sets typography and tile size and is persisted in workspaces.
+    density = height
+    table.rowHeight = height == 24 ? 20 : height == 38 ? 31 : 24
     if let layout = grid.collectionViewLayout as? LeadingGridLayout {
       layout.itemSize = LeadingGridLayout.tileSize(for: height)
       layout.invalidateLayout()
@@ -2936,7 +2938,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   var saved: SavedPane {
     SavedPane(paths: tabs.map { $0.url.path }, selectedTab: tabIndex, showHidden: showHidden,
       viewMode: viewMode.rawValue, kindFilter: kindFilter.rawValue,
-      rowHeight: isViewLoaded ? Double(table.rowHeight) : initialDisplay?.rowHeight,
+      rowHeight: isViewLoaded ? density : initialDisplay?.rowHeight,
       sortKey: isViewLoaded ? table.sortDescriptors.first?.key : initialDisplay?.sortKey,
       sortAscending: isViewLoaded ? table.sortDescriptors.first?.ascending : initialDisplay?.sortAscending,
       visibleColumns: isViewLoaded ? table.tableColumns.filter { !$0.isHidden }.map { $0.identifier.rawValue }
