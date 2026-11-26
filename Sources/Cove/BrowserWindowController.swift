@@ -371,7 +371,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   func status(_ text: String) {
     statusLabel.stringValue = text
     statusLabel.toolTip = text
-    let spinning = busy || statisticsRunning
+    let spinning = busy || statisticsRunning || !ejectingVolumePaths.isEmpty
     operationSpinner.isHidden = !spinning
     if spinning { operationSpinner.startAnimation(nil) } else { operationSpinner.stopAnimation(nil) }
     statusNotice.isHidden = false
@@ -379,7 +379,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   }
   private func scheduleStatusDismiss() {
     statusDismissTask?.cancel()
-    guard !busy && !statisticsRunning else { return }
+    guard !busy && !statisticsRunning && ejectingVolumePaths.isEmpty else { return }
     statusDismissTask = Task { [weak self] in
       do { try await Task.sleep(for: .seconds(3)) } catch { return }
       guard !Task.isCancelled else { return }
@@ -590,8 +590,15 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     window?.makeFirstResponder(activePane.fileView)
   }
   var onEjectBusyAlert: ((_ title: String, _ message: String) -> Void)?
+  var inspectEjectBusyVolume: @MainActor (URL) async -> [VolumeBusyEntry] = { url in
+    let apps = VolumeEjectAlert.captureRunningApps()
+    return await VolumeBusyProcessInspector.inspect(volumeURL: url, runningApps: apps)
+  }
   func isEjectingVolume(_ url: URL) -> Bool {
     ejectingVolumePaths.contains(url.standardizedFileURL.path)
+  }
+  func canEjectVolume(_ url: URL) -> Bool {
+    url.isFileURL && url.standardizedFileURL.path != "/" && !busy && !isEjectingVolume(url)
   }
   func isOnEjectingVolume(_ url: URL) -> Bool {
     let path = url.standardizedFileURL.path
@@ -613,14 +620,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   func ejectVolume(at volumeURL: URL, name: String) {
     let stdURL = URL(fileURLWithPath: volumeURL.standardizedFileURL.path)
     let mountPath = stdURL.path
-    guard mountPath != "/", !busy, !ejectingVolumePaths.contains(mountPath) else {
+    guard canEjectVolume(volumeURL) else {
       NSSound.beep()
       return
     }
     ejectingVolumePaths.insert(mountPath)
-    sidebar.refresh(preserveKeyboardSelection: true)
+    sidebar.updateEjectControl(for: stdURL)
     status(L("「%@」を取り出しています…", name))
-    operationSpinner.startAnimation(nil)
 
     func onVolume(_ url: URL) -> Bool {
       let path = url.standardizedFileURL.path
@@ -664,10 +670,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
         }.value
         guard let self else { return }
         self.ejectingVolumePaths.remove(mountPath)
-        if !self.busy && !self.statisticsRunning {
-          self.operationSpinner.stopAnimation(nil)
-          self.operationSpinner.isHidden = true
-        }
+        self.sidebar.removeEjectedVolume(at: stdURL)
         let home = FileManager.default.homeDirectoryForCurrentUser
         if clearedPreview && self.previewURLs.isEmpty { previewPanel?.orderOut(nil) }
         for pane in self.panes where pane.isViewLoaded && !pane.isVirtualLocation {
@@ -675,10 +678,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
             pane.navigate(home)
           }
         }
-        self.sidebar.refreshVolumes()
         self.getInfoController?.model.reload()
         self.status(L("「%@」を取り出しました", name))
-        self.scheduleStatusDismiss()
       } catch {
         guard let self else { return }
         let failure = error as NSError
@@ -688,17 +689,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
         if isBusyError {
           // Inspect off the UI thread with a strict timeout before reloading Cove's panes
           // so Cove itself does not race with the scan.
-          let apps = VolumeEjectAlert.captureRunningApps()
-          busyEntries = await VolumeBusyProcessInspector.inspect(
-            volumeURL: stdURL,
-            timeout: VolumeBusyProcessInspector.defaultTimeout,
-            runningApps: apps)
+          busyEntries = await self.inspectEjectBusyVolume(stdURL)
         }
         self.ejectingVolumePaths.remove(mountPath)
-        if !self.busy && !self.statisticsRunning {
-          self.operationSpinner.stopAnimation(nil)
-          self.operationSpinner.isHidden = true
-        }
+        self.sidebar.updateEjectControl(for: stdURL)
         let visibleSet = Set(self.layout.visibleIndices)
         for (idx, pane) in self.panes.enumerated()
           where visibleSet.contains(idx) && pane.isViewLoaded && !pane.isVirtualLocation && onVolume(pane.url)
@@ -708,9 +702,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
         if infoReads != nil { self.getInfoController?.model.reload() }
         if clearedInspector { self.updateInspector() }
         if clearedPreview { self.syncQuickLook(for: self.activePane.selection) }
-        self.sidebar.refresh(preserveKeyboardSelection: true)
         self.status(L("「%@」を取り出せませんでした", name))
-        self.scheduleStatusDismiss()
         if isBusyError {
           let title = L("「%@」を取り出せませんでした", name)
           let message = VolumeEjectAlert.informativeText(for: busyEntries)
@@ -1603,7 +1595,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     if a == #selector(ejectSelectedVolume(_:)) {
       if let target = ejectTargetVolume() {
         item.title = L("「%@」を取り出す", target.name)
-        return mainWindowKey && !busy && !isEjectingVolume(target.url)
+        return mainWindowKey && canEjectVolume(target.url)
       }
       item.title = L("ボリュームを取り出す")
       return false

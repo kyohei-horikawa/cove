@@ -306,11 +306,11 @@ extension SharedStoreTests {
       try? FileManager.default.removeItem(at: tmp)
     }
 
-    #expect(try runTool("/usr/bin/hdiutil", [
+    try #require(try runTool("/usr/bin/hdiutil", [
       "create", "-size", "2m", "-fs", "HFS+", "-volname", "CoveBusyRetry", dmgURL.path,
     ]) == 0)
-    #expect(try runTool("/usr/bin/hdiutil", [
-      "attach", "-nobrowse", "-mountpoint", mountURL.path, dmgURL.path,
+    try #require(try runTool("/usr/bin/hdiutil", [
+      "attach", "-mountpoint", mountURL.path, dmgURL.path,
     ]) == 0)
 
     let secretDoc = mountURL.appendingPathComponent("confidential-draft.txt")
@@ -338,14 +338,62 @@ extension SharedStoreTests {
     browser.onEjectBusyAlert = { title, message in
       alerts.append((title, message))
     }
+    let sidebar = browser.sidebar
+    let column = try #require(sidebar.table.tableColumns.first)
+    func volumeRow() -> Int? {
+      sidebar.rows.firstIndex { $0.isEjectableVolume && $0.url?.standardizedFileURL.path == mountURL.standardizedFileURL.path }
+    }
+    let sidebarDeadline = ContinuousClock.now + .seconds(5)
+    while volumeRow() == nil && ContinuousClock.now < sidebarDeadline {
+      try await Task.sleep(for: .milliseconds(25))
+    }
+    let row = try #require(volumeRow())
+    let volumeName = sidebar.rows[row].title
+    func descendants(of view: NSView) -> [NSView] {
+      view.subviews + view.subviews.flatMap { descendants(of: $0) }
+    }
+    let idleCell = try #require(sidebar.tableView(sidebar.table, viewFor: column, row: row))
+    let eject = try #require(descendants(of: idleCell).compactMap { $0 as? NSButton }.first)
+    let contextAction = NSSelectorFromString("ejectVolumeMenuItem:")
+    let contextItem = NSMenuItem(title: "", action: contextAction, keyEquivalent: "")
+    contextItem.target = sidebar
+    contextItem.representedObject = (mountURL, volumeName)
+    #expect(sidebar.validateMenuItem(contextItem))
+    func expectProgress() throws {
+      let currentRow = try #require(volumeRow())
+      let cell = try #require(sidebar.tableView(sidebar.table, viewFor: column, row: currentRow))
+      let views = descendants(of: cell)
+      let progress = try #require(views.compactMap { $0 as? NSProgressIndicator }.first)
+      #expect(progress.style == .spinning)
+      #expect(progress.isIndeterminate)
+      #expect(progress.isAccessibilityElement())
+      #expect(progress.accessibilityLabel() == L("「%@」を取り出しています…", volumeName))
+      #expect(!views.contains { $0 is NSButton })
+      #expect(!sidebar.validateMenuItem(contextItem))
+    }
+    var inspections = 0
+    browser.inspectEjectBusyVolume = { url in
+      inspections += 1
+      try? await Task.sleep(for: .milliseconds(350))
+      #expect(throws: Never.self) { try expectProgress() }
+      return await VolumeBusyProcessInspector.inspect(
+        volumeURL: url, timeout: .seconds(3), runningApps: VolumeEjectAlert.captureRunningApps())
+    }
 
     // 1. First eject fails with busy and reports the holding process without leaking paths/filenames.
-    browser.ejectVolume(at: mountURL, name: "CoveBusyRetry")
+    eject.performClick(nil)
+    try expectProgress()
+    try #require(browser.ejectTargetVolume()?.url.standardizedFileURL.path == mountURL.standardizedFileURL.path)
+    browser.ejectSelectedVolume(nil)
+    _ = sidebar.perform(contextAction, with: contextItem)
     let alertDeadline = ContinuousClock.now + .seconds(10)
     while alerts.isEmpty && ContinuousClock.now < alertDeadline {
       try await Task.sleep(for: .milliseconds(50))
     }
     let firstAlert = try #require(alerts.first)
+    #expect(inspections == 1)
+    #expect(!browser.isEjectingVolume(mountURL))
+    #expect(sidebar.validateMenuItem(contextItem))
     #expect(firstAlert.title == L("「%@」を取り出せませんでした", "CoveBusyRetry"))
     #expect(firstAlert.message.contains("sleep"))
     #expect(!firstAlert.message.contains("confidential-draft"))
@@ -368,6 +416,7 @@ extension SharedStoreTests {
       try await Task.sleep(for: .milliseconds(50))
     }
     #expect(alerts.count == 1)
+    #expect(volumeRow() == nil)
     #expect(browser.activePane.url.standardizedFileURL.path == homePath)
     #expect(!FileManager.default.fileExists(atPath: secretDoc.path))
   }

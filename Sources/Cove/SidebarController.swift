@@ -191,6 +191,17 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
       refresh()
     }
   }
+  func updateEjectControl(for volumeURL: URL) {
+    guard let row = rows.firstIndex(where: {
+      $0.isEjectableVolume && $0.url?.standardizedFileURL.path == volumeURL.path
+    }) else { return }
+    table.reloadData(forRowIndexes: IndexSet(integer: row), columnIndexes: IndexSet(integer: 0))
+  }
+  func removeEjectedVolume(at volumeURL: URL) {
+    cachedVolumes.removeAll { $0.url.standardizedFileURL.path == volumeURL.path }
+    refresh(preserveKeyboardSelection: true)
+    refreshVolumes()
+  }
   func refresh(preserveKeyboardSelection: Bool = false) {
     let sidebarFocused = view.window?.firstResponder === table
     let previousSelectedRow: Row? = (preserveKeyboardSelection || sidebarFocused) && rows.indices.contains(table.selectedRow)
@@ -387,7 +398,7 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     cell.imageView = icon
     cell.textField = text
     var textTrailing = cell.trailingAnchor
-    var volumeEject: VolumeEjectButton?
+    var volumeAccessory: NSView?
     if let path = data.favoritePath {
       let remove = FavoriteRemoveButton(
         image: NSImage(systemSymbolName: "xmark", accessibilityDescription: L("お気に入りから削除")) ?? NSImage(),
@@ -411,31 +422,46 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
       ])
       textTrailing = remove.leadingAnchor
     } else if data.isEjectableVolume, let volumeURL = data.url {
-      let eject = VolumeEjectButton(
-        image: NSImage(systemSymbolName: "eject.fill", accessibilityDescription: L("%@を取り出す", data.title)) ?? NSImage(),
-        target: self, action: #selector(ejectVolumeButton(_:)))
-      eject.volumeURL = volumeURL
-      eject.volumeName = data.title
-      eject.toolTip = L("%@を取り出す", data.title)
-      eject.setAccessibilityLabel(L("%@を取り出す", data.title))
-      eject.bezelStyle = .inline
-      eject.isBordered = true
-      eject.showsBorderOnlyWhileMouseInside = true
-      eject.symbolConfiguration = .init(pointSize: 10, weight: .medium)
-      eject.contentTintColor = .secondaryLabelColor
-      eject.isEnabled = owner?.busy != true && owner?.isEjectingVolume(volumeURL) != true
-      eject.translatesAutoresizingMaskIntoConstraints = false
-      volumeEject = eject
-      cell.accessoryButton = eject
+      let accessory: NSView
+      if owner?.isEjectingVolume(volumeURL) == true {
+        let progress = NSProgressIndicator()
+        let label = L("「%@」を取り出しています…", data.title)
+        progress.style = .spinning
+        progress.controlSize = .small
+        progress.isIndeterminate = true
+        progress.toolTip = label
+        progress.setAccessibilityElement(true)
+        progress.setAccessibilityLabel(label)
+        accessory = progress
+      } else {
+        let label = L("%@を取り出す", data.title)
+        let eject = VolumeEjectButton(
+          image: NSImage(systemSymbolName: "eject.fill", accessibilityDescription: label) ?? NSImage(),
+          target: self, action: #selector(ejectVolumeButton(_:)))
+        eject.volumeURL = volumeURL
+        eject.volumeName = data.title
+        eject.toolTip = label
+        eject.setAccessibilityLabel(label)
+        eject.bezelStyle = .inline
+        eject.isBordered = true
+        eject.showsBorderOnlyWhileMouseInside = true
+        eject.symbolConfiguration = .init(pointSize: 10, weight: .medium)
+        eject.contentTintColor = .secondaryLabelColor
+        eject.isEnabled = owner?.canEjectVolume(volumeURL) ?? true
+        cell.accessoryButton = eject
+        accessory = eject
+      }
+      volumeAccessory = accessory
       if data.volumeCapacity == nil {
-        cell.addSubview(eject)
+        accessory.translatesAutoresizingMaskIntoConstraints = false
+        cell.addSubview(accessory)
         NSLayoutConstraint.activate([
-          eject.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -2),
-          eject.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-          eject.widthAnchor.constraint(equalToConstant: 22),
-          eject.heightAnchor.constraint(equalToConstant: 22),
+          accessory.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -2),
+          accessory.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+          accessory.widthAnchor.constraint(equalToConstant: 22),
+          accessory.heightAnchor.constraint(equalToConstant: 22),
         ])
-        textTrailing = eject.leadingAnchor
+        textTrailing = accessory.leadingAnchor
       }
     }
     let content: NSView
@@ -447,7 +473,7 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
       label.setAccessibilityElement(false)
       text.setAccessibilityLabel(L("%@、使用済み %@、総容量 %@", data.title, capacity.used, capacity.total))
       cell.capacityLabel = label
-      content = SidebarVolumeContent(icon: icon, title: text, capacity: label, eject: volumeEject)
+      content = SidebarVolumeContent(icon: icon, title: text, capacity: label, accessory: volumeAccessory)
       contentLeading = content.leadingAnchor.constraint(equalTo: cell.leadingAnchor)
     } else {
       cell.addSubview(icon)
@@ -460,7 +486,9 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
       contentLeading = text.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 8)
     }
     content.translatesAutoresizingMaskIntoConstraints = false
-    cell.addSubview(content, positioned: .below, relativeTo: data.volumeCapacity == nil ? cell.accessoryButton : nil)
+    cell.addSubview(
+      content, positioned: .below,
+      relativeTo: data.volumeCapacity == nil ? (volumeAccessory ?? cell.accessoryButton) : nil)
     NSLayoutConstraint.activate([
       contentLeading,
       content.trailingAnchor.constraint(equalTo: textTrailing, constant: data.volumeCapacity == nil ? -4 : 0),
@@ -469,6 +497,7 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     if data.volumeCapacity != nil {
       content.heightAnchor.constraint(equalTo: cell.heightAnchor).isActive = true
     }
+    (volumeAccessory as? NSProgressIndicator)?.startAnimation(nil)
     return cell
   }
   private func makePresetCell(_ preset: PanePreset) -> NSView {
@@ -856,7 +885,13 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
   }
 }
 
-extension SidebarController: NSMenuDelegate {
+extension SidebarController: NSMenuDelegate, NSMenuItemValidation {
+  func validateMenuItem(_ item: NSMenuItem) -> Bool {
+    guard item.action == #selector(ejectVolumeMenuItem(_:)) else { return item.isEnabled }
+    guard let (url, _) = item.representedObject as? (URL, String) else { return false }
+    return owner?.canEjectVolume(url) ?? false
+  }
+
   func menuNeedsUpdate(_ menu: NSMenu) {
     menu.removeAllItems()
     let row = table.clickedRow
@@ -1060,7 +1095,7 @@ extension SidebarController: NSMenuDelegate {
           keyEquivalent: "")
         eject.target = self
         eject.representedObject = (url, data.title)
-        eject.isEnabled = owner?.busy != true && owner?.isEjectingVolume(url) != true
+        eject.isEnabled = validateMenuItem(eject)
         menu.addItem(eject)
       }
     }
@@ -1084,22 +1119,22 @@ extension SidebarController: NSMenuDelegate {
   private let icon: NSImageView
   private let title: NSTextField
   private let capacity: NSTextField
-  private let eject: NSButton?
+  private let accessory: NSView?
 
-  init(icon: NSImageView, title: NSTextField, capacity: NSTextField, eject: NSButton?) {
+  init(icon: NSImageView, title: NSTextField, capacity: NSTextField, accessory: NSView?) {
     self.icon = icon
     self.title = title
     self.capacity = capacity
-    self.eject = eject
+    self.accessory = accessory
     super.init(frame: .zero)
     icon.translatesAutoresizingMaskIntoConstraints = true
     title.translatesAutoresizingMaskIntoConstraints = true
     capacity.translatesAutoresizingMaskIntoConstraints = true
-    eject?.translatesAutoresizingMaskIntoConstraints = true
+    accessory?.translatesAutoresizingMaskIntoConstraints = true
     addSubview(icon)
     addSubview(title)
     addSubview(capacity)
-    if let eject { addSubview(eject) }
+    if let accessory { addSubview(accessory) }
   }
 
   required init?(coder: NSCoder) { nil }
@@ -1116,7 +1151,7 @@ extension SidebarController: NSMenuDelegate {
     let spacing: CGFloat = 6
     let ejectWidth: CGFloat = 22
     let ejectTrailing = bounds.maxX - 2
-    let titleTrailing = eject == nil ? bounds.maxX - 4 : ejectTrailing - ejectWidth - 4
+    let titleTrailing = accessory == nil ? bounds.maxX - 4 : ejectTrailing - ejectWidth - 4
     let titleWidth = max(0, titleTrailing - titleInset)
     let inline = titleWidth >= titleWidthNeeded + spacing + capacityWidth
     let stacked = !inline && bounds.width >= spacing + capacityWidth + 4
@@ -1132,7 +1167,7 @@ extension SidebarController: NSMenuDelegate {
       y: inline ? (bounds.height - capacityHeight) / 2 : titleY - capacityHeight,
       width: capacityWidth, height: capacityHeight)
     let ejectHeight = stacked ? min(22, bounds.maxY - capacity.frame.maxY) : 22
-    eject?.frame = NSRect(
+    accessory?.frame = NSRect(
       x: ejectTrailing - ejectWidth, y: stacked ? bounds.maxY - ejectHeight : (bounds.height - ejectHeight) / 2,
       width: ejectWidth, height: ejectHeight)
   }
