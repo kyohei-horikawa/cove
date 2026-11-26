@@ -47,7 +47,8 @@ extension TagColor {
 
 @MainActor final class TagStore: ObservableObject {
   static var shared = TagStore()
-  static let didChangeNotification = Notification.Name("CoveTagStoreDidChange")
+  nonisolated static let didChangeNotification = Notification.Name("CoveTagStoreDidChange")
+  nonisolated static let expansionOnlyKey = "expansionOnly"
 
   let fileURL: URL
   @Published private(set) var catalog: TagCatalog
@@ -65,10 +66,10 @@ extension TagColor {
   }
 
   private func rebuildIndex() {
-    tagByID = Dictionary(uniqueKeysWithValues: catalog.tags.map { ($0.id, $0) })
+    tagByID = Dictionary(catalog.tags.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
   }
 
-  private func persistAndNotify() {
+  private func persistAndNotify(expansionOnly: Bool = false) {
     rebuildIndex()
     do {
       try FileManager.default.createDirectory(
@@ -77,7 +78,9 @@ extension TagColor {
     } catch {
       NSLog("Cove tags: %@", errorText(error))
     }
-    NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+    NotificationCenter.default.post(
+      name: Self.didChangeNotification, object: self,
+      userInfo: [Self.expansionOnlyKey: expansionOnly])
   }
 
   func tag(id: UUID) -> TagItem? { tagByID[id] }
@@ -142,8 +145,9 @@ extension TagColor {
   }
 
   func setExpanded(_ expanded: Bool, for id: UUID) {
+    let before = catalog.expandedTagIDs
     catalog.setExpanded(expanded, for: id)
-    persistAndNotify()
+    if catalog.expandedTagIDs != before { persistAndNotify(expansionOnly: true) }
   }
 
   func toggleExpanded(for id: UUID) {
@@ -152,13 +156,15 @@ extension TagColor {
   }
 
   func expandAll() {
+    let before = catalog.expandedTagIDs
     catalog.expandAll()
-    persistAndNotify()
+    if catalog.expandedTagIDs != before { persistAndNotify(expansionOnly: true) }
   }
 
   func collapseAll() {
+    let before = catalog.expandedTagIDs
     catalog.collapseAll()
-    persistAndNotify()
+    if catalog.expandedTagIDs != before { persistAndNotify(expansionOnly: true) }
   }
 
   func setIncludeSubtagItems(_ include: Bool) {
@@ -200,9 +206,9 @@ extension TagColor {
     return cleared
   }
 
-  func migratePath(from oldPath: String, to newPath: String) {
+  func migratePath(from oldPath: String, to newPath: String, includeDescendants: Bool = true) {
     let before = catalog.assignments
-    catalog.migratePath(from: oldPath, to: newPath)
+    catalog.migratePath(from: oldPath, to: newPath, includeDescendants: includeDescendants)
     if catalog.assignments != before { persistAndNotify() }
   }
 }

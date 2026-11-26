@@ -105,6 +105,36 @@ enum BreadcrumbTrail {
       tagTrail = id
     }
   }
+
+  /// Remove deleted tag IDs from history and trail so Back/Forward and inactive tabs stay valid.
+  @discardableResult
+  func pruneDeletedTags(using store: TagStore) -> Bool {
+    let beforeTarget = target
+    var pruned: [PaneTarget] = []
+    var newIndex = 0
+    for (i, item) in history.enumerated() {
+      let keep: Bool
+      switch item {
+      case .folder: keep = true
+      case .tag(let id): keep = store.tag(id: id) != nil
+      }
+      if keep {
+        if i <= index { newIndex = pruned.count }
+        pruned.append(item)
+      }
+    }
+    if pruned.isEmpty {
+      pruned = [.folder(lastFolderURL)]
+      newIndex = 0
+    }
+    history = pruned
+    index = min(newIndex, history.count - 1)
+    if let trail = tagTrail, store.tag(id: trail) == nil {
+      tagTrail = activeTagID
+    }
+    syncBreadcrumbTrail()
+    return target != beforeTarget
+  }
 }
 @MainActor
 final class PaneController: NSViewController, NSTableViewDataSource, NSTableViewDelegate,
@@ -146,6 +176,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     }
   }
   private var missingTaggedCount = 0
+  private var loadedTagPaths: [String] = []
   var currentSortKey: String { table.sortDescriptors.first?.key ?? "name" }
   var currentSortAscending: Bool { table.sortDescriptors.first?.ascending ?? true }
   var selection: [FileEntry] {
@@ -495,6 +526,19 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       guard let self else { return false }
       return self.shouldAcceptDrop(urls, into: self.url)
     }
+    grid.resolveDropTarget = { [weak self] hitPath, urls in
+      guard let self else { return (false, nil, nil) }
+      if self.isShowingTag {
+        return (self.owner?.busy != true && !urls.isEmpty, nil, nil)
+      }
+      if let hitPath, self.rows.indices.contains(hitPath.item), self.rows[hitPath.item].isDirectory {
+        let dest = self.rows[hitPath.item].url
+        let ok = self.shouldAcceptDrop(urls, into: dest)
+        return (ok, ok ? dest : nil, ok ? hitPath : nil)
+      }
+      let ok = self.shouldAcceptDrop(urls, into: self.url)
+      return (ok, nil, nil)
+    }
     grid.typeSelect = { [weak self] prefix in self?.selectByPrefix(prefix) }
     grid.trashFiles = { [weak self] in self?.owner?.trashSelectedImmediately(nil) }
     grid.parent = { [weak self] in self?.up() }
@@ -507,6 +551,16 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
         self.assignDroppedURLs(urls, toTag: tagID)
       } else {
         self.owner?.transfer(urls, to: self.url, moving: false)
+      }
+    }
+    grid.receiveFilesAt = { [weak self] urls, destination in
+      guard let self else { return }
+      if let tagID = self.activeTagID {
+        self.assignDroppedURLs(urls, toTag: tagID)
+      } else {
+        let target = destination ?? self.url
+        guard self.shouldAcceptDrop(urls, into: target) else { return }
+        self.owner?.transfer(urls, to: target, moving: false)
       }
     }
     grid.registerForDraggedTypes([.fileURL])
@@ -771,9 +825,14 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   }
   @objc private func copyTabPathAction(_ sender: NSMenuItem) {
     guard tabs.indices.contains(sender.tag) else { return }
+    let tab = tabs[sender.tag]
     NSPasteboard.general.clearContents()
-    let copied = NSPasteboard.general.setString(tabs[sender.tag].url.path, forType: .string)
-    owner?.status(copied ? L("フォルダパスをコピーしました") : L("フォルダパスをコピーできませんでした"))
+    let copied = NSPasteboard.general.setString(tab.displayPath, forType: .string)
+    if tab.isTag {
+      owner?.status(copied ? L("コピーしました") : L("フォルダパスをコピーできませんでした"))
+    } else {
+      owner?.status(copied ? L("フォルダパスをコピーしました") : L("フォルダパスをコピーできませんでした"))
+    }
   }
   @objc private func closeTabMenuAction(_ sender: NSMenuItem) {
     closeTab(at: sender.tag)
@@ -931,8 +990,10 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       v.removeFromSuperview()
     }
     for (i, tab) in tabs.enumerated() {
+      let tagDot = tab.activeTagID.flatMap { TagStore.shared.tag(id: $0)?.color.dotImage(diameter: 8) }
       let item = BrowserTabView(name: tab.displayName, path: tab.displayPath, index: i,
-                                selected: i == tabIndex, canClose: tabs.count > 1, target: self)
+                                selected: i == tabIndex, canClose: tabs.count > 1,
+                                tagDot: tagDot, target: self)
       item.paneActive = isActive
       tabBar.addArrangedSubview(item)
     }
@@ -1454,6 +1515,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       emptyOverlay.isHidden = true
       footer.stringValue = L("読み込み中…")
       let taggedPaths = TagStore.shared.paths(matching: tagID)
+      loadedTagPaths = taggedPaths
       loadTask = Task { [weak self] in
         guard let self else { return }
         do {
@@ -1475,6 +1537,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       return
     }
     missingTaggedCount = 0
+    loadedTagPaths = []
     updateActionButtons()
     let folder = url
     let hidden = showHidden
@@ -1626,16 +1689,32 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   }
   func handleTagsChanged() {
     guard isViewLoaded else { return }
-    if let tagID = activeTagID {
-      if TagStore.shared.tag(id: tagID) == nil {
-        navigate(tabs[tabIndex].lastFolderURL)
-        return
+    let store = TagStore.shared
+    var activeTargetChanged = false
+    var anyTabChanged = false
+    for (i, tab) in tabs.enumerated() {
+      if tab.pruneDeletedTags(using: store) {
+        anyTabChanged = true
+        if i == tabIndex { activeTargetChanged = true }
       }
-      rebuildTabs()
-      reload()
+    }
+    if activeTargetChanged {
+      changeTab()
       return
     }
-    if tabs.contains(where: { $0.activeTagID != nil }) { rebuildTabs() }
+    if let tagID = activeTagID {
+      rebuildTabs()
+      updateBreadcrumb()
+      let nextPaths = store.paths(matching: tagID)
+      if nextPaths != loadedTagPaths {
+        reload()
+      } else {
+        updateFooter()
+        refreshVisibleTagDots()
+      }
+      return
+    }
+    if anyTabChanged || tabs.contains(where: { $0.activeTagID != nil }) { rebuildTabs() }
     refreshVisibleTagDots()
   }
   private func refreshVisibleTagDots() {
@@ -1802,9 +1881,12 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     guard owner?.busy != true, !urls.isEmpty else { return false }
     if isShowingTag { return true }
     let destinationPath = target.standardizedFileURL.path
-    // Refuse drops where any source is the destination itself or every item already lives in destination.
+    // Refuse drops onto self, into a dragged folder's own descendant, or when every item already lives there.
     let standardized = urls.map(\.standardizedFileURL)
-    if standardized.contains(where: { $0.path == destinationPath }) { return false }
+    if standardized.contains(where: {
+      let p = $0.path
+      return destinationPath == p || (p != "/" && destinationPath.hasPrefix(p + "/"))
+    }) { return false }
     if standardized.allSatisfy({ $0.deletingLastPathComponent().path == destinationPath }) { return false }
     return true
   }

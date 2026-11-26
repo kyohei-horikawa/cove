@@ -15,6 +15,9 @@ import UniformTypeIdentifiers
   @Published var fixedOpenWithAppName: String?
   @Published var symlinkTarget: String?
   @Published var assignedTags: [TagItem] = []
+  @Published var availableTagRows: [FlattenedTagRow] = []
+  @Published var tagSelectionStates: [UUID: TagSelectionState] = [:]
+  @Published var tagFullNames: [UUID: String] = [:]
   var onCopied: ((String) -> Void)?
   var onOpenTag: ((UUID) -> Void)?
   var onCreateTagAndAssign: (() -> Void)?
@@ -54,11 +57,23 @@ import UniformTypeIdentifiers
     fixedOpenWithAppName = OpenWithHelper.appDisplayName(at: appPath)
   }
   private func refreshTags() {
+    let store = TagStore.shared
+    let allRows = store.flattenedRows(respectingExpansion: false)
+    availableTagRows = allRows
+    var fullNames: [UUID: String] = [:]
+    for row in allRows { fullNames[row.tag.id] = store.fullPathName(of: row.tag.id) }
+    tagFullNames = fullNames
     guard !entries.isEmpty else {
       assignedTags = []
+      tagSelectionStates = [:]
       return
     }
-    let store = TagStore.shared
+    let paths = entries.map(\.url.path)
+    var states: [UUID: TagSelectionState] = [:]
+    for row in allRows {
+      states[row.tag.id] = store.selectionState(for: row.tag.id, paths: paths)
+    }
+    tagSelectionStates = states
     var seen = Set<UUID>()
     var combined: [TagItem] = []
     for item in entries {
@@ -77,6 +92,11 @@ import UniformTypeIdentifiers
     let paths = entries.map(\.url.path)
     guard !paths.isEmpty else { return }
     _ = TagStore.shared.unassign(tagID: tagID, from: paths)
+  }
+  func removeAllTags() {
+    let paths = entries.map(\.url.path)
+    guard !paths.isEmpty else { return }
+    _ = TagStore.shared.removeAllTags(from: paths)
   }
   func clear() {
     task?.cancel()
@@ -254,9 +274,7 @@ struct InspectorView: View {
   }
   @ViewBuilder
   private func tagSection() -> some View {
-    let store = TagStore.shared
-    let allRows = store.flattenedRows(respectingExpansion: false)
-    let paths = model.entries.map(\.url.path)
+    let allRows = model.availableTagRows
     Divider()
     VStack(alignment: .leading, spacing: 8) {
       HStack {
@@ -264,18 +282,28 @@ struct InspectorView: View {
         Spacer()
         Menu {
           ForEach(allRows, id: \.tag.id) { row in
-            let state = store.selectionState(for: row.tag.id, paths: paths)
+            let state = model.tagSelectionStates[row.tag.id] ?? .none
             Button {
               model.toggleTag(row.tag.id)
             } label: {
               let prefix = state == .all ? "✓ " : state == .mixed ? "− " : ""
               let indent = String(repeating: "   ", count: row.depth)
-              Text(indent + prefix + row.tag.name)
+              Label {
+                Text(indent + prefix + row.tag.name)
+              } icon: {
+                Image(nsImage: row.tag.color.dotImage(diameter: 8))
+              }
             }
           }
           if !allRows.isEmpty { Divider() }
           Button(L("新しいタグを作成して付与…")) {
             model.onCreateTagAndAssign?()
+          }
+          if !model.assignedTags.isEmpty {
+            Divider()
+            Button(L("すべてのタグを外す")) {
+              model.removeAllTags()
+            }
           }
         } label: {
           Label(L("タグを追加"), systemImage: "plus")
@@ -289,16 +317,22 @@ struct InspectorView: View {
       } else {
         VStack(alignment: .leading, spacing: 6) {
           ForEach(model.assignedTags) { tag in
+            let partial = model.selectionCount > 1 && model.tagSelectionStates[tag.id] == .mixed
             HStack(spacing: 6) {
               Button {
                 model.onOpenTag?(tag.id)
               } label: {
                 HStack(spacing: 5) {
                   Circle().fill(tag.color.swiftUIColor).frame(width: 8, height: 8)
-                  Text(store.fullPathName(of: tag.id))
+                  Text(model.tagFullNames[tag.id] ?? tag.name)
                     .font(.system(size: 11.5))
                     .lineLimit(1)
                     .truncationMode(.middle)
+                  if partial {
+                    Text("·")
+                      .font(.system(size: 11, weight: .bold))
+                      .foregroundStyle(.secondary)
+                  }
                 }
               }
               .buttonStyle(.plain)
@@ -317,7 +351,7 @@ struct InspectorView: View {
             .padding(.vertical, 4)
             .background(
               RoundedRectangle(cornerRadius: 6)
-                .fill(tag.color.swiftUIColor.opacity(0.14))
+                .fill(tag.color.swiftUIColor.opacity(partial ? 0.08 : 0.14))
             )
           }
         }

@@ -223,6 +223,7 @@ extension BrowserWindowController {
         (L("タイル表示"), "⌥⌘2", "square.grid.2x2", "tiles grid thumbnail サムネイル", #selector(showTiles(_:))),
         (L("リスト表示"), "⌥⌘1", "list.bullet", "list table", #selector(showList(_:))),
         (L("このフォルダを検索"), "⌘F", "magnifyingglass", "search filter 名前", #selector(focusSearch(_:))),
+        (L("パスを入力"), "⌘L", "text.cursor", "path location address url パス 場所", #selector(focusPath(_:))),
         (L("2ペインを切り替え"), "⌘2", "rectangle.split.2x1", "dual pane", #selector(togglePanes(_:))),
         (L("左右に分割"), "", "rectangle.split.2x1", "split columns side by side vertical", #selector(toggleColumns(_:))),
         (L("上下に分割"), "", "rectangle.split.1x2", "split rows stacked horizontal", #selector(toggleRows(_:))),
@@ -266,17 +267,22 @@ extension BrowserWindowController {
             NSApp.sendAction(selector, to: self, from: item)
           }))
       }
-      entries.append(PaletteEntry(
-        title: L("現在のフォルダをGhosttyで開く"), detail: L("操作 ・ ") + activePane.url.lastPathComponent,
-        symbol: "terminal", keywords: "ghostty terminal shell 端末",
-        run: { [weak self] in
-          guard let self else { return }
-          self.openGhostty(at: self.activePane.url)
-        }))
-      entries.append(PaletteEntry(
-        title: L("現在のフォルダパスをコピー"), detail: L("操作 ・ ") + activePane.url.path,
-        symbol: "doc.on.doc", keywords: "copy folder path directory",
-        run: { [weak self] in self?.activePane.copyFolderPath() }))
+      if !activePane.isShowingTag {
+        entries.append(PaletteEntry(
+          title: L("現在のフォルダをGhosttyで開く"), detail: L("操作 ・ ") + activePane.url.lastPathComponent,
+          symbol: "terminal", keywords: "ghostty terminal shell 端末",
+          run: { [weak self] in
+            guard let self, !self.activePane.isShowingTag else { return }
+            self.openGhostty(at: self.activePane.url)
+          }))
+        entries.append(PaletteEntry(
+          title: L("現在のフォルダパスをコピー"), detail: L("操作 ・ ") + activePane.url.path,
+          symbol: "doc.on.doc", keywords: "copy folder path directory",
+          run: { [weak self] in
+            guard let self, !self.activePane.isShowingTag else { return }
+            self.activePane.copyFolderPath()
+          }))
+      }
       for index in layout.visibleIndices {
         entries.append(PaletteEntry(
           title: L("ペイン%@へ移動", String(index + 1)), detail: L("操作 ・ ") + "⌃\(index + 1)",
@@ -313,7 +319,7 @@ extension BrowserWindowController {
       }
       for kind in FileKindFilter.allCases {
         entries.append(PaletteEntry(title: kind == .all ? L("種類フィルターを解除") : L("%@だけ表示", L(kind.title)),
-          detail: L("種類フィルター ・ ") + activePane.url.lastPathComponent, symbol: "line.3.horizontal.decrease.circle",
+          detail: L("種類フィルター ・ ") + activePane.tabDisplayTitle, symbol: "line.3.horizontal.decrease.circle",
           keywords: "filter " + kind.rawValue, run: { [weak self] in self?.activePane.setKindFilter(kind) }))
       }
       for column in BrowserColumn.allCases {

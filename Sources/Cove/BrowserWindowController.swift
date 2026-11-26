@@ -194,10 +194,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     }
     tagObserver = NotificationCenter.default.addObserver(
       forName: TagStore.didChangeNotification, object: nil, queue: .main
-    ) { [weak self] _ in
+    ) { [weak self] note in
+      let expansionOnly = (note.userInfo?[TagStore.expansionOnlyKey] as? Bool) == true
       Task { @MainActor [weak self] in
         guard let self else { return }
         self.sidebar.refresh()
+        guard !expansionOnly else { return }
         for pane in self.panes where pane.isViewLoaded { pane.handleTagsChanged() }
         self.inspectorModel.refresh()
         self.window?.title = "Cove — " + self.activePane.tabDisplayTitle
@@ -354,13 +356,22 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       scheduleStatusDismiss()
       for pane in panes {
         if !revealed.isEmpty {
-          let folderPath = pane.url.standardizedFileURL.path
-          let matching = revealed.compactMap { url -> URL? in
-            let std = url.standardizedFileURL
-            guard std.deletingLastPathComponent().path == folderPath else { return nil }
-            return URL(fileURLWithPath: std.path)
+          if let tagID = pane.activeTagID {
+            let tagPaths = Set(TagStore.shared.paths(matching: tagID))
+            let matching = revealed.compactMap { url -> URL? in
+              let p = url.standardizedFileURL.path
+              return tagPaths.contains(p) ? URL(fileURLWithPath: p) : nil
+            }
+            if !matching.isEmpty { pane.setPendingSelection(Set(matching)) }
+          } else {
+            let folderPath = pane.url.standardizedFileURL.path
+            let matching = revealed.compactMap { url -> URL? in
+              let std = url.standardizedFileURL
+              guard std.deletingLastPathComponent().path == folderPath else { return nil }
+              return URL(fileURLWithPath: std.path)
+            }
+            if !matching.isEmpty { pane.setPendingSelection(Set(matching)) }
           }
-          if !matching.isEmpty { pane.setPendingSelection(Set(matching)) }
         }
         pane.reload()
       }
@@ -386,7 +397,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     return base
   }
   @objc func newFolder(_ sender: Any?) {
-    guard !busy else { return }
+    guard !busy, !activePane.isShowingTag else { return }
     let existing = Set(activePane.allEntries.map(\.name))
     let suggested = Self.nextAvailableFolderName(base: L("新しいフォルダ"), existingNames: existing)
     guard let name = prompt(L("新規フォルダ"), value: suggested) else { return }
@@ -425,9 +436,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     }
     let ops = operations
     let sourceURL = selected.url
+    let selectedIsDir = selected.isDirectory
     runOperation(L("名前を変更")) {
       let renamed = try await ops.rename(sourceURL, to: name)
-      await MainActor.run { TagStore.shared.migratePath(from: sourceURL.path, to: renamed.path) }
+      await MainActor.run {
+        TagStore.shared.migratePath(from: sourceURL.path, to: renamed.path, includeDescendants: selectedIsDir)
+      }
       return [renamed]
     }
   }
@@ -464,7 +478,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     runOperation(L("直前の安全な操作を取り消す")) {
       let outcome = try await ops.undoWithOutcome()
       if let previous = outcome.previousURL, let revealed = outcome.revealedURL {
-        await MainActor.run { TagStore.shared.migratePath(from: previous.path, to: revealed.path) }
+        await MainActor.run {
+          TagStore.shared.migratePath(
+            from: previous.path, to: revealed.path, includeDescendants: outcome.isDirectory)
+        }
       }
       return outcome.revealedURL.map { [$0] } ?? []
     }
@@ -498,25 +515,25 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     status(L("絶対パスをコピーしました"))
   }
   @objc func pasteFiles(_ sender: Any?) {
-    guard
+    guard !busy, !activePane.isShowingTag,
       let urls = NSPasteboard.general.readObjects(
         forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty
     else { return }
     transfer(urls, to: activePane.url, moving: false)
   }
   @objc func pasteAndMove(_ sender: Any?) {
-    guard
+    guard !busy, !activePane.isShowingTag,
       let urls = NSPasteboard.general.readObjects(
         forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty
     else { return }
     transfer(urls, to: activePane.url, moving: true)
   }
   @objc func copyToOther(_ sender: Any?) {
-    guard let target = otherPane else { return }
+    guard let target = otherPane, !target.isShowingTag else { return }
     transfer(activePane.selection.map(\.url), to: target.url, moving: false)
   }
   @objc func moveToOther(_ sender: Any?) {
-    guard let target = otherPane else { return }
+    guard let target = otherPane, !target.isShowingTag else { return }
     transfer(activePane.selection.map(\.url), to: target.url, moving: true)
   }
   func transfer(_ sources: [URL], to destination: URL, moving: Bool) {
@@ -540,7 +557,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
         let target = destination.appendingPathComponent(source.lastPathComponent)
         if moving {
           try await ops.moveFile(source, to: target)
-          await MainActor.run { TagStore.shared.migratePath(from: source.path, to: target.path) }
+          await MainActor.run {
+            TagStore.shared.migratePath(from: source.path, to: target.path, includeDescendants: false)
+          }
         } else {
           try await ops.copy(source, to: target)
         }
@@ -753,6 +772,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     saveState()
   }
   @objc func addFavorite(_ sender: Any?) {
+    guard !activePane.isShowingTag else { return }
     let path = activePane.url.standardizedFileURL.path
     let store = StateStore.shared
     if store.state.favorites.contains(path) {
@@ -838,6 +858,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     return lines.joined(separator: "\n")
   }
   @objc func showStatistics(_ sender: Any?) {
+    guard !activePane.isShowingTag else { return }
     statisticsTask?.cancel()
     let folder = activePane.url
     status(L("フォルダ容量を計算中…"))

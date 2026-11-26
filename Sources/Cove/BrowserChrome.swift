@@ -113,6 +113,7 @@ import AppKit
 
 @MainActor final class BrowserTabView: NSView {
   let selectButton: NSButton
+  private let name: String
   private let selected: Bool
   private let tabIndex: Int
   private let canClose: Bool
@@ -122,7 +123,8 @@ import AppKit
   var paneActive = false { didSet { needsDisplay = true } }
 
   init(name: String, path: String, index: Int, selected: Bool, canClose: Bool,
-       target: PaneController) {
+       tagDot: NSImage? = nil, target: PaneController) {
+    self.name = name
     self.selected = selected
     self.tabIndex = index
     self.canClose = canClose
@@ -133,14 +135,20 @@ import AppKit
     selectButton.isBordered = false
     selectButton.bezelStyle = .inline
     selectButton.alignment = .center
-    selectButton.font = .systemFont(ofSize: 12, weight: selected ? .semibold : .regular)
-    selectButton.contentTintColor = selected ? .labelColor : .secondaryLabelColor
+    let font = NSFont.systemFont(ofSize: 12, weight: selected ? .semibold : .regular)
+    selectButton.font = font
+    if let tagDot {
+      selectButton.image = tagDot
+      selectButton.imagePosition = .imageLeading
+      selectButton.imageHugsTitle = true
+    }
     selectButton.lineBreakMode = .byTruncatingMiddle
     selectButton.toolTip = path
     selectButton.setAccessibilityLabel(name)
     selectButton.setAccessibilityValue(selected ? L("選択中") : L("未選択"))
     selectButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     selectButton.translatesAutoresizingMaskIntoConstraints = false
+    applyTitleStyle()
     addSubview(selectButton)
     var trailing: NSLayoutXAxisAnchor = trailingAnchor
     if canClose {
@@ -162,8 +170,9 @@ import AppKit
       ])
       trailing = close.leadingAnchor
     }
-    let titleWidth = (name as NSString).size(withAttributes: [.font: selectButton.font!]).width
-    let tabWidth = min(188, max(40, ceil(titleWidth) + 20 + (canClose ? 23 : 0)))
+    let titleWidth = (name as NSString).size(withAttributes: [.font: font]).width
+    let dotExtra: CGFloat = tagDot == nil ? 0 : 14
+    let tabWidth = min(196, max(44, ceil(titleWidth) + 20 + dotExtra + (canClose ? 23 : 0)))
     NSLayoutConstraint.activate([
       heightAnchor.constraint(equalToConstant: 26),
       widthAnchor.constraint(equalToConstant: tabWidth),
@@ -178,6 +187,19 @@ import AppKit
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  private func applyTitleStyle() {
+    let style = NSMutableParagraphStyle()
+    style.alignment = .center
+    style.lineBreakMode = .byTruncatingMiddle
+    selectButton.attributedTitle = NSAttributedString(
+      string: name,
+      attributes: [
+        .font: NSFont.systemFont(ofSize: 12, weight: selected ? .semibold : .regular),
+        .foregroundColor: selected ? NSColor.labelColor : NSColor.secondaryLabelColor,
+        .paragraphStyle: style,
+      ])
+  }
 
   override func updateTrackingAreas() {
     super.updateTrackingAreas()
@@ -213,6 +235,7 @@ import AppKit
 
   override func viewDidChangeEffectiveAppearance() {
     super.viewDidChangeEffectiveAppearance()
+    applyTitleStyle()
     needsDisplay = true
   }
 }

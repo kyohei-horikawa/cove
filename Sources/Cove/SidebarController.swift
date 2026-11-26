@@ -509,6 +509,30 @@ extension SidebarController: NSMenuDelegate {
     let row = table.clickedRow
     guard rows.indices.contains(row) else { return }
     let data = rows[row]
+    if data.offersTagHeader {
+      let create = NSMenuItem(title: L("新しいタグを作成…"), action: #selector(createRootTag), keyEquivalent: "")
+      create.target = self
+      menu.addItem(create)
+      menu.addItem(.separator())
+      let expandAll = NSMenuItem(title: L("すべて展開"), action: #selector(expandAllTags), keyEquivalent: "")
+      expandAll.target = self
+      menu.addItem(expandAll)
+      let collapseAll = NSMenuItem(title: L("すべて折りたたむ"), action: #selector(collapseAllTags), keyEquivalent: "")
+      collapseAll.target = self
+      menu.addItem(collapseAll)
+      menu.addItem(.separator())
+      let includeSub = NSMenuItem(title: L("子タグの項目も含める"), action: #selector(toggleIncludeSubtagItems), keyEquivalent: "")
+      includeSub.target = self
+      includeSub.state = TagStore.shared.catalog.includeSubtagItems ? .on : .off
+      menu.addItem(includeSub)
+      return
+    }
+    if data.offersFavoriteAddition {
+      let addFav = NSMenuItem(title: L("お気に入りにフォルダを追加…"), action: #selector(addFavoriteFolder), keyEquivalent: "")
+      addFav.target = self
+      menu.addItem(addFav)
+      return
+    }
     if let tagRow = data.tagRow {
       let tag = tagRow.tag
       let openTab = NSMenuItem(title: L("新しいタブで開く"), action: #selector(openTagInNewTab(_:)), keyEquivalent: "")

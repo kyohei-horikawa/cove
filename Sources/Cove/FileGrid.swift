@@ -14,15 +14,18 @@ import CoveCore
   var canPaste: (() -> Bool)?
   var canUndoFiles: (() -> Bool)?
   var canAcceptDrop: (([URL]) -> Bool)?
+  var resolveDropTarget: ((IndexPath?, [URL]) -> (accepts: Bool, destination: URL?, highlight: IndexPath?))?
   var typeSelect: ((String) -> Void)?
   var trashFiles: (() -> Void)?
   var parent: (() -> Void)?
   var breadcrumbLeft: (() -> Void)?
   var breadcrumbRight: (() -> Void)?
   var receiveFiles: (([URL]) -> Void)?
+  var receiveFilesAt: (([URL], URL?) -> Void)?
   var selectionChanged: (() -> Void)?
   private var typeBuffer = ""
   private var lastTypeTime: TimeInterval = 0
+  private var dropHighlightPath: IndexPath?
 
   override var acceptsFirstResponder: Bool { true }
   override func becomeFirstResponder() -> Bool {
@@ -93,25 +96,65 @@ import CoveCore
   @objc func copy(_ sender: Any?) { copyFiles?() }
   @objc func paste(_ sender: Any?) { pasteFiles?() }
   @objc func undo(_ sender: Any?) { undoFiles?() }
-  override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+  private func setDropHighlight(_ path: IndexPath?) {
+    guard dropHighlightPath != path else { return }
+    if let old = dropHighlightPath, let item = item(at: old) as? FileTile {
+      item.setDropHighlighted(false)
+    }
+    dropHighlightPath = path
+    if let path, let item = item(at: path) as? FileTile {
+      item.setDropHighlighted(true)
+    }
+  }
+  private func evaluateDrop(_ sender: any NSDraggingInfo) -> (accepts: Bool, destination: URL?, highlight: IndexPath?) {
     guard let urls = sender.draggingPasteboard.readObjects(
       forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
-      !urls.isEmpty, canAcceptDrop?(urls) ?? true else { return [] }
-    return .copy
+      !urls.isEmpty
+    else { return (false, nil, nil) }
+    if let resolveDropTarget {
+      let point = convert(sender.draggingLocation, from: nil)
+      let hit = indexPathForItem(at: point)
+      return resolveDropTarget(hit, urls)
+    }
+    let ok = canAcceptDrop?(urls) ?? true
+    return (ok, nil, nil)
   }
-  override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation { draggingEntered(sender) }
-  override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool { !draggingEntered(sender).isEmpty }
+  override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+    let result = evaluateDrop(sender)
+    setDropHighlight(result.accepts ? result.highlight : nil)
+    return result.accepts ? .copy : []
+  }
+  override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+    let result = evaluateDrop(sender)
+    setDropHighlight(result.accepts ? result.highlight : nil)
+    return result.accepts ? .copy : []
+  }
+  override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+    setDropHighlight(nil)
+  }
+  override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+    evaluateDrop(sender).accepts
+  }
   override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-    guard let urls = sender.draggingPasteboard.readObjects(
-      forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty else { return false }
+    let result = evaluateDrop(sender)
+    setDropHighlight(nil)
+    guard result.accepts,
+      let urls = sender.draggingPasteboard.readObjects(
+        forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty
+    else { return false }
     activate?()
-    receiveFiles?(urls)
+    if let receiveFilesAt {
+      receiveFilesAt(urls, result.destination)
+    } else {
+      receiveFiles?(urls)
+    }
     return true
   }
 }
 
 @MainActor private final class TileSurface: NSView {
   var selected = false { didSet { needsDisplay = true } }
+  var dropHighlighted = false { didSet { needsDisplay = true } }
   private var hoverArea: NSTrackingArea?
   private var hovered = false { didSet { needsDisplay = true } }
   override func updateTrackingAreas() {
@@ -127,14 +170,22 @@ import CoveCore
   }
   override func mouseEntered(with event: NSEvent) { hovered = true }
   override func mouseExited(with event: NSEvent) { hovered = false }
-  func clearHover() { hovered = false }
+  func clearHover() { hovered = false; dropHighlighted = false }
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
-    if window == nil { hovered = false }
+    if window == nil { hovered = false; dropHighlighted = false }
   }
   override func draw(_ dirtyRect: NSRect) {
-    if hovered && !selected { drawHoverSurface(in: bounds.insetBy(dx: 4, dy: 4)) }
-    if selected {
+    if hovered && !selected && !dropHighlighted { drawHoverSurface(in: bounds.insetBy(dx: 4, dy: 4)) }
+    if dropHighlighted {
+      let inset = bounds.insetBy(dx: 1.5, dy: 1.5)
+      NSColor.controlAccentColor.withAlphaComponent(0.22).setFill()
+      NSBezierPath(roundedRect: inset, xRadius: 9, yRadius: 9).fill()
+      NSColor.controlAccentColor.setStroke()
+      let border = NSBezierPath(roundedRect: inset, xRadius: 9, yRadius: 9)
+      border.lineWidth = 2.0
+      border.stroke()
+    } else if selected {
       let inset = bounds.insetBy(dx: 1.5, dy: 1.5)
       NSColor.controlAccentColor.withAlphaComponent(0.16).setFill()
       NSBezierPath(roundedRect: inset, xRadius: 9, yRadius: 9).fill()
@@ -225,6 +276,9 @@ import CoveCore
     view.toolTip = itemTags.isEmpty
       ? entry.url.path
       : entry.url.path + "\n" + itemTags.map { TagStore.shared.fullPathName(of: $0.id) }.joined(separator: ", ")
+  }
+  func setDropHighlighted(_ highlighted: Bool) {
+    (view as? TileSurface)?.dropHighlighted = highlighted
   }
   override var isSelected: Bool { didSet { updateSelection() } }
   private func updateSelection() {

@@ -99,5 +99,75 @@ struct TagSystemTests {
     try await Task.sleep(for: .milliseconds(10))
   }
   #expect(pane.rows.map(\.name) == ["sample.jpg"])
+
+  // Renaming the active tag updates tabs/breadcrumb without flickering a full reload.
+  let revisionBeforeRename = pane.revision
+  try TagStore.shared.renameTag(id: childTag.id, to: "作業中")
+  pane.handleTagsChanged()
+  #expect(pane.tabDisplayTitle == "作業中")
+  #expect(pane.revision == revisionBeforeRename)
+
+  // Deleting childTag prunes it from inactive Tab 0 (falling back to surviving parentTag in history)
+  // and strips it from Tab 1's Back history; deleting parentTag falls back to the last folder.
+  pane.openInNewTab(root)
+  pane.navigate(root.appendingPathComponent("sub", isDirectory: true))
+  pane.openTag(childTag.id)
+  pane.navigate(root)
+  _ = TagStore.shared.deleteTag(id: childTag.id)
+  pane.handleTagsChanged()
+  #expect(pane.tabs[0].activeTagID == parentTag.id)
+  #expect(!pane.tabs[1].history.contains(where: { $0 == .tag(childTag.id) }))
+
+  _ = TagStore.shared.deleteTag(id: parentTag.id)
+  pane.handleTagsChanged()
+  #expect(!pane.tabs[0].isTag)
+  #expect(pane.tabs[0].url.path == root.standardizedFileURL.path)
+}
+
+@Test @MainActor func inspectorModelUpdatesTagCatalogAndSelectionStatesAndExpansionFlag() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent("cove-tag-insp-\(UUID().uuidString)", isDirectory: true)
+  try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+  defer { try? FileManager.default.removeItem(at: root) }
+
+  let f1 = root.appendingPathComponent("a.jpg")
+  let f2 = root.appendingPathComponent("b.jpg")
+  try Data("1".utf8).write(to: f1)
+  try Data("2".utf8).write(to: f2)
+
+  let originalStore = TagStore.shared
+  TagStore.shared = TagStore(fileURL: root.appendingPathComponent("tags.json"))
+  defer { TagStore.shared = originalStore }
+
+  var flags: [Bool] = []
+  let observer = NotificationCenter.default.addObserver(
+    forName: TagStore.didChangeNotification, object: TagStore.shared, queue: nil
+  ) { note in
+    flags.append((note.userInfo?[TagStore.expansionOnlyKey] as? Bool) == true)
+  }
+  defer { NotificationCenter.default.removeObserver(observer) }
+
+  let work = try TagStore.shared.createTag(name: "仕事", color: .orange)
+  let child = try TagStore.shared.createTag(name: "進行中", color: .yellow, parentID: work.id)
+  TagStore.shared.setExpanded(false, for: work.id)
+  #expect(flags == [false, false, true])
+
+  let e1 = try FileEntry(url: f1)
+  let e2 = try FileEntry(url: f2)
+  let model = InspectorModel()
+  model.update([e1, e2])
+  #expect(model.availableTagRows.count == 2)
+  #expect(model.tagSelectionStates[child.id] == TagSelectionState.none)
+
+  // Assigning to one of two selected files produces .mixed state.
+  _ = TagStore.shared.assign(tagID: child.id, to: [f1.path])
+  model.refresh()
+  #expect(model.tagSelectionStates[child.id] == .mixed)
+  #expect(model.assignedTags.map(\.id) == [child.id])
+
+  // Creating a brand-new unrelated tag updates availableTagRows immediately on refresh.
+  let fresh = try TagStore.shared.createTag(name: "重要", color: .blue)
+  model.refresh()
+  #expect(model.availableTagRows.map(\.tag.id).contains(fresh.id))
+  #expect(model.tagFullNames[child.id] == "仕事 / 進行中")
 }
 }

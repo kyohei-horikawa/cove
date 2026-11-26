@@ -96,17 +96,38 @@ import Testing
   #expect(folder == NSRange(location: 0, length: 12))
 }
 
-@Test @MainActor func dropValidationRejectsSelfFolderAndAllowsSubfolderDrops() {
-  let pane = PaneController(number: 1, saved: nil, initial: URL(fileURLWithPath: "/tmp/source"))
-  let sourceFile = URL(fileURLWithPath: "/tmp/source/photo.jpg")
-  let subfolder = URL(fileURLWithPath: "/tmp/source/export")
+@Test @MainActor func dropValidationRejectsSelfAndDescendantFoldersAndGridResolvesSubfolderTiles() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent("cove-drop-\(UUID().uuidString)", isDirectory: true)
+  let sub = root.appendingPathComponent("export", isDirectory: true)
+  let nested = sub.appendingPathComponent("nested", isDirectory: true)
+  try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+  defer { try? FileManager.default.removeItem(at: root) }
+
+  let sourceFile = root.appendingPathComponent("photo.jpg")
+  try Data("x".utf8).write(to: sourceFile)
   let otherFile = URL(fileURLWithPath: "/tmp/other/clip.mov")
 
-  #expect(!pane.shouldAcceptDrop([sourceFile], into: URL(fileURLWithPath: "/tmp/source")))
-  #expect(!pane.shouldAcceptDrop([subfolder], into: subfolder))
-  #expect(pane.shouldAcceptDrop([sourceFile], into: subfolder))
-  #expect(pane.shouldAcceptDrop([otherFile], into: URL(fileURLWithPath: "/tmp/source")))
-  #expect(!pane.shouldAcceptDrop([], into: URL(fileURLWithPath: "/tmp/source")))
+  let pane = PaneController(number: 1, saved: nil, initial: root)
+  _ = pane.view
+  defer { pane.teardown() }
+
+  #expect(!pane.shouldAcceptDrop([sourceFile], into: root))
+  #expect(!pane.shouldAcceptDrop([sub], into: sub))
+  #expect(!pane.shouldAcceptDrop([sub], into: nested))
+  #expect(pane.shouldAcceptDrop([sourceFile], into: sub))
+  #expect(pane.shouldAcceptDrop([otherFile], into: root))
+  #expect(!pane.shouldAcceptDrop([], into: root))
+
+  // Grid drop target resolution highlights subfolder tiles and rejects dropping a folder into itself.
+  pane.rows = [try FileEntry(url: sub), try FileEntry(url: sourceFile)]
+  let subHit = pane.grid.resolveDropTarget?(IndexPath(item: 0, section: 0), [otherFile])
+  #expect(subHit?.accepts == true)
+  #expect(subHit?.destination?.standardizedFileURL.path == sub.standardizedFileURL.path)
+  #expect(subHit?.highlight == IndexPath(item: 0, section: 0))
+
+  let selfSubHit = pane.grid.resolveDropTarget?(IndexPath(item: 0, section: 0), [sub])
+  #expect(selfSubHit?.accepts == false)
+  #expect(selfSubHit?.highlight == nil)
 }
 
 @Test @MainActor func tabCyclingAndCloseOtherTabsRecordClosedHistory() {
