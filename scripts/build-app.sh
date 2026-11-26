@@ -42,5 +42,13 @@ cat > "$app_path/Contents/Info.plist" <<'PLIST'
 <key>NSHumanReadableCopyright</key><string>Cove — Personal file manager</string>
 </dict></plist>
 PLIST
-codesign --force --sign - "$app_path"
-print "Built: $app_path"
+sign_identity="${COVE_CODESIGN_IDENTITY:-}"
+if [[ -z "$sign_identity" ]]; then
+  sign_identity="$(security find-identity -v -p codesigning 2>/dev/null | awk '/"Apple Development:/ { print $2; exit }')"
+fi
+if [[ -z "$sign_identity" ]]; then
+  sign_identity="-"
+fi
+codesign --force --sign "$sign_identity" "$app_path/Contents/MacOS/cove-files"
+codesign --force --sign "$sign_identity" "$app_path"
+print "Built: $app_path (signed: $sign_identity)"

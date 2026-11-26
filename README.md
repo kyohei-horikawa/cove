@@ -8,7 +8,7 @@ cd /Users/kyohei/orca/projects/cove
 ./scripts/build-app.sh
 open build/Cove.app
 ```
-作成済みアプリは`build/Cove.app`。macOS 14+、Apple Silicon、Xcode/Swift 6が必要。外部パッケージ依存はApple Swift Argument Parser 1.8.2のみ（初回build時にGitHubから取得）。ファイル・フォルダ用アイコンにMaterial Icon Theme v5.40.0（MIT License）の事前生成PNG素材を同梱しています（[ライセンス一覧](THIRD_PARTY_LICENSES.md)）。Developer ID署名・公証なしのローカル用。Finderと共存し、ファイルを外部送信しません。
+作成済みアプリは`build/Cove.app`。macOS 14+、Apple Silicon、Xcode/Swift 6が必要。外部パッケージ依存はApple Swift Argument Parser 1.8.2のみ（初回build時にGitHubから取得）。ファイル・フォルダ用アイコンにMaterial Icon Theme v5.40.0（MIT License）の事前生成PNG素材を同梱しています（[ライセンス一覧](THIRD_PARTY_LICENSES.md)）。`./scripts/build-app.sh`はキーチェーンに有効な`Apple Development`証明書があれば自動で署名し（再ビルド時のフォルダアクセス許可の再確認を抑止）、なければアドホック署名（`-`）へフォールバックします（環境変数`COVE_CODESIGN_IDENTITY`で明示指定可）。公証なしのローカル用。Finderと共存し、ファイルを外部送信しません。
 
 ## 使い方
 | 操作 | ショートカット |

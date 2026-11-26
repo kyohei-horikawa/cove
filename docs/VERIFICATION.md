@@ -193,3 +193,6 @@ Terminal画面への操作ツールアクセスは拒否されたため、別の
 
 ## ⌘L パス入力フォーカスの回帰修正（2026-11-26）
 `PaneController.focusPath()`内で`view.window?.makeFirstResponder(pathField)`の直後に`pathField.selectText(nil)`を呼んでいたため、AppKitが一度編集を終了して`controlTextDidEndEditing`を発火し、`locationMode == .path`の解除処理が直後に`pathField`を隠してパンくずへ戻す回帰が発生していた。`currentEditor()?.selectAll(nil)`へ切り替え（`focusSearch()`も同様に整理）、既に編集中に再度⌘Lを押した場合も現在パスで全選択状態を維持するよう修正した。`swift test`（29件成功、新規1件で⌘L初回／再実行／⌘F→⌘L切替／フォーカス離脱でのパンくず復帰を検証）、`swift build`、`./scripts/build-app.sh release`（警告0件）を確認済み。
+
+## ビルドスクリプトの安定コード署名対応（2026-11-26）
+`scripts/build-app.sh`が`COVE_CODESIGN_IDENTITY`未指定時にキーチェーンの有効な`Apple Development`証明書を自動選択し（未検出時は`-`へフォールバック）、`Contents/MacOS/cove-files`と`Cove.app`本体を署名するよう更新した。`./scripts/build-app.sh release`後に`codesign --verify --deep --strict`の成功、および`codesign --display -r -`で`cdhash`に依存しない安定したDesignated Requirement（`identifier "dev.kyohei.cove"`＋Apple証明書チェーン）が付与されることを確認した。再ビルドを挟んだTCCダイアログ非再表示の実運用確認は次回再ビルド起動時に確認する。
