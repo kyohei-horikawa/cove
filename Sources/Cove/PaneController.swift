@@ -216,20 +216,24 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     let indices = viewMode == .list ? Array(table.selectedRowIndexes) : grid.selectionIndexPaths.map(\.item).sorted()
     return indices.compactMap { rows.indices.contains($0) ? rows[$0] : nil }
   }
-  var trashSelectionURLs: [URL] {
+  var topLevelSelection: [FileEntry] {
     let selected = selection
-    guard !rowDepths.isEmpty else { return selected.map(\.url) }
+    guard !rowDepths.isEmpty else { return selected }
     let selectedFolders = Set(selected.filter(\.isDirectory).map { $0.url.path })
-    // Moving a selected parent to Trash already moves any selected rows below it.
-    return selected.compactMap { entry in
+    guard !selectedFolders.isEmpty else { return selected }
+    return selected.filter { entry in
       let depth = rowDepths[entry.url] ?? 0
       var parent = entry.url
       for _ in 0..<depth {
         parent.deleteLastPathComponent()
-        if selectedFolders.contains(parent.path) { return nil }
+        if selectedFolders.contains(parent.path) { return false }
       }
-      return entry.url
+      return true
     }
+  }
+  var trashSelectionURLs: [URL] {
+    // Moving a selected parent to Trash already moves any selected rows below it.
+    topLevelSelection.map(\.url)
   }
   var allEntries: [FileEntry] = []
   var rows: [FileEntry] = []
@@ -255,6 +259,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   var revision = 0
   var filterRevision = 0
   private var listingLoading = false
+  var isListingLoading: Bool { listingLoading }
   private var backgroundRefreshing = false
   private var snapshotFolder: URL?
   private var snapshotShowHidden = false
@@ -762,7 +767,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     let selected = Set(selection.map(\.url))
     suspendVisibleThumbnails()
     if mode == .tiles {
-      rows.removeAll { rowDepths[$0.url] != nil }
+      rows.removeAll { rowDepths[$0.url] != nil || (kindFilter != .all && !kindFilter.includes($0)) }
       resetDisclosure()
     }
     viewMode = mode
@@ -1238,14 +1243,13 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   @objc private func openSelectionInGhostty(_ sender: Any?) {
     owner?.activate(self)
     let selected = selection
-    if isShowingTag {
-      guard selected.count == 1 else { return }
+    if selected.count == 1 {
       let folder = selected[0].isDirectory ? selected[0].url : selected[0].url.deletingLastPathComponent()
       owner?.openGhostty(at: folder)
       return
     }
-    let folder = selected.count == 1 && selected[0].isDirectory ? selected[0].url : url
-    owner?.openGhostty(at: folder)
+    guard !isVirtualLocation else { return }
+    owner?.openGhostty(at: url)
   }
   func makeContextMenu() -> NSMenu {
     let menu = NSMenu()
@@ -1562,6 +1566,10 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   @objc func selectTab(_ sender: AnyObject) {
     guard let index = (sender as? NSButton)?.tag ?? (sender as? NSMenuItem)?.tag,
           tabs.indices.contains(index) else { return }
+    guard index != tabIndex else {
+      owner?.activate(self)
+      return
+    }
     tabIndex = index
     changeTab()
   }
@@ -1584,7 +1592,9 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       setLocationMode(search.stringValue.isEmpty ? .breadcrumb : .search)
       if hadLocationFocus && locationMode == .breadcrumb { view.window?.makeFirstResponder(fileView) }
       owner?.activate(self)
-      if pendingSessionSelection != nil {
+      if snapshotShowHidden != showHidden {
+        reload()
+      } else if pendingSessionSelection != nil {
         if !listingLoading { applyFilter() }
       } else {
         reload(background: true)
@@ -1893,21 +1903,20 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   }
   func openDirectPath(_ target: URL) {
     let expectedTab = tabIndex
-    let expectedFolder = url
-    let expectedTag = activeTagID
+    let expectedTarget = self.target
     Task { [weak self] in
       guard let self else { return }
       if let locations = try? await service.openLocations(for: [target]),
          let first = locations.first, !first.selection.isEmpty
       {
-        guard tabIndex == expectedTab, url == expectedFolder, activeTagID == expectedTag else { return }
+        guard tabIndex == expectedTab, self.target == expectedTarget else { return }
         search.stringValue = ""
         resetKindFilter()
         if first.selection.contains(where: { $0.lastPathComponent.hasPrefix(".") }) { showHidden = true }
         pendingSessionSelection = Set(first.selection)
         navigate(first.folder)
       } else {
-        guard tabIndex == expectedTab, url == expectedFolder, activeTagID == expectedTag else { return }
+        guard tabIndex == expectedTab, self.target == expectedTarget else { return }
         navigate(target)
       }
     }
@@ -1970,14 +1979,8 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     owner?.status(copied ? L("フォルダパスをコピーしました") : L("フォルダパスをコピーできませんでした"))
   }
   @objc func refresh() {
-    let urlsToInvalidate =
-      (isVirtualLocation ? [] : [url])
-      + allEntries.filter { $0.isDirectory && !$0.isSymbolicLink }.map(\.url)
     clearFolderSizeCache()
-    if !urlsToInvalidate.isEmpty {
-      Task { await FolderSizeService.shared.invalidate(affecting: urlsToInvalidate) }
-    }
-    reload()
+    reload(invalidateFolderSizes: true)
   }
   func clearFolderSizeCache() {
     folderSizeTask?.cancel()
@@ -2210,7 +2213,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     let monitor = monitor
     return Task { await monitor.stop() }
   }
-  func reload(background: Bool = false) {
+  func reload(background: Bool = false, invalidateFolderSizes: Bool = false) {
     // Collapsed panes create their controls lazily when first shown.
     guard isViewLoaded, !folderIsEjecting else { return }
     if background, listingLoading { pendingWatchRefresh = true; return }
@@ -2219,6 +2222,8 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     pendingWatchRefresh = false
     loadTask?.cancel()
     if case .trash = target {
+      let invalidateTargets = invalidateFolderSizes
+        ? allEntries.filter { $0.isDirectory && !$0.isSymbolicLink }.map(\.url) : []
       missingTaggedCount = 0
       loadedTagPaths = []
       snapshotFolder = nil
@@ -2241,6 +2246,10 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       loadTask = Task { [weak self] in
         guard let self else { return }
         do {
+          if !invalidateTargets.isEmpty {
+            await FolderSizeService.shared.invalidate(affecting: invalidateTargets)
+            guard !Task.isCancelled && token == revision else { return }
+          }
           let snapshot = try await DirectoryService().trashEntries(includingHidden: hidden)
           guard !Task.isCancelled && token == revision else { return }
           trashPermissionDenied = snapshot.permissionDenied
@@ -2326,10 +2335,16 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       emptyOverlay.isHidden = true
       footer.stringValue = L("読み込み中…")
       let taggedPaths = TagStore.shared.paths(matching: tagID)
+      let invalidateTargets = invalidateFolderSizes
+        ? allEntries.filter { $0.isDirectory && !$0.isSymbolicLink }.map(\.url) : []
       loadedTagPaths = taggedPaths
       loadTask = Task { [weak self] in
         guard let self else { return }
         do {
+          if !invalidateTargets.isEmpty {
+            await FolderSizeService.shared.invalidate(affecting: invalidateTargets)
+            guard !Task.isCancelled && token == revision else { return }
+          }
           let snapshot = try await DirectoryService().taggedEntries(forPaths: taggedPaths)
           guard !Task.isCancelled && token == revision else { return }
           missingTaggedCount = snapshot.missingPaths.count
@@ -2387,9 +2402,16 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
         self?.owner?.status(L("監視: %@", errorText(error)))
       }
     }
+    let invalidateTargets = invalidateFolderSizes
+      ? ([folder] + allEntries.filter { $0.isDirectory && !$0.isSymbolicLink }.map(\.url) + Array(expandedFolders))
+      : []
     loadTask = Task { [weak self] in
       guard let self else { return }
       do {
+        if !invalidateTargets.isEmpty {
+          await FolderSizeService.shared.invalidate(affecting: invalidateTargets)
+          guard !Task.isCancelled && token == revision else { return }
+        }
         let service = DirectoryService()
         let entries: [FileEntry]?
         if quiet {
@@ -2403,7 +2425,8 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
           guard !Task.isCancelled && token == revision else { return }
           clearFolderSizeCache()
         } else if quiet, entries != nil {
-          Task { await FolderSizeService.shared.invalidate(affecting: [folder]) }
+          await FolderSizeService.shared.invalidate(affecting: [folder])
+          guard !Task.isCancelled && token == revision else { return }
         }
         snapshotFolder = folder
         snapshotShowHidden = hidden
@@ -2523,6 +2546,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
         clearFilterButton.isHidden = !isFiltered
         emptyOverlay.isHidden = stillInitialLoading || !rows.isEmpty
         updateFooter()
+        if isShowingTrash { updateTrashRestoreButton() }
         owner?.selectionChanged(self)
         if !stillInitialLoading {
           scheduleFolderSizeCalculation()
@@ -2533,11 +2557,13 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   func updateFooter() {
     if listingLoading && !backgroundRefreshing { footer.stringValue = L("読み込み中…"); return }
     let items = selection
-    let selectedDirs = items.filter { $0.isDirectory && !$0.isSymbolicLink }
+    let topLevel = topLevelSelection
+    let selectedDirs = topLevel.filter { $0.isDirectory && !$0.isSymbolicLink }
     let includeFolders = StateStore.shared.state.showsFolderSizes
       && !selectedDirs.isEmpty
       && selectedDirs.allSatisfy { folderSize(for: $0) != nil }
-    let bytes = items.reduce(Int64(0)) { total, item in
+    let sizeItems = includeFolders ? topLevel : items
+    let bytes = sizeItems.reduce(Int64(0)) { total, item in
       if item.isSymbolicLink { return total }
       if item.isDirectory {
         return total + (includeFolders ? (folderSize(for: item)?.bytes ?? 0) : 0)
@@ -2639,9 +2665,37 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     requestedDisclosure = nil
   }
   func canRevealListedItem(_ item: URL) -> Bool {
+    guard !isVirtualLocation else { return false }
     let parent = item.deletingLastPathComponent().path
     return parent == url.standardizedFileURL.path
       || (showsFolderDisclosure && expandedFolders.contains { $0.path == parent })
+  }
+  func migrateExpandedFolders(from oldURL: URL, to newURL: URL) {
+    guard !expandedFolders.isEmpty else { return }
+    let oldPath = oldURL.standardizedFileURL.path
+    let newPath = newURL.standardizedFileURL.path
+    guard oldPath != newPath else { return }
+    let prefix = oldPath == "/" ? "/" : oldPath + "/"
+    var updated = Set<URL>()
+    var changed = false
+    for folder in expandedFolders {
+      let path = folder.standardizedFileURL.path
+      if path == oldPath {
+        updated.insert(URL(fileURLWithPath: newPath))
+        changed = true
+      } else if path.hasPrefix(prefix) {
+        let rel = String(path.dropFirst(prefix.count))
+        let dest = newPath == "/" ? "/" + rel : newPath + "/" + rel
+        updated.insert(URL(fileURLWithPath: dest))
+        changed = true
+      } else {
+        updated.insert(folder)
+      }
+    }
+    if changed {
+      expandedFolders = updated
+      childListings.removeAll()
+    }
   }
   private func selectListedRow(_ index: Int) {
     table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
@@ -2650,7 +2704,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   private func navigateDisclosure(expand: Bool) -> Bool {
     guard showsFolderDisclosure else { return false }
     if !expand, table.selectedRowIndexes.isEmpty, !expandedFolders.isEmpty {
-      rows.removeAll { rowDepths[$0.url] != nil }
+      rows.removeAll { rowDepths[$0.url] != nil || (kindFilter != .all && !kindFilter.includes($0)) }
       resetDisclosure()
       pendingSessionSelection = nil
       reloadFileViews()
@@ -2897,7 +2951,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     }
   }
   func copyToPasteboard() {
-    let urls = selection.map(\.url)
+    let urls = topLevelSelection.map(\.url)
     guard !urls.isEmpty else { return }
     NSPasteboard.general.clearContents()
     NSPasteboard.general.writeObjects(urls as [NSURL])
@@ -2907,7 +2961,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     rows.indices.contains(row) ? rows[row].name : nil
   }
   func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting?
-  { rows[row].url as NSURL }
+  { rows.indices.contains(row) ? rows[row].url as NSURL : nil }
   func shouldAcceptDrop(_ urls: [URL], into target: URL) -> Bool {
     guard owner?.busy != true, !urls.isEmpty else { return false }
     if isShowingTag { return true }
@@ -3010,14 +3064,34 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       setSortDescriptorsQuietly([NSSortDescriptor(key: "name", ascending: true)])
     }
   }
-  func teardown() {
-    trashPutBackTask?.cancel()
-    folderSizeTask?.cancel()
+  func suspendWhenHidden() {
     loadTask?.cancel()
+    loadTask = nil
     searchTask?.cancel()
+    searchTask = nil
     pathCompletionTask?.cancel()
+    pathCompletionTask = nil
     stopMonitoring()
+    pendingWatchRefresh = false
+    finishWatchRefresh()
     if isViewLoaded { suspendVisibleThumbnails() }
+  }
+  func escapeEjectedVolume(to fallback: URL) {
+    let dest = URL(fileURLWithPath: fallback.standardizedFileURL.path)
+    tabs[tabIndex].navigate(dest)
+    snapshotFolder = nil
+    guard isViewLoaded else { return }
+    suspendWhenHidden()
+    search.stringValue = ""
+    setLocationMode(.breadcrumb)
+    clearFileRows()
+    reloadFileViews()
+    rebuildTabs()
+    updateBreadcrumb()
+    updateActionButtons()
+  }
+  func teardown() {
+    suspendWhenHidden()
   }
   private var folderIsEjecting: Bool {
     !isVirtualLocation && owner?.isOnEjectingVolume(url) == true
@@ -3048,8 +3122,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     if isVisible {
       reload()
     } else {
-      loadTask?.cancel()
-      stopMonitoring()
+      suspendWhenHidden()
       snapshotFolder = nil
       updateBreadcrumb()
       updateActionButtons()
@@ -3101,8 +3174,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     if loadIfHidden {
       reload()
     } else {
-      loadTask?.cancel()
-      stopMonitoring()
+      suspendWhenHidden()
       snapshotFolder = nil
       updateBreadcrumb()
       updateActionButtons()

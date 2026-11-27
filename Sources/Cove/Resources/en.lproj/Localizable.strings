@@ -536,3 +536,4 @@
 
 "フォルダを展開: %@" = "Expand folder: %@";
 "フォルダを閉じる: %@" = "Collapse folder: %@";
+"ゴミ箱内の項目は「ゴミ箱から復元」を使用してください。" = "Use Restore from Trash for items inside Trash.";

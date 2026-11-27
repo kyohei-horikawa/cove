@@ -524,7 +524,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     }
   }
   @objc func renameSelected(_ sender: Any?) {
-    guard !busy, let selected = activePane.selection.first, activePane.selection.count == 1,
+    guard !busy, !activePane.isShowingTrash,
+      let selected = activePane.selection.first, activePane.selection.count == 1,
+      !DirectoryService.isPathInTrash(selected.url),
       let name = prompt(
         L("名前を変更"), value: selected.name,
         selection: Self.renameSelectionRange(for: selected.name, isDirectory: selected.isDirectory))
@@ -537,12 +539,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     let ops = operations
     let sourceURL = selected.url
     let selectedIsDir = selected.isDirectory
-    runOperation(L("名前を変更")) {
+    runOperation(L("名前を変更")) { [weak self] in
       let renamed = try await ops.rename(sourceURL, to: name)
       await MainActor.run {
         TagStore.shared.migratePath(from: sourceURL.path, to: renamed.path, includeDescendants: selectedIsDir)
         if selectedIsDir {
           PresetStore.shared.migratePath(from: sourceURL.path, to: renamed.path, includeDescendants: true)
+          self?.panes.forEach { $0.migrateExpandedFolders(from: sourceURL, to: renamed) }
         }
       }
       return [renamed]
@@ -637,7 +640,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       statisticsRead.cancel()
       statisticsRunning = false
     }
-    let releases = panes.filter { $0.isViewLoaded && !$0.isVirtualLocation && onVolume($0.url) }
+    let releases = panes.filter { $0.isViewLoaded && ($0.isVirtualLocation || onVolume($0.url)) }
       .map { $0.releaseVolumeHandles() }
     let clearedInspector = inspectorModel.entries.contains { onVolume($0.url) }
     let inspectorRead = clearedInspector ? inspectorModel.clear() : nil
@@ -672,9 +675,18 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
         self.sidebar.removeEjectedVolume(at: stdURL)
         let home = FileManager.default.homeDirectoryForCurrentUser
         if clearedPreview && self.previewURLs.isEmpty { previewPanel?.orderOut(nil) }
-        for pane in self.panes where pane.isViewLoaded && !pane.isVirtualLocation {
-          if onVolume(pane.url) {
-            pane.navigate(home)
+        let visibleSet = Set(self.layout.visibleIndices)
+        for (idx, pane) in self.panes.enumerated() {
+          if pane.isVirtualLocation {
+            if visibleSet.contains(idx) && pane.isViewLoaded {
+              pane.reload(background: true)
+            }
+          } else if onVolume(pane.url) {
+            if visibleSet.contains(idx) && pane.isViewLoaded {
+              pane.navigate(home)
+            } else {
+              pane.escapeEjectedVolume(to: home)
+            }
           }
         }
         self.getInfoController?.model.reload()
@@ -694,7 +706,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
         self.sidebar.updateEjectControl(for: stdURL)
         let visibleSet = Set(self.layout.visibleIndices)
         for (idx, pane) in self.panes.enumerated()
-          where visibleSet.contains(idx) && pane.isViewLoaded && !pane.isVirtualLocation && onVolume(pane.url)
+          where visibleSet.contains(idx) && pane.isViewLoaded && (pane.isVirtualLocation || onVolume(pane.url))
         {
           pane.reload()
         }
@@ -881,7 +893,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   @objc func undo(_ sender: Any?) { undoOperation(sender) }
   @objc func undoOperation(_ sender: Any?) {
     let ops = operations
-    runOperation(L("直前の安全な操作を取り消す")) {
+    runOperation(L("直前の安全な操作を取り消す")) { [weak self] in
       let outcome = try await ops.undoWithOutcome()
       if let previous = outcome.previousURL, let revealed = outcome.revealedURL {
         await MainActor.run {
@@ -889,6 +901,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
             from: previous.path, to: revealed.path, includeDescendants: outcome.isDirectory)
           if outcome.isDirectory {
             PresetStore.shared.migratePath(from: previous.path, to: revealed.path, includeDescendants: true)
+            self?.panes.forEach { $0.migrateExpandedFolders(from: previous, to: revealed) }
           }
         }
       }
@@ -896,8 +909,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     }
   }
   @objc func duplicateSelected(_ sender: Any?) {
-    let urls = activePane.selection.map(\.url)
-    guard !urls.isEmpty, !busy else { return }
+    let urls = activePane.topLevelSelection.map(\.url)
+    guard !urls.isEmpty, !busy, !activePane.isShowingTrash,
+          !urls.contains(where: { DirectoryService.isPathInTrash($0) }) else { return }
     let ops = operations
     let label = L("複製して検証中")
     let total = urls.count
@@ -936,15 +950,21 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       let urls = NSPasteboard.general.readObjects(
         forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty
     else { return }
+    if urls.contains(where: { DirectoryService.isPathInTrash($0) }) {
+      showError(CoveError.unsupported(L("ゴミ箱内の項目は「ゴミ箱から復元」を使用してください。")))
+      return
+    }
     transfer(urls, to: activePane.url, moving: true)
   }
   @objc func copyToOther(_ sender: Any?) {
     guard let target = otherPane, !target.isVirtualLocation else { return }
-    transfer(activePane.selection.map(\.url), to: target.url, moving: false)
+    transfer(activePane.topLevelSelection.map(\.url), to: target.url, moving: false)
   }
   @objc func moveToOther(_ sender: Any?) {
     guard let target = otherPane, !target.isVirtualLocation, !activePane.isShowingTrash else { return }
-    transfer(activePane.selection.map(\.url), to: target.url, moving: true)
+    let urls = activePane.selection.map(\.url)
+    guard !urls.contains(where: { DirectoryService.isPathInTrash($0) }) else { return }
+    transfer(urls, to: target.url, moving: true)
   }
   func transfer(_ sources: [URL], to destination: URL, moving: Bool) {
     guard !busy, !sources.isEmpty else { return }
@@ -1077,7 +1097,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   @objc func parentFolder(_ sender: Any?) { activePane.up() }
   @objc func breadcrumbLeft(_ sender: Any?) { activePane.breadcrumbLeft() }
   @objc func breadcrumbRight(_ sender: Any?) { activePane.breadcrumbRight() }
-  @objc func refresh(_ sender: Any?) { activePane.reload() }
+  @objc func refresh(_ sender: Any?) { activePane.refresh() }
   @objc func toggleHidden(_ sender: Any?) {
     activePane.showHidden.toggle()
     activePane.reload()
@@ -1121,9 +1141,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     let visible = Set(layout.visibleIndices)
     for index in panes.indices {
       if visible.contains(index) {
-        panes[index].reload(background: true)
+        if !panes[index].isListingLoading {
+          panes[index].reload(background: true)
+        }
       } else if panes[index].isViewLoaded {
-        panes[index].stopMonitoring()
+        panes[index].suspendWhenHidden()
       }
     }
     if !visible.contains(activeIndex) { activate(panes[activeIndex % layout.paneCount]) }
@@ -1680,10 +1702,22 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
         item.title = a == #selector(copyToOther(_:)) ? L("ペイン%@へコピー", String(otherPane.number))
           : L("ペイン%@へ移動…", String(otherPane.number))
       }
-      if a == #selector(moveToOther(_:)), activePane.isShowingTrash { return false }
+      if a == #selector(moveToOther(_:)),
+         activePane.isShowingTrash || activePane.selection.contains(where: { DirectoryService.isPathInTrash($0.url) })
+      {
+        return false
+      }
       return mainWindowKey && dualPane && otherPane?.isVirtualLocation == false && !activePane.selection.isEmpty
     }
-    if a == #selector(renameSelected(_:)) { return mainWindowKey && activePane.selection.count == 1 }
+    if a == #selector(renameSelected(_:)) {
+      return mainWindowKey && !activePane.isShowingTrash && activePane.selection.count == 1
+        && !DirectoryService.isPathInTrash(activePane.selection[0].url)
+    }
+    if a == #selector(duplicateSelected(_:)) {
+      let selection = activePane.selection
+      return mainWindowKey && !activePane.isShowingTrash && !selection.isEmpty
+        && !selection.contains(where: { DirectoryService.isPathInTrash($0.url) })
+    }
     if a == #selector(openSelectedWithApp(_:)) {
       guard mainWindowKey, !activePane.selection.isEmpty, let path = item.representedObject as? String else { return false }
       return OpenWithHelper.appExists(at: path)
@@ -1740,6 +1774,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   }
   func updateToolbar() {
     for pane in panes where pane.isViewLoaded { pane.updateActionButtons() }
+    sidebar.updateEjectControls()
     for item in window?.toolbar?.items ?? [] {
       item.isEnabled = validateToolbarItem(item)
     }

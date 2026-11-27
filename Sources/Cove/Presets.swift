@@ -432,7 +432,7 @@ extension BrowserWindowController {
     applyPaneLayout(balance: true)
     let visible = Set(layout.visibleIndices)
     for index in panes.indices where !visible.contains(index) && panes[index].isViewLoaded {
-      panes[index].stopMonitoring()
+      panes[index].suspendWhenHidden()
     }
     for (paneIndex, path) in preset.paneMappings where panes.indices.contains(paneIndex) {
       let url = URL(fileURLWithPath: path)

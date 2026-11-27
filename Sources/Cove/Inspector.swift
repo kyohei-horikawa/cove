@@ -99,7 +99,9 @@ import UniformTypeIdentifiers
     _ = TagStore.shared.removeAllTags(from: paths)
   }
   @discardableResult func clear() -> Task<Void, Never>? {
-    task?.cancel()
+    let previousTask = task
+    task = nil
+    previousTask?.cancel()
     ThumbnailPipeline.shared.cancel(previewRequest)
     previewRequest = nil
     entries = []
@@ -114,7 +116,7 @@ import UniformTypeIdentifiers
     assignedTags = []
     tagSelectionStates = [:]
     loading = false
-    return task
+    return previousTask
   }
   func update(_ entries: [FileEntry]) {
     if !entries.isEmpty, entries == self.entries, entry != nil {

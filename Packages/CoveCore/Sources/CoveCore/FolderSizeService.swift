@@ -92,6 +92,9 @@ public actor FolderSizeService {
       entryID = existing.id
       sharedTask = existing.task
     } else {
+      if let stale = inFlight.removeValue(forKey: key) {
+        stale.task.cancel()
+      }
       let id = UUID()
       let epoch = invalidationEpoch
       let normalizedURL = URL(fileURLWithPath: key)
@@ -129,21 +132,20 @@ public actor FolderSizeService {
     return result
   }
 
+  private static func pathMatchesOrContains(_ a: String, _ b: String) -> Bool {
+    a == b || a == "/" || b == "/" || a.hasPrefix(b + "/") || b.hasPrefix(a + "/")
+  }
+
   /// Invalidates cached sizes for the specified URLs, their ancestors, and their descendants.
   public func invalidate(affecting urls: [URL]) {
     guard !urls.isEmpty else { return }
     invalidationEpoch &+= 1
     let paths = urls.map(Self.normalizedPath(for:))
     cache = cache.filter { cachedPath, _ in
-      !paths.contains { p in
-        cachedPath == p || p.hasPrefix(cachedPath + "/") || cachedPath.hasPrefix(p + "/")
-      }
+      !paths.contains { p in Self.pathMatchesOrContains(cachedPath, p) }
     }
     for (key, entry) in inFlight {
-      let affected = paths.contains { p in
-        key == p || p.hasPrefix(key + "/") || key.hasPrefix(p + "/")
-      }
-      if affected {
+      if paths.contains(where: { p in Self.pathMatchesOrContains(key, p) }) {
         entry.task.cancel()
         inFlight.removeValue(forKey: key)
       }
@@ -154,6 +156,11 @@ public actor FolderSizeService {
   public func invalidateAll() {
     invalidationEpoch &+= 1
     cache.removeAll(keepingCapacity: false)
+    let running = Array(inFlight.values)
+    inFlight.removeAll(keepingCapacity: false)
+    for entry in running {
+      entry.task.cancel()
+    }
   }
 
   /// Low-level recursive folder size measurement using POSIX `fts_open`.

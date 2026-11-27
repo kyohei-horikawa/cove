@@ -176,15 +176,35 @@ import SwiftUI
     }
   }
 
+  static func deduplicatedEntriesForStats(_ entries: [FileEntry]) -> [FileEntry] {
+    let folderPaths = Set(
+      entries.filter { $0.isDirectory && !$0.isSymbolicLink }.map { $0.url.standardizedFileURL.path })
+    guard !folderPaths.isEmpty else { return entries }
+    return entries.filter { entry in
+      let path = entry.url.standardizedFileURL.path
+      var parent = entry.url.standardizedFileURL.deletingLastPathComponent()
+      while true {
+        let parentPath = parent.path
+        if parentPath == path { break }
+        if folderPaths.contains(parentPath) { return false }
+        let next = parent.deletingLastPathComponent()
+        if next.path == parentPath { break }
+        parent = next
+      }
+      return true
+    }
+  }
+
   private func loadMultiSelectionStats(for entries: [FileEntry]) {
     statsTask?.cancel()
     folderStats = nil
     folderStatsError = nil
     folderStatsLoading = true
+    let effectiveEntries = Self.deduplicatedEntriesForStats(entries)
     statsTask = Task { [weak self] in
       guard let self else { return }
       var combined = FolderStatistics()
-      for entry in entries {
+      for entry in effectiveEntries {
         if Task.isCancelled { return }
         if entry.isSymbolicLink {
           combined.symbolicLinks += 1

@@ -18,7 +18,7 @@ extension BrowserWindowController: NSMenuDelegate {
       pane.applySaved(saved, loadIfHidden: visible.contains(index))
     }
     for index in panes.indices where !visible.contains(index) && panes[index].isViewLoaded {
-      panes[index].stopMonitoring()
+      panes[index].suspendWhenHidden()
     }
     layout = targetLayout
     if layout != .single { lastSplitLayout = layout }

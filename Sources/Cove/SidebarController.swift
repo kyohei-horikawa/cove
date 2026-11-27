@@ -192,13 +192,34 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     }
   }
   func updateEjectControl(for volumeURL: URL) {
+    let targetPath = volumeURL.standardizedFileURL.path
     guard let row = rows.firstIndex(where: {
-      $0.isEjectableVolume && $0.url?.standardizedFileURL.path == volumeURL.path
+      $0.isEjectableVolume && $0.url?.standardizedFileURL.path == targetPath
     }) else { return }
     table.reloadData(forRowIndexes: IndexSet(integer: row), columnIndexes: IndexSet(integer: 0))
   }
+  func updateEjectControls() {
+    guard isViewLoaded else { return }
+    func updateButtons(in view: NSView, enabled: Bool) {
+      for subview in view.subviews {
+        if let button = subview as? VolumeEjectButton {
+          button.isEnabled = enabled
+        } else {
+          updateButtons(in: subview, enabled: enabled)
+        }
+      }
+    }
+    table.enumerateAvailableRowViews { [weak self] rowView, row in
+      guard let self, self.rows.indices.contains(row),
+            self.rows[row].isEjectableVolume,
+            let url = self.rows[row].url else { return }
+      let enabled = self.owner?.canEjectVolume(url) ?? true
+      updateButtons(in: rowView, enabled: enabled)
+    }
+  }
   func removeEjectedVolume(at volumeURL: URL) {
-    cachedVolumes.removeAll { $0.url.standardizedFileURL.path == volumeURL.path }
+    let targetPath = volumeURL.standardizedFileURL.path
+    cachedVolumes.removeAll { $0.url.standardizedFileURL.path == targetPath }
     refresh(preserveKeyboardSelection: true)
     refreshVolumes()
   }
@@ -311,9 +332,11 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     }
   }
   func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
-  func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool { rows[row].isGroup }
+  func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool {
+    rows.indices.contains(row) ? rows[row].isGroup : false
+  }
   func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
-    !rows[row].isGroup
+    rows.indices.contains(row) ? !rows[row].isGroup : false
   }
   func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
     let rowView = SidebarTagRowView()
@@ -324,6 +347,7 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
   }
   func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView?
   {
+    guard rows.indices.contains(row) else { return nil }
     let data = rows[row]
     if data.isGroup {
       let text = NSTextField(labelWithString: data.title)

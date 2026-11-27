@@ -359,6 +359,6 @@ extension PaneController: NSCollectionViewDataSource, NSCollectionViewDelegate {
   func collectionView(_ collectionView: NSCollectionView, didSelectItemsAt paths: Set<IndexPath>) { gridSelectionChanged() }
   func collectionView(_ collectionView: NSCollectionView, didDeselectItemsAt paths: Set<IndexPath>) { gridSelectionChanged() }
   func collectionView(_ collectionView: NSCollectionView, pasteboardWriterForItemAt path: IndexPath) -> (any NSPasteboardWriting)? {
-    rows[path.item].url as NSURL
+    rows.indices.contains(path.item) ? rows[path.item].url as NSURL : nil
   }
 }

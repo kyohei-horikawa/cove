@@ -98,8 +98,16 @@ struct ThumbnailRequest {
   }
 
   func waitForReads(matching contains: (URL) -> Bool) async {
-    while jobs.values.contains(where: { contains($0.entry.url) }),
-          let task = jobs.values.compactMap(\.rendering).first {
+    let queuedToCancel = queue.filter { key in
+      guard let job = jobs[key], job.rendering == nil else { return false }
+      return contains(job.entry.url)
+    }
+    for key in queuedToCancel {
+      queue.removeAll { $0 == key }
+      let callbacks = jobs.removeValue(forKey: key)?.callbacks.values.map { $0 } ?? []
+      for callback in callbacks { callback(nil) }
+    }
+    while let task = jobs.values.first(where: { contains($0.entry.url) && $0.rendering != nil })?.rendering {
       await task.value
     }
   }

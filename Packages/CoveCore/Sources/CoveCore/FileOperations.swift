@@ -608,6 +608,12 @@ public actor FileOperations: FileOperating {
           if remaining.contains(key) {
             superseded.insert(key)
           }
+        } else if op == "done:empty-trash", !source.isEmpty {
+          let emptiedDir = URL(fileURLWithPath: source).standardizedFileURL.path
+          let prefix = emptiedDir == "/" ? "/" : emptiedDir + "/"
+          for key in remaining where key == emptiedDir || key.hasPrefix(prefix) {
+            superseded.insert(key)
+          }
         }
       }
     }
@@ -645,6 +651,13 @@ public actor FileOperations: FileOperating {
          URL(fileURLWithPath: source).standardizedFileURL.path == trashedPath
       {
         return nil
+      }
+      if op == "done:empty-trash", !source.isEmpty {
+        let emptiedDir = URL(fileURLWithPath: source).standardizedFileURL.path
+        let prefix = emptiedDir == "/" ? "/" : emptiedDir + "/"
+        if trashedPath == emptiedDir || trashedPath.hasPrefix(prefix) {
+          return nil
+        }
       }
     }
     return nil
