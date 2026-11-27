@@ -77,6 +77,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   private var initializing = true
   var previousWorkspace: WorkspaceSnapshot?
   var workspaceMenu: NSMenu?
+  var cardIngestController: CardIngestSheetController?
   var palette: CommandPalette?
   var getInfoController: GetInfoWindowController?
   init(initial: URL?, operations: FileOperations? = nil) {
@@ -1597,6 +1598,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
         && StateStore.shared.state.favorites.contains(activePane.url.standardizedFileURL.path) ? .on : .off
       return mainWindowKey && !activePane.isVirtualLocation
     }
+    if a == #selector(showCardIngest(_:)) { return mainWindowKey && !busy }
     if a == #selector(newFolder(_:)) { return mainWindowKey && !busy && !activePane.isVirtualLocation }
     if a == #selector(newTag(_:)) { return mainWindowKey }
     if a == #selector(openTrash(_:)) || a == #selector(openTrashInFinder(_:)) { return mainWindowKey }
@@ -1736,6 +1738,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     let panelOpen = QLPreviewPanel.sharedPreviewPanelExists() && QLPreviewPanel.shared()?.isVisible == true
     let enabled: Bool
     switch id {
+    case "ingest": enabled = !busy && window?.attachedSheet == nil
     case "folder": enabled = !busy && !activePane.isVirtualLocation
     case "favorite": enabled = !activePane.isVirtualLocation
     case "panes", "rows": enabled = !busy
@@ -1784,7 +1787,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   }
   func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
     [
-      .init("sidebar"), .space, .init("folder"), .init("favorite"), .flexibleSpace,
+      .init("sidebar"), .space, .init("ingest"), .init("folder"), .init("favorite"), .flexibleSpace,
       .init("preview"), .init("transfer"), .space, .init("panes"), .init("rows"),
       .init("inspector"),
     ]
@@ -1794,6 +1797,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     willBeInsertedIntoToolbar flag: Bool
   ) -> NSToolbarItem? {
     let definitions: [String: (String, String, String, Selector, Bool)] = [
+      "ingest": (L("カード取り込み"), "sdcard", L("カード取り込み…"), #selector(showCardIngest(_:)), false),
       "sidebar": (L("サイドバー"), "sidebar.left", L("サイドバー ⌥⌘S"), #selector(toggleSidebar(_:)), true),
       "folder": (L("新規フォルダ"), "folder.badge.plus", L("新規フォルダ ⇧⌘N"), #selector(newFolder(_:)), false),
       "favorite": (L("お気に入り"), "star", L("お気に入りに追加／解除 ⇧⌘D"), #selector(addFavorite(_:)), true),

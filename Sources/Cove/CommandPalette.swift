@@ -223,6 +223,7 @@ extension BrowserWindowController {
     var entries: [PaletteEntry] = []
     if !locationsOnly {
       let commands: [(String, String, String, String, Selector)] = [
+        (L("カード取り込み…"), "ARW", "sdcard", "card ingest import photo dcim ssd hdd カード 取り込み 写真", #selector(showCardIngest(_:))),
         (L("フォルダを開く…"), "⌘O", "folder", "open folder choose", #selector(openFolder(_:))),
         (L("表示を拡大"), "⌘+", "plus.magnifyingglass", "zoom size larger", #selector(increaseDisplaySize(_:))),
         (L("表示を縮小"), "⌘−", "minus.magnifyingglass", "zoom size smaller", #selector(decreaseDisplaySize(_:))),

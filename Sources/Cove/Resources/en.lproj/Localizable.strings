@@ -537,3 +537,51 @@
 "フォルダを展開: %@" = "Expand folder: %@";
 "フォルダを閉じる: %@" = "Collapse folder: %@";
 "ゴミ箱内の項目は「ゴミ箱から復元」を使用してください。" = "Use Restore from Trash for items inside Trash.";
+
+"カード取り込み" = "Card Ingest";
+
+"カード取り込み…" = "Card Ingest…";
+
+"SSDへ取り込み" = "Ingest to SSD";
+
+"HDDフォルダのみ作成" = "Create HDD folders only";
+
+"操作" = "Action";
+
+"カードのDCIM" = "Card DCIM";
+
+"検出したカードを選択" = "Choose detected card";
+
+"再検出" = "Scan again";
+
+"SSD保存先" = "SSD destination";
+
+"HDDルート" = "HDD root";
+
+"イベント名" = "Event name";
+
+"SSDのみ（HDDフォルダを作成しない）" = "SSD only (skip HDD folders)";
+
+"HDD: data / developped / developp-logo にイベントフォルダを作成" = "HDD: create event folders in data / developped / developp-logo";
+
+"ARWのみコピーし、全バイトを照合します。カードの写真は保持されます。" = "Copy ARW files and verify every byte. Photos stay on the card.";
+
+"フォルダと写真を確認しています…" = "Checking folders and photos…";
+
+"コピー %@枚・スキップ %@枚 / 全 %@枚" = "Copied %@ · Skipped %@ / %@ total";
+
+"HDDの3フォルダを作成しました" = "Created all 3 HDD folders";
+
+"完了：コピー %@枚・スキップ %@枚" = "Complete: %@ copied · %@ skipped";
+
+"中止しています…" = "Cancelling…";
+
+"中止" = "Cancel ingest";
+
+"閉じる" = "Close";
+
+"取り込む" = "Ingest";
+
+"取り込みを中止しました。再実行すると検証済みの写真をスキップして続行します。" = "Ingest cancelled. Run again to resume, skipping verified photos.";
+
+"HDDフォルダを作成" = "Create HDD folders";

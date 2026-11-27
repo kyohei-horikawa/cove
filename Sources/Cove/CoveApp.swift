@@ -103,6 +103,7 @@ import Carbon
     app.addItem(.separator())
     add(app, L("Coveを終了"), #selector(NSApplication.terminate(_:)), "q", target: NSApp)
     let file = menu(L("ファイル"))
+    add(file, L("カード取り込み…"), #selector(BrowserWindowController.showCardIngest(_:)))
     add(file, L("フォルダを開く…"), #selector(BrowserWindowController.openFolder(_:)), "o")
     add(
       file, L("開く"), #selector(BrowserWindowController.openSelected(_:)),
