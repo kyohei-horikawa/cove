@@ -1297,6 +1297,13 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     openWithItem.submenu = openWithMenu
     menu.addItem(openWithItem)
 
+    let tagPickerItem = NSMenuItem(
+      title: L("タグを付ける…"),
+      action: #selector(BrowserWindowController.showTagPicker(_:)),
+      keyEquivalent: "")
+    tagPickerItem.target = owner
+    menu.addItem(tagPickerItem)
+
     let tagItem = NSMenuItem(title: L("タグ"), action: nil, keyEquivalent: "")
     let tagMenu = NSMenu(title: L("タグ"))
     tagMenu.delegate = tagMenuDelegate

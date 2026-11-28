@@ -111,10 +111,15 @@ import Carbon
     add(file, L("情報を見る"), #selector(BrowserWindowController.showGetInfo(_:)), "i")
     add(file, L("ボリュームを取り出す"), #selector(BrowserWindowController.ejectSelectedVolume(_:)), "e")
     add(file, L("新規フォルダ…"), #selector(BrowserWindowController.newFolder(_:)), "n", [.command, .shift])
+    add(
+      file, L("タグを付ける…"), #selector(BrowserWindowController.showTagPicker(_:)),
+      TagShortcut.pickerKeyEquivalent, TagShortcut.pickerModifierMask)
     add(file, L("新しいタグを作成…"), #selector(BrowserWindowController.newTag(_:)), "t", [.command, .control])
     let fileTagItem = NSMenuItem(title: L("タグ"), action: nil, keyEquivalent: "")
     let fileTagMenu = NSMenu(title: L("タグ"))
+    browser.fileTagMenu = fileTagMenu
     fileTagMenu.delegate = browser.fileTagMenuDelegate
+    browser.fileTagMenuDelegate.menuNeedsUpdate(fileTagMenu)
     fileTagItem.submenu = fileTagMenu
     file.addItem(fileTagItem)
     let fileShareItem = NSMenuItem(title: L("共有"), action: nil, keyEquivalent: "")

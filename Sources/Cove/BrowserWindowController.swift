@@ -66,7 +66,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   nonisolated(unsafe) var splitObserver: NSObjectProtocol?
   var lastSidebarCollapsed = false
   var lastInspectorCollapsed = false
-  lazy var fileTagMenuDelegate = TagAssignmentMenuDelegate(owner: self)
+  lazy var fileTagMenuDelegate = TagAssignmentMenuDelegate(owner: self, assignsQuickShortcuts: true)
+  var fileTagMenu: NSMenu?
+  private var lastFileTagMenuPopulated = false
   lazy var fileShareMenuDelegate = ShareMenuDelegate(owner: self)
   lazy var shareCoordinator = ShareCoordinator(owner: self)
   lazy var presetMenuDelegate = PresetMenuDelegate(owner: self)
@@ -81,6 +83,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   var workspaceMenu: NSMenu?
   var cardIngestController: CardIngestSheetController?
   var palette: CommandPalette?
+  var tagPicker: TagPickerController?
   var getInfoController: GetInfoWindowController?
   init(initial: URL?, operations: FileOperations? = nil) {
     let store = StateStore.shared
@@ -248,6 +251,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
           pane.handleTagsChanged(isVisible: visible.contains(idx))
         }
         self.inspectorModel.refresh()
+        self.tagPicker?.refresh()
+        self.refreshFileTagMenu(force: true)
         self.window?.title = "Cove — " + self.activePane.tabDisplayTitle
         self.updateToolbar()
       }
@@ -308,12 +313,27 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     updateInspector()
     syncQuickLook(for: pane.selection)
     updateToolbar()
+    refreshFileTagMenu()
   }
   func selectionChanged(_ pane: PaneController) {
     guard pane === activePane else { return }
     updateToolbar()
     updateInspector()
     syncQuickLook(for: pane.selection)
+    refreshFileTagMenu()
+  }
+  func refreshFileTagMenu(force: Bool = false) {
+    guard let fileTagMenu else { return }
+    let hasSelection = window?.isKeyWindow == true && !activePane.selection.isEmpty
+    guard force || hasSelection != lastFileTagMenuPopulated else { return }
+    lastFileTagMenuPopulated = hasSelection
+    fileTagMenuDelegate.menuNeedsUpdate(fileTagMenu)
+  }
+  func windowDidBecomeKey(_ notification: Notification) {
+    refreshFileTagMenu()
+  }
+  func windowDidResignKey(_ notification: Notification) {
+    refreshFileTagMenu()
   }
   func updateInspector() {
     if inspectorItem?.isCollapsed == true {
@@ -354,6 +374,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     historyTask?.cancel()
     statusDismissTask?.cancel()
     presetStatusTask?.cancel()
+    tagPicker?.close()
     getInfoController?.close()
     hideQuickLookIfVisible()
     saveState()
@@ -1062,18 +1083,49 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     _ = TagStore.shared.deleteTag(id: id)
     status(L("タグ「%@」を削除しました", existing.name))
   }
+  @objc func showTagPicker(_ sender: Any?) {
+    palette?.close()
+    tagPicker?.close()
+    let selection = activePane.selection
+    guard !selection.isEmpty else { NSSound.beep(); return }
+    let paths = selection.map(\.url.path)
+    let summary = selection.count == 1
+      ? selection[0].name
+      : L("%@件の項目を選択中", String(selection.count))
+    let controller = TagPickerController(targetPaths: paths, targetSummary: summary, store: .shared)
+    controller.onStatus = { [weak self] message in
+      self?.status(message)
+    }
+    controller.onRequestCreateDialog = { [weak self] assignPaths in
+      self?.createTag(parentID: nil, assignToPaths: assignPaths)
+    }
+    controller.onClose = { [weak self, weak controller] in
+      guard let self else { return }
+      if self.tagPicker === controller { self.tagPicker = nil }
+      if self.window?.isKeyWindow == true {
+        self.window?.makeFirstResponder(self.activePane.fileView)
+      }
+    }
+    tagPicker = controller
+    controller.present(relativeTo: window)
+  }
   @objc func createTagAndAssignToSelection(_ sender: Any?) {
     let paths = activePane.selection.map(\.url.path)
     guard !paths.isEmpty else { return }
     createTag(parentID: nil, assignToPaths: paths)
   }
-  @objc func toggleTagOnSelection(_ sender: NSMenuItem) {
-    guard let raw = sender.representedObject as? String, let tagID = UUID(uuidString: raw),
-          let tag = TagStore.shared.tag(id: tagID) else { return }
+  @discardableResult
+  func toggleTagOnSelection(tagID: UUID) -> Bool? {
+    guard let tag = TagStore.shared.tag(id: tagID) else { return nil }
     let paths = activePane.selection.map(\.url.path)
-    guard !paths.isEmpty else { return }
+    guard !paths.isEmpty else { return nil }
     let assigned = TagStore.shared.toggle(tagID: tagID, for: paths)
     status(assigned ? L("タグ「%@」を付与しました", tag.name) : L("タグ「%@」を外しました", tag.name))
+    return assigned
+  }
+  @objc func toggleTagOnSelection(_ sender: NSMenuItem) {
+    guard let raw = sender.representedObject as? String, let tagID = UUID(uuidString: raw) else { return }
+    _ = toggleTagOnSelection(tagID: tagID)
   }
   @objc func removeAllTagsFromSelection(_ sender: Any?) {
     let paths = activePane.selection.map(\.url.path)
@@ -1739,6 +1791,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     let selectionActions: [Selector] = [
       #selector(trashSelected(_:)), #selector(duplicateSelected(_:)), #selector(openSelected(_:)),
       #selector(openWith(_:)), #selector(quickLook(_:)), #selector(copyFiles(_:)),
+      #selector(showTagPicker(_:)),
       #selector(toggleTagOnSelection(_:)), #selector(createTagAndAssignToSelection(_:)),
       #selector(removeAllTagsFromSelection(_:)),
     ]

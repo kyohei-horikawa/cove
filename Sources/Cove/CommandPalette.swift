@@ -220,6 +220,7 @@ extension BrowserWindowController {
   @objc func showLocationPalette(_ sender: Any?) { presentPalette(locationsOnly: true) }
   private func presentPalette(locationsOnly: Bool) {
     palette?.close()
+    tagPicker?.close()
     var entries: [PaletteEntry] = []
     if !locationsOnly {
       let commands: [(String, String, String, String, Selector)] = [
@@ -269,6 +270,7 @@ extension BrowserWindowController {
         (L("対向ペインへコピー"), "F5", "doc.on.doc", "copy transfer", #selector(copyToOther(_:))),
         (L("対向ペインへ移動…"), "F6", "arrow.right.doc.on.clipboard", "move transfer", #selector(moveToOther(_:))),
         (L("新規フォルダ…"), "⇧⌘N", "folder.badge.plus", "new folder", #selector(newFolder(_:))),
+        (L("タグを付ける…"), TagShortcut.pickerDisplayString, "tag.fill", "tag label assign edit toggle タグ 付与 編集 付ける", #selector(showTagPicker(_:))),
         (L("新しいタグを作成…"), "⌃⌘T", "tag", "new tag create タグ", #selector(newTag(_:))),
         (L("ゴミ箱を空にする…"), "⇧⌘⌫", "trash.slash", "empty trash clear delete ゴミ箱 空にする 削除", #selector(emptyTrash(_:))),
         (L("元の場所に戻す"), L("ゴミ箱の項目を元の場所へ戻す"), "arrow.uturn.left", "put back recover restore trash 戻す 復元 ゴミ箱", #selector(putBackSelected(_:))),

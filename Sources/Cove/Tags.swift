@@ -102,6 +102,18 @@ extension TagColor {
     catalog.flattenedRows(respectingExpansion: respectingExpansion)
   }
 
+  func quickShortcutRows(limit: Int = TagShortcut.quickToggleLimit) -> [FlattenedTagRow] {
+    Array(flattenedRows(respectingExpansion: false).prefix(limit))
+  }
+
+  func quickShortcutIndexMap(limit: Int = TagShortcut.quickToggleLimit) -> [UUID: Int] {
+    var map: [UUID: Int] = [:]
+    for (index, row) in quickShortcutRows(limit: limit).enumerated() {
+      map[row.tag.id] = index
+    }
+    return map
+  }
+
   func paths(matching tagID: UUID) -> [String] {
     catalog.paths(matching: tagID)
   }
@@ -400,13 +412,37 @@ extension TagColor {
   }
 }
 
+enum TagShortcut {
+  static let pickerKeyEquivalent = "t"
+  static let pickerModifierMask: NSEvent.ModifierFlags = [.command, .option]
+  static let pickerDisplayString = "⌥⌘T"
+  static let quickToggleModifierMask: NSEvent.ModifierFlags = [.command, .control]
+  static let quickToggleLimit = 9
+
+  static func quickToggleKeyEquivalent(for index: Int) -> String? {
+    guard (0..<quickToggleLimit).contains(index) else { return nil }
+    return String(index + 1)
+  }
+
+  static func quickToggleDisplayString(for index: Int) -> String? {
+    guard let key = quickToggleKeyEquivalent(for: index) else { return nil }
+    return "⌃⌘\(key)"
+  }
+}
+
 @MainActor final class TagAssignmentMenuDelegate: NSObject, NSMenuDelegate {
   weak var owner: BrowserWindowController?
   weak var pane: PaneController?
+  let assignsQuickShortcuts: Bool
 
-  init(owner: BrowserWindowController? = nil, pane: PaneController? = nil) {
+  init(
+    owner: BrowserWindowController? = nil,
+    pane: PaneController? = nil,
+    assignsQuickShortcuts: Bool = false
+  ) {
     self.owner = owner
     self.pane = pane
+    self.assignsQuickShortcuts = assignsQuickShortcuts
   }
 
   func menuNeedsUpdate(_ menu: NSMenu) {
@@ -425,12 +461,14 @@ extension TagColor {
 
     let store = TagStore.shared
     let rows = store.flattenedRows(respectingExpansion: false)
-    for row in rows {
+    for (index, row) in rows.enumerated() {
       let indent = String(repeating: "   ", count: row.depth)
+      let key = assignsQuickShortcuts ? (TagShortcut.quickToggleKeyEquivalent(for: index) ?? "") : ""
       let item = NSMenuItem(
         title: indent + row.tag.name,
         action: #selector(BrowserWindowController.toggleTagOnSelection(_:)),
-        keyEquivalent: "")
+        keyEquivalent: key)
+      if !key.isEmpty { item.keyEquivalentModifierMask = TagShortcut.quickToggleModifierMask }
       item.target = targetOwner
       item.representedObject = row.tag.id.uuidString
       item.image = row.tag.color.dotImage(diameter: 9)
@@ -460,5 +498,528 @@ extension TagColor {
       clearAll.target = targetOwner
       menu.addItem(clearAll)
     }
+  }
+}
+
+enum TagPickerEntry: Equatable {
+  case tag(FlattenedTagRow, state: TagSelectionState, quickSlot: Int?)
+  case createInline(name: String, color: TagColor)
+  case createWithDialog
+  case removeAll
+}
+
+@MainActor private final class TagPickerPanel: NSPanel {
+  var onPerformQuickShortcut: ((Int) -> Bool)?
+  var onDismissShortcut: (() -> Bool)?
+  var onConfirmAndClose: (() -> Bool)?
+
+  override func performKeyEquivalent(with event: NSEvent) -> Bool {
+    guard event.type == .keyDown else { return super.performKeyEquivalent(with: event) }
+    let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+    let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
+    if mods == TagShortcut.pickerModifierMask, chars == TagShortcut.pickerKeyEquivalent,
+       onDismissShortcut?() == true
+    {
+      return true
+    }
+    if mods == TagShortcut.quickToggleModifierMask,
+       let digit = Int(chars), (1...TagShortcut.quickToggleLimit).contains(digit),
+       onPerformQuickShortcut?(digit - 1) == true
+    {
+      return true
+    }
+    if mods == .command, event.keyCode == 36 || event.keyCode == 76,
+       onConfirmAndClose?() == true
+    {
+      return true
+    }
+    return super.performKeyEquivalent(with: event)
+  }
+}
+
+@MainActor final class TagPickerTable: NSTableView {
+  var activate: ((Bool) -> Void)?
+  var dismiss: (() -> Void)?
+
+  override func keyDown(with event: NSEvent) {
+    let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+    if event.keyCode == 36 || event.keyCode == 76 {
+      activate?(mods == .command)
+    } else if event.keyCode == 49 && mods.isEmpty {
+      activate?(false)
+    } else if event.keyCode == 53 {
+      dismiss?()
+    } else {
+      super.keyDown(with: event)
+    }
+  }
+}
+
+/// Floating keyboard-first tag assignment palette for the currently selected files/folders.
+@MainActor final class TagPickerController: NSWindowController, NSSearchFieldDelegate,
+  NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate
+{
+  let store: TagStore
+  let targetPaths: [String]
+  let targetSummary: String
+  let search = NSSearchField()
+  let table = TagPickerTable()
+  private let targetLabel = NSTextField(labelWithString: "")
+  private let targetDots = TagDotsView()
+  private let empty = NSTextField(labelWithString: L("タグがありません"))
+  private let hint = NSTextField(labelWithString: L("↑↓ 選択    ↩ 切替    ⌘↩ 完了    esc 閉じる"))
+  private let count = NSTextField(labelWithString: "")
+  private(set) var entries: [TagPickerEntry] = []
+  var onStatus: ((String) -> Void)?
+  var onRequestCreateDialog: (([String]) -> Void)?
+  var onClose: (() -> Void)?
+
+  init(targetPaths: [String], targetSummary: String, store: TagStore = .shared) {
+    self.store = store
+    self.targetPaths = targetPaths
+    self.targetSummary = targetSummary
+
+    let panel = TagPickerPanel(
+      contentRect: NSRect(x: 0, y: 0, width: 480, height: 430),
+      styleMask: [.titled, .closable],
+      backing: .buffered,
+      defer: false)
+    panel.title = L("タグを付ける")
+    panel.isReleasedWhenClosed = false
+    panel.isFloatingPanel = true
+    panel.level = .floating
+    super.init(window: panel)
+    panel.delegate = self
+    panel.onDismissShortcut = { [weak self] in
+      self?.close()
+      return true
+    }
+    panel.onPerformQuickShortcut = { [weak self] slot in
+      self?.toggleQuickSlot(slot) ?? false
+    }
+    panel.onConfirmAndClose = { [weak self] in
+      self?.activateSelected(closeAfter: true)
+      return true
+    }
+
+    let content = NSView()
+    panel.contentView = content
+
+    let headerIcon = NSImageView(
+      image: NSImage(systemSymbolName: "tag.fill", accessibilityDescription: nil) ?? NSImage())
+    headerIcon.contentTintColor = .secondaryLabelColor
+    targetLabel.stringValue = targetSummary
+    targetLabel.font = .systemFont(ofSize: 12, weight: .medium)
+    targetLabel.textColor = .secondaryLabelColor
+    targetLabel.lineBreakMode = .byTruncatingMiddle
+
+    let headerRow = NSStackView(views: [headerIcon, targetLabel, targetDots])
+    headerRow.orientation = .horizontal
+    headerRow.alignment = .centerY
+    headerRow.spacing = 6
+
+    search.placeholderString = L("タグを検索または新規作成")
+    search.controlSize = .large
+    search.font = .systemFont(ofSize: 14)
+    search.sendsSearchStringImmediately = true
+    search.delegate = self
+    search.setAccessibilityLabel(L("タグの検索"))
+
+    let scroll = NSScrollView()
+    scroll.hasVerticalScroller = true
+    scroll.autohidesScrollers = true
+    scroll.borderType = .noBorder
+
+    table.headerView = nil
+    table.style = .inset
+    table.rowHeight = 38
+    table.intercellSpacing = NSSize(width: 0, height: 2)
+    table.addTableColumn(NSTableColumn(identifier: .init("tag")))
+    table.dataSource = self
+    table.delegate = self
+    table.target = self
+    table.action = #selector(tableClicked)
+    table.setAccessibilityLabel(L("タグ一覧"))
+    table.activate = { [weak self] closeAfter in self?.activateSelected(closeAfter: closeAfter) }
+    table.dismiss = { [weak self] in self?.close() }
+    scroll.documentView = table
+
+    for text in [hint, count, empty] {
+      text.font = .systemFont(ofSize: 11)
+      text.textColor = .secondaryLabelColor
+    }
+    hint.lineBreakMode = .byTruncatingTail
+    count.alignment = .right
+
+    for child in [headerRow, search, scroll, hint, count, empty] {
+      child.translatesAutoresizingMaskIntoConstraints = false
+      content.addSubview(child)
+    }
+    NSLayoutConstraint.activate([
+      headerIcon.widthAnchor.constraint(equalToConstant: 13),
+      headerIcon.heightAnchor.constraint(equalToConstant: 13),
+      headerRow.topAnchor.constraint(equalTo: content.topAnchor, constant: 12),
+      headerRow.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+      headerRow.trailingAnchor.constraint(lessThanOrEqualTo: content.trailingAnchor, constant: -16),
+
+      search.topAnchor.constraint(equalTo: headerRow.bottomAnchor, constant: 8),
+      search.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+      search.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
+      search.heightAnchor.constraint(equalToConstant: 32),
+
+      scroll.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 10),
+      scroll.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 8),
+      scroll.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -8),
+      scroll.bottomAnchor.constraint(equalTo: hint.topAnchor, constant: -10),
+
+      hint.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+      hint.trailingAnchor.constraint(lessThanOrEqualTo: count.leadingAnchor, constant: -8),
+      hint.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -12),
+      count.centerYAnchor.constraint(equalTo: hint.centerYAnchor),
+      count.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
+      empty.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
+      empty.centerYAnchor.constraint(equalTo: scroll.centerYAnchor),
+    ])
+
+    refresh()
+  }
+
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  func present(relativeTo parent: NSWindow?) {
+    if let parent, let window {
+      let screen = parent.screen?.visibleFrame ?? parent.frame
+      window.setFrameOrigin(NSPoint(
+        x: max(screen.minX + 12, min(parent.frame.midX - window.frame.width / 2, screen.maxX - window.frame.width - 12)),
+        y: max(screen.minY + 12, min(parent.frame.maxY - window.frame.height - 90, screen.maxY - window.frame.height - 12))))
+      parent.addChildWindow(window, ordered: .above)
+    } else {
+      window?.center()
+    }
+    showWindow(nil)
+    window?.makeKeyAndOrderFront(nil)
+    window?.makeFirstResponder(search)
+  }
+
+  func windowDidResignKey(_ notification: Notification) { close() }
+
+  func windowWillClose(_ notification: Notification) {
+    if let window, let parent = window.parent { parent.removeChildWindow(window) }
+    onClose?()
+  }
+
+  override func cancelOperation(_ sender: Any?) { close() }
+
+  func controlTextDidChange(_ obj: Notification) {
+    refresh(preservingTagID: nil)
+  }
+
+  func updateQuery(_ query: String) {
+    search.stringValue = query
+    refresh(preservingTagID: nil)
+  }
+
+  func nextDefaultCreateColor() -> TagColor {
+    let cases = TagColor.allCases
+    return cases[store.catalog.tags.count % cases.count]
+  }
+
+  func refresh(preservingTagID: UUID? = nil) {
+    let previousSelectedTagID: UUID? = preservingTagID ?? {
+      guard entries.indices.contains(table.selectedRow),
+            case .tag(let row, _, _) = entries[table.selectedRow]
+      else { return nil }
+      return row.tag.id
+    }()
+
+    let query = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    let tokens = query.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+    let allRows = store.flattenedRows(respectingExpansion: false)
+    let quickSlots = store.quickShortcutIndexMap()
+
+    let matchedRows: [FlattenedTagRow]
+    if tokens.isEmpty {
+      matchedRows = allRows
+    } else {
+      matchedRows = allRows.enumerated().compactMap { index, row -> (Int, Int, FlattenedTagRow)? in
+        let fullPath = store.fullPathName(of: row.tag.id)
+        let keywords = "\(row.tag.color.title) \(row.tag.color.rawValue) \(fullPath)"
+        guard let score = PaletteMatcher.score(
+          title: row.tag.name, detail: fullPath, keywords: keywords, query: query, tokens: tokens)
+        else { return nil }
+        return (score, index, row)
+      }.sorted { a, b in a.0 != b.0 ? a.0 > b.0 : a.1 < b.1 }.map(\.2)
+    }
+
+    var built: [TagPickerEntry] = matchedRows.map { row in
+      .tag(
+        row,
+        state: store.selectionState(for: row.tag.id, paths: targetPaths),
+        quickSlot: quickSlots[row.tag.id])
+    }
+
+    let canCreateInline: Bool = {
+      guard !query.isEmpty, let validName = try? TagCatalog.validateName(query) else { return false }
+      let topLevelExists = store.catalog.children(of: nil).contains {
+        $0.name.localizedCaseInsensitiveCompare(validName) == .orderedSame
+      }
+      return !topLevelExists
+    }()
+
+    if canCreateInline, let validName = try? TagCatalog.validateName(query) {
+      let createEntry = TagPickerEntry.createInline(name: validName, color: nextDefaultCreateColor())
+      if built.isEmpty {
+        built.insert(createEntry, at: 0)
+      } else {
+        built.append(createEntry)
+      }
+    }
+
+    if tokens.isEmpty {
+      built.append(.createWithDialog)
+      if targetPaths.contains(where: { !store.tags(forPath: $0).isEmpty }) {
+        built.append(.removeAll)
+      }
+    }
+
+    entries = built
+    updateTargetDots()
+    table.reloadData()
+
+    let selectedRow: Int? = {
+      if let id = previousSelectedTagID,
+         let idx = entries.firstIndex(where: {
+           if case .tag(let row, _, _) = $0 { return row.tag.id == id }
+           return false
+         })
+      {
+        return idx
+      }
+      return entries.isEmpty ? nil : 0
+    }()
+    if let selectedRow {
+      table.selectRowIndexes(IndexSet(integer: selectedRow), byExtendingSelection: false)
+      table.scrollRowToVisible(selectedRow)
+    } else {
+      table.selectRowIndexes([], byExtendingSelection: false)
+    }
+
+    empty.isHidden = !entries.isEmpty
+    count.stringValue = L("%@件", String(entries.count))
+  }
+
+  private func updateTargetDots() {
+    var seen: Set<UUID> = []
+    var colors: [TagColor] = []
+    for path in targetPaths {
+      for tag in store.tags(forPath: path) where seen.insert(tag.id).inserted {
+        colors.append(tag.color)
+      }
+    }
+    targetDots.colors = colors
+  }
+
+  func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+    guard !textView.hasMarkedText() else { return false }
+    if selector == #selector(NSResponder.cancelOperation(_:)) {
+      close()
+      return true
+    }
+    if selector == #selector(NSResponder.insertNewline(_:)) {
+      let closeAfter = NSApp.currentEvent?.modifierFlags.contains(.command) == true
+      activateSelected(closeAfter: closeAfter)
+      return true
+    }
+    if selector == #selector(NSResponder.moveDown(_:)) || selector == #selector(NSResponder.moveUp(_:)) {
+      guard !entries.isEmpty else { return true }
+      let step = selector == #selector(NSResponder.moveDown(_:)) ? 1 : -1
+      let row = min(max(0, table.selectedRow + step), entries.count - 1)
+      table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+      table.scrollRowToVisible(row)
+      return true
+    }
+    return false
+  }
+
+  @objc private func tableClicked() {
+    let clicked = table.clickedRow
+    guard entries.indices.contains(clicked) else { return }
+    table.selectRowIndexes(IndexSet(integer: clicked), byExtendingSelection: false)
+    activateRow(clicked, closeAfter: false)
+    window?.makeFirstResponder(search)
+  }
+
+  @discardableResult
+  func toggleQuickSlot(_ slot: Int) -> Bool {
+    let quickRows = store.quickShortcutRows()
+    guard quickRows.indices.contains(slot), !targetPaths.isEmpty else { return false }
+    let tag = quickRows[slot].tag
+    let assigned = store.toggle(tagID: tag.id, for: targetPaths)
+    let message = assigned ? L("タグ「%@」を付与しました", tag.name) : L("タグ「%@」を外しました", tag.name)
+    showFeedback(message)
+    refresh(preservingTagID: tag.id)
+    return true
+  }
+
+  func activateSelected(closeAfter: Bool = false) {
+    guard entries.indices.contains(table.selectedRow) else {
+      NSSound.beep()
+      return
+    }
+    activateRow(table.selectedRow, closeAfter: closeAfter)
+  }
+
+  func activateRow(_ row: Int, closeAfter: Bool = false) {
+    guard entries.indices.contains(row), !targetPaths.isEmpty else { return }
+    switch entries[row] {
+    case .tag(let tagRow, _, _):
+      let assigned = store.toggle(tagID: tagRow.tag.id, for: targetPaths)
+      let message = assigned
+        ? L("タグ「%@」を付与しました", tagRow.tag.name)
+        : L("タグ「%@」を外しました", tagRow.tag.name)
+      showFeedback(message)
+      if closeAfter {
+        close()
+      } else {
+        refresh(preservingTagID: tagRow.tag.id)
+      }
+    case .createInline(let name, let color):
+      do {
+        let created = try store.createTag(name: name, color: color, parentID: nil)
+        _ = store.assign(tagID: created.id, to: targetPaths)
+        showFeedback(L("タグ「%@」を作成して付与しました", created.name))
+        if closeAfter {
+          close()
+        } else {
+          refresh(preservingTagID: created.id)
+        }
+      } catch {
+        showFeedback(errorText(error))
+        NSSound.beep()
+      }
+    case .createWithDialog:
+      let paths = targetPaths
+      let callback = onRequestCreateDialog
+      let parentWindow = window?.parent
+      close()
+      parentWindow?.makeKey()
+      DispatchQueue.main.async { callback?(paths) }
+    case .removeAll:
+      let cleared = store.removeAllTags(from: targetPaths)
+      if cleared > 0 { showFeedback(L("タグをすべて外しました")) }
+      if closeAfter {
+        close()
+      } else {
+        refresh(preservingTagID: nil)
+      }
+    }
+  }
+
+  private func showFeedback(_ message: String) {
+    hint.stringValue = message
+    onStatus?(message)
+  }
+
+  func numberOfRows(in tableView: NSTableView) -> Int { entries.count }
+
+  func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+    guard entries.indices.contains(row) else { return nil }
+    let entry = entries[row]
+    let cell = NSTableCellView()
+
+    let leadingIcon = NSImageView()
+    leadingIcon.translatesAutoresizingMaskIntoConstraints = false
+    let title = NSTextField(labelWithString: "")
+    title.font = .systemFont(ofSize: 13, weight: .medium)
+    title.lineBreakMode = .byTruncatingTail
+    let subtitle = NSTextField(labelWithString: "")
+    subtitle.font = .systemFont(ofSize: 10.5)
+    subtitle.textColor = .secondaryLabelColor
+    subtitle.lineBreakMode = .byTruncatingMiddle
+
+    let dotView = NSImageView()
+    dotView.translatesAutoresizingMaskIntoConstraints = false
+    dotView.isHidden = true
+
+    let shortcutLabel = NSTextField(labelWithString: "")
+    shortcutLabel.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+    shortcutLabel.textColor = .tertiaryLabelColor
+    shortcutLabel.alignment = .right
+    shortcutLabel.setContentHuggingPriority(.required, for: .horizontal)
+    shortcutLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+    shortcutLabel.isHidden = true
+
+    switch entry {
+    case .tag(let tagRow, let state, let quickSlot):
+      let symbol: String
+      switch state {
+      case .all:
+        symbol = "checkmark.circle.fill"
+        leadingIcon.contentTintColor = .controlAccentColor
+      case .mixed:
+        symbol = "minus.circle.fill"
+        leadingIcon.contentTintColor = .secondaryLabelColor
+      case .none:
+        symbol = "circle"
+        leadingIcon.contentTintColor = .tertiaryLabelColor
+      }
+      leadingIcon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+      dotView.image = tagRow.tag.color.dotImage(diameter: 10)
+      dotView.isHidden = false
+      let indent = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        ? String(repeating: "   ", count: tagRow.depth) : ""
+      title.stringValue = indent + tagRow.tag.name
+      if tagRow.depth > 0 {
+        subtitle.stringValue = store.fullPathName(of: tagRow.tag.id)
+      }
+      if let quickSlot, let display = TagShortcut.quickToggleDisplayString(for: quickSlot) {
+        shortcutLabel.stringValue = display
+        shortcutLabel.isHidden = false
+      }
+      cell.setAccessibilityLabel(store.fullPathName(of: tagRow.tag.id))
+    case .createInline(let name, let color):
+      leadingIcon.image = NSImage(systemSymbolName: "plus.circle.fill", accessibilityDescription: nil)
+      leadingIcon.contentTintColor = color.nsColor
+      title.stringValue = L("「%@」を作成して付与", name)
+      subtitle.stringValue = L("新しいタグを作成して選択項目に付与")
+      cell.setAccessibilityLabel(title.stringValue)
+    case .createWithDialog:
+      leadingIcon.image = NSImage(systemSymbolName: "plus.circle", accessibilityDescription: nil)
+      leadingIcon.contentTintColor = .secondaryLabelColor
+      title.stringValue = L("新しいタグを作成して付与…")
+      subtitle.stringValue = L("色や親タグを指定して作成")
+      cell.setAccessibilityLabel(title.stringValue)
+    case .removeAll:
+      leadingIcon.image = NSImage(systemSymbolName: "xmark.circle", accessibilityDescription: nil)
+      leadingIcon.contentTintColor = .secondaryLabelColor
+      title.stringValue = L("すべてのタグを外す")
+      subtitle.stringValue = L("選択項目からすべてのタグを外す")
+      cell.setAccessibilityLabel(title.stringValue)
+    }
+
+    let labels = NSStackView(views: subtitle.stringValue.isEmpty ? [title] : [title, subtitle])
+    labels.orientation = .vertical
+    labels.alignment = .leading
+    labels.spacing = 1
+
+    let rowStack = NSStackView(views: [leadingIcon, dotView, labels, shortcutLabel])
+    rowStack.orientation = .horizontal
+    rowStack.alignment = .centerY
+    rowStack.spacing = 8
+    rowStack.translatesAutoresizingMaskIntoConstraints = false
+    cell.addSubview(rowStack)
+
+    NSLayoutConstraint.activate([
+      leadingIcon.widthAnchor.constraint(equalToConstant: 16),
+      leadingIcon.heightAnchor.constraint(equalToConstant: 16),
+      dotView.widthAnchor.constraint(equalToConstant: 12),
+      dotView.heightAnchor.constraint(equalToConstant: 12),
+      rowStack.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 10),
+      rowStack.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -10),
+      rowStack.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+    ])
+    cell.textField = title
+    cell.imageView = leadingIcon
+    return cell
   }
 }

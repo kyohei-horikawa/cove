@@ -594,3 +594,15 @@
 "共有できる項目がありません" = "No shareable items";
 "共有しました" = "Shared";
 "AirDropで共有しました" = "Shared via AirDrop";
+"タグを付ける…" = "Assign Tags…";
+"タグを付ける" = "Assign Tags";
+"タグを検索または新規作成" = "Search or create a tag";
+"タグの検索" = "Search Tags";
+"タグ一覧" = "Tag List";
+"「%@」を作成して付与" = "Create and Assign “%@”";
+"新しいタグを作成して選択項目に付与" = "Create a new tag and assign to selection";
+"色や親タグを指定して作成" = "Choose color and parent tag";
+"選択項目からすべてのタグを外す" = "Remove all tags from selection";
+"↑↓ 選択    ↩ 切替    ⌘↩ 完了    esc 閉じる" = "↑↓ Select    ↩ Toggle    ⌘↩ Done    esc Close";
+"タグがありません" = "No tags yet";
+"%@件の項目を選択中" = "%@ items selected";
