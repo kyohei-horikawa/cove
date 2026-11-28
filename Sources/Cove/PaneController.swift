@@ -321,6 +321,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   }
   private lazy var openWithMenuDelegate = OpenWithMenuDelegate(pane: self)
   private lazy var tagMenuDelegate = TagAssignmentMenuDelegate(pane: self)
+  private lazy var shareMenuDelegate = ShareMenuDelegate(pane: self)
   private let service = DirectoryService()
   private var backButton: NSButton!
   private var forwardButton: NSButton!
@@ -1309,6 +1310,20 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     let infoItem = NSMenuItem(title: L("情報を見る"), action: #selector(BrowserWindowController.showGetInfo(_:)), keyEquivalent: "")
     infoItem.target = owner
     menu.addItem(infoItem)
+
+    let shareItem = NSMenuItem(title: L("共有"), action: nil, keyEquivalent: "")
+    let shareMenu = NSMenu(title: L("共有"))
+    shareMenu.delegate = shareMenuDelegate
+    shareItem.submenu = shareMenu
+    menu.addItem(shareItem)
+
+    let airDropItem = NSMenuItem(
+      title: L("AirDropで共有…"),
+      action: #selector(BrowserWindowController.shareSelectedViaAirDrop(_:)),
+      keyEquivalent: "")
+    airDropItem.target = owner
+    airDropItem.image = ShareServiceResolver.airDropMenuIcon()
+    menu.addItem(airDropItem)
 
     menu.addItem(.separator())
 

@@ -585,3 +585,12 @@
 "取り込みを中止しました。再実行すると検証済みの写真をスキップして続行します。" = "Ingest cancelled. Run again to resume, skipping verified photos.";
 
 "HDDフォルダを作成" = "Create HDD folders";
+"共有" = "Share";
+"共有…" = "Share…";
+"選択項目を共有" = "Share Selected Items";
+"AirDropで共有…" = "Share via AirDrop…";
+"AirDropで共有" = "Share via AirDrop";
+"AirDropはこの項目では利用できません" = "AirDrop is not available for these items";
+"共有できる項目がありません" = "No shareable items";
+"共有しました" = "Shared";
+"AirDropで共有しました" = "Shared via AirDrop";

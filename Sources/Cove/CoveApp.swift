@@ -117,6 +117,12 @@ import Carbon
     fileTagMenu.delegate = browser.fileTagMenuDelegate
     fileTagItem.submenu = fileTagMenu
     file.addItem(fileTagItem)
+    let fileShareItem = NSMenuItem(title: L("共有"), action: nil, keyEquivalent: "")
+    let fileShareMenu = NSMenu(title: L("共有"))
+    fileShareMenu.delegate = browser.fileShareMenuDelegate
+    fileShareItem.submenu = fileShareMenu
+    file.addItem(fileShareItem)
+    add(file, L("AirDropで共有…"), #selector(BrowserWindowController.shareSelectedViaAirDrop(_:)))
     file.addItem(.separator())
     add(file, L("新規タブ"), #selector(BrowserWindowController.newTab(_:)), "t")
     add(file, L("タブを閉じる"), #selector(BrowserWindowController.closeTab(_:)), "w")

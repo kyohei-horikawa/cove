@@ -67,6 +67,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   var lastSidebarCollapsed = false
   var lastInspectorCollapsed = false
   lazy var fileTagMenuDelegate = TagAssignmentMenuDelegate(owner: self)
+  lazy var fileShareMenuDelegate = ShareMenuDelegate(owner: self)
+  lazy var shareCoordinator = ShareCoordinator(owner: self)
   lazy var presetMenuDelegate = PresetMenuDelegate(owner: self)
   var presetMenu: NSMenu?
   var historyWindow: NSWindow?
@@ -1724,6 +1726,16 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       guard mainWindowKey, !activePane.selection.isEmpty, let path = item.representedObject as? String else { return false }
       return OpenWithHelper.appExists(at: path)
     }
+    if a == #selector(shareSelected(_:)) {
+      return mainWindowKey && !shareableSelectionURLs.isEmpty
+    }
+    if a == #selector(shareSelectedViaAirDrop(_:)) {
+      return mainWindowKey && ShareServiceResolver.canPerformAirDrop(for: shareableSelectionURLs)
+    }
+    if a == #selector(performSharingServiceFromMenu(_:)) {
+      guard mainWindowKey, let payload = item.representedObject as? ShareMenuActionPayload else { return false }
+      return !payload.urls.isEmpty
+    }
     let selectionActions: [Selector] = [
       #selector(trashSelected(_:)), #selector(duplicateSelected(_:)), #selector(openSelected(_:)),
       #selector(openWith(_:)), #selector(quickLook(_:)), #selector(copyFiles(_:)),
@@ -1743,6 +1755,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     case "favorite": enabled = !activePane.isVirtualLocation
     case "panes", "rows": enabled = !busy
     case "transfer": enabled = !busy && dualPane && otherPane?.isVirtualLocation == false && !activePane.selection.isEmpty
+    case "share": enabled = !shareableSelectionURLs.isEmpty
     case "preview": enabled = !activePane.selection.isEmpty || panelOpen
     default: enabled = true
     }
@@ -1788,7 +1801,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
     [
       .init("sidebar"), .space, .init("ingest"), .init("folder"), .init("favorite"), .flexibleSpace,
-      .init("preview"), .init("transfer"), .space, .init("panes"), .init("rows"),
+      .init("preview"), .init("share"), .init("transfer"), .space, .init("panes"), .init("rows"),
       .init("inspector"),
     ]
   }
@@ -1801,6 +1814,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       "sidebar": (L("サイドバー"), "sidebar.left", L("サイドバー ⌥⌘S"), #selector(toggleSidebar(_:)), true),
       "folder": (L("新規フォルダ"), "folder.badge.plus", L("新規フォルダ ⇧⌘N"), #selector(newFolder(_:)), false),
       "favorite": (L("お気に入り"), "star", L("お気に入りに追加／解除 ⇧⌘D"), #selector(addFavorite(_:)), true),
+      "share": (L("共有"), "square.and.arrow.up", L("選択項目を共有"), #selector(shareSelected(_:)), false),
       "transfer": (L("対向ペインへコピー"), "square.on.square", L("対向ペインへコピー F5"), #selector(copyToOther(_:)), false),
       "preview": ("Quick Look", "viewfinder", "Quick Look · Space", #selector(quickLook(_:)), false),
       "panes": (L("左右に分割"), "rectangle.split.2x1", L("左右に分割"), #selector(toggleColumns(_:)), true),

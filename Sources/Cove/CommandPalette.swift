@@ -263,6 +263,8 @@ extension BrowserWindowController {
         (L("フォルダ統計…"), "⇧⌘I", "chart.bar", "statistics size 容量", #selector(showStatistics(_:))),
         (L("操作履歴…"), "⇧⌘H", "clock", "history log", #selector(showHistory(_:))),
         ("Quick Look", "Space", "eye", "preview プレビュー", #selector(quickLook(_:))),
+        (L("AirDropで共有…"), L("AirDropで共有"), "square.and.arrow.up", "airdrop share send wireless エアードロップ 共有 送信", #selector(shareSelectedViaAirDrop(_:))),
+        (L("共有…"), L("選択項目を共有"), "square.and.arrow.up", "share airdrop mail messages 共有 シェア 送信", #selector(shareSelected(_:))),
         (L("絶対パスをコピー"), "⌥⌘C", "doc.on.clipboard", "copy path", #selector(copyPaths(_:))),
         (L("対向ペインへコピー"), "F5", "doc.on.doc", "copy transfer", #selector(copyToOther(_:))),
         (L("対向ペインへ移動…"), "F6", "arrow.right.doc.on.clipboard", "move transfer", #selector(moveToOther(_:))),
