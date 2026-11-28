@@ -276,16 +276,17 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   let kindFilterControl = NSPopUpButton(frame: .zero, pullsDown: false)
   let pathField = NSTextField()
   let search = NSSearchField()
-  let breadcrumb = NSPathControl()
+  let breadcrumb = PanePathControl()
   private var breadcrumbTagIDs: [UUID] = []
-  let footer = NSTextField(labelWithString: L("読み込み中…"))
+  let footer = PaneChromeLabel(labelWithString: L("読み込み中…"))
   let emptyOverlay = NSStackView()
   let emptyIcon = NSImageView()
   let emptyLabel = NSTextField(labelWithString: "")
   let clearFilterButton = NSButton(title: L("フィルターを解除"), target: nil, action: nil)
   let trashActionRow = NSStackView()
   let trashBar = PaneFooterView()
-  let trashBannerLabel = NSTextField(labelWithString: "")
+  let footerRow = PaneFooterView()
+  let trashBannerLabel = PaneChromeLabel(labelWithString: "")
   let restoreTrashButton = NSButton(title: L("元の場所に戻す"), target: nil, action: nil)
   let emptyTrashButton = NSButton(title: L("ゴミ箱を空にする…"), target: nil, action: nil)
   private var trashContextSeparators: [NSMenuItem] = []
@@ -353,11 +354,18 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   override func loadView() {
     view = NSView()
     header.translatesAutoresizingMaskIntoConstraints = false
+    header.onFocusClick = { [weak self] in self?.focusPane() }
+    breadcrumb.onEmptySpaceClick = { [weak self] in self?.focusPane() }
+    trashBar.onFocusClick = { [weak self] in self?.focusPane() }
+    footerRow.onFocusClick = { [weak self] in self?.focusPane() }
     tabBar.orientation = .horizontal
     tabBar.spacing = 4
     tabBar.alignment = .centerY
     tabBar.distribution = .fill
     tabBar.translatesAutoresizingMaskIntoConstraints = true
+    let tabClip = PaneHeaderClipView()
+    tabClip.drawsBackground = false
+    tabScroll.contentView = tabClip
     tabScroll.drawsBackground = false
     tabScroll.hasHorizontalScroller = true
     tabScroll.horizontalScroller?.controlSize = .mini
@@ -547,7 +555,6 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     let actions = horizontal([createFolder, terminal], spacing: 2)
     actions.widthAnchor.constraint(equalToConstant: 50).isActive = true
     let status = horizontal([footer, activity])
-    let footerRow = PaneFooterView()
     for control in [actions, status, tagFilterControl, kindFilterControl] {
       control.translatesAutoresizingMaskIntoConstraints = false
       footerRow.addSubview(control)
@@ -1494,6 +1501,12 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     terminal.target = self
     menu.addItem(terminal)
     return menu
+  }
+  func focusPane() {
+    let activeChanged = owner?.activePane !== self
+    owner?.activate(self)
+    view.window?.makeFirstResponder(fileView)
+    if activeChanged { owner?.saveState() }
   }
   func setActive(_ active: Bool) {
     isActive = active

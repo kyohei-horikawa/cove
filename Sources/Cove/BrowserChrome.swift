@@ -76,6 +76,13 @@ import AppKit
 /// Semantic colors are resolved when drawing, including after appearance changes.
 @MainActor final class PaneHeaderView: NSView {
   var active = false { didSet { needsDisplay = true } }
+  var onFocusClick: (() -> Void)?
+
+  override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+  override func mouseDown(with event: NSEvent) {
+    onFocusClick?()
+  }
 
   override func draw(_ dirtyRect: NSRect) {
     NSColor.windowBackgroundColor.setFill()
@@ -97,6 +104,14 @@ import AppKit
 }
 
 @MainActor final class PaneFooterView: NSView {
+  var onFocusClick: (() -> Void)?
+
+  override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+  override func mouseDown(with event: NSEvent) {
+    onFocusClick?()
+  }
+
   override func draw(_ dirtyRect: NSRect) {
     NSColor.windowBackgroundColor.setFill()
     bounds.fill()
@@ -109,6 +124,48 @@ import AppKit
     super.viewDidChangeEffectiveAppearance()
     needsDisplay = true
   }
+}
+
+/// Forward clicks on trailing empty space in standard breadcrumbs to focus the pane without
+/// interfering with path item clicks, drags, or pop-up menus.
+@MainActor final class PanePathControl: NSPathControl {
+  var onEmptySpaceClick: (() -> Void)?
+
+  func isEmptySpace(atWindowPoint windowPoint: NSPoint) -> Bool {
+    guard pathStyle == .standard, let pathCell = cell as? NSPathCell else { return false }
+    let localPoint = convert(windowPoint, from: nil)
+    guard bounds.contains(localPoint) else { return false }
+    return pathCell.pathComponentCell(at: localPoint, withFrame: bounds, in: self) == nil
+  }
+
+  override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+    if let event, isEmptySpace(atWindowPoint: event.locationInWindow) { return true }
+    return super.acceptsFirstMouse(for: event)
+  }
+
+  override func mouseDown(with event: NSEvent) {
+    if isEmptySpace(atWindowPoint: event.locationInWindow) {
+      onEmptySpaceClick?()
+      return
+    }
+    super.mouseDown(with: event)
+  }
+}
+
+/// Non-interactive status label inside pane chrome that preserves tooltips while forwarding
+/// clicks to its enclosing bar to focus the pane.
+@MainActor final class PaneChromeLabel: NSTextField {
+  override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+  override func mouseDown(with event: NSEvent) {
+    nextResponder?.mouseDown(with: event)
+  }
+}
+
+/// Clip view for the pane tab bar so clicking empty tab-bar space activates and focuses the pane
+/// even on the first click to an inactive window.
+@MainActor final class PaneHeaderClipView: NSClipView {
+  override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
 @MainActor final class BrowserTabView: NSView {
