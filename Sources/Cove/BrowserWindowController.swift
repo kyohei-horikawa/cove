@@ -69,6 +69,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   lazy var fileTagMenuDelegate = TagAssignmentMenuDelegate(owner: self, assignsQuickShortcuts: true)
   var fileTagMenu: NSMenu?
   private var lastFileTagMenuPopulated = false
+  lazy var viewTagFilterMenuDelegate = TagFilterMenuDelegate(owner: self)
+  var viewTagFilterMenu: NSMenu?
   lazy var fileShareMenuDelegate = ShareMenuDelegate(owner: self)
   lazy var shareCoordinator = ShareCoordinator(owner: self)
   lazy var presetMenuDelegate = PresetMenuDelegate(owner: self)
@@ -1133,6 +1135,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     let cleared = TagStore.shared.removeAllTags(from: paths)
     if cleared > 0 { status(L("タグをすべて外しました")) }
   }
+  @objc func setTagFilterFromMenu(_ sender: NSMenuItem) {
+    guard let raw = sender.representedObject as? String,
+          let filter = TagFilter(storageValue: raw) else { return }
+    activePane.setTagFilter(filter)
+  }
   @objc func focusPath(_ sender: Any?) {
     activePane.focusPath()
   }
@@ -1655,6 +1662,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     if a == #selector(showCardIngest(_:)) { return mainWindowKey && !busy }
     if a == #selector(newFolder(_:)) { return mainWindowKey && !busy && !activePane.isVirtualLocation }
     if a == #selector(newTag(_:)) { return mainWindowKey }
+    if a == #selector(setTagFilterFromMenu(_:)) {
+      guard let raw = item.representedObject as? String,
+            let filter = TagFilter(storageValue: raw) else { return false }
+      if case .tag(let id) = filter, TagStore.shared.tag(id: id) == nil { return false }
+      item.state = activePane.tagFilter == filter ? .on : .off
+      return mainWindowKey
+    }
     if a == #selector(openTrash(_:)) || a == #selector(openTrashInFinder(_:)) { return mainWindowKey }
     if a == #selector(emptyTrash(_:)) { return mainWindowKey && !busy && !editingText }
     if a == #selector(putBackSelected(_:)) {

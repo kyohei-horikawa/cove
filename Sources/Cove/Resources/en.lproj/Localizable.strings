@@ -606,3 +606,15 @@
 "↑↓ 選択    ↩ 切替    ⌘↩ 完了    esc 閉じる" = "↑↓ Select    ↩ Toggle    ⌘↩ Done    esc Close";
 "タグがありません" = "No tags yet";
 "%@件の項目を選択中" = "%@ items selected";
+"すべてのタグ" = "All Tags";
+"タグなし項目" = "Untagged";
+"タグで絞り込み" = "Filter by Tag";
+"タグで絞り込み ペイン%@" = "Tag Filter, Pane %@";
+"タグで絞り込み：%@" = "Filter by Tag: %@";
+"タグフィルター ・ " = "Tag Filter · ";
+"タグフィルターを解除" = "Clear Tag Filter";
+"タグなしだけ表示" = "Show Untagged Only";
+"このフォルダ内のタグ" = "Tags in This Folder";
+"その他のタグ" = "Other Tags";
+"登録済みタグ" = "Registered Tags";
+"登録済みタグがありません" = "No registered tags";

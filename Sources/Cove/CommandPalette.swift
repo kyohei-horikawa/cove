@@ -47,7 +47,7 @@ enum PaletteMatcher {
   private let table = PaletteTable()
   private let empty = NSTextField(labelWithString: L("一致する項目がありません"))
   private let count = NSTextField(labelWithString: "")
-  private let entries: [PaletteEntry]
+  let entries: [PaletteEntry]
   private var matches: [PaletteEntry] = []
   private let allowPaths: Bool
   private let openPath: (URL) -> Void
@@ -344,6 +344,28 @@ extension BrowserWindowController {
         entries.append(PaletteEntry(title: kind == .all ? L("種類フィルターを解除") : L("%@だけ表示", L(kind.title)),
           detail: L("種類フィルター ・ ") + activePane.tabDisplayTitle, symbol: "line.3.horizontal.decrease.circle",
           keywords: "filter " + kind.rawValue, run: { [weak self] in self?.activePane.setKindFilter(kind) }))
+      }
+      entries.append(PaletteEntry(
+        title: L("タグフィルターを解除"),
+        detail: L("タグフィルター ・ ") + activePane.tabDisplayTitle,
+        symbol: "tag",
+        keywords: "tag filter clear reset all タグ フィルター 絞り込み 解除 すべて",
+        run: { [weak self] in self?.activePane.setTagFilter(.all) }))
+      entries.append(PaletteEntry(
+        title: L("タグなしだけ表示"),
+        detail: L("タグフィルター ・ ") + activePane.tabDisplayTitle,
+        symbol: "tag.slash",
+        keywords: "tag filter untagged none without タグ フィルター 絞り込み タグなし 未分類 なし",
+        run: { [weak self] in self?.activePane.setTagFilter(.untagged) }))
+      let filterTagStore = TagStore.shared
+      for row in filterTagStore.flattenedRows(respectingExpansion: false) {
+        let fullPath = filterTagStore.fullPathName(of: row.tag.id)
+        entries.append(PaletteEntry(
+          title: L("タグで絞り込み：%@", row.tag.name),
+          detail: L("タグフィルター ・ ") + fullPath + " · " + activePane.tabDisplayTitle,
+          symbol: "line.3.horizontal.decrease.circle",
+          keywords: "tag filter タグ フィルター 絞り込み " + fullPath + " " + row.tag.color.title + " " + row.tag.color.rawValue,
+          run: { [weak self] in self?.activePane.setTagFilter(.tag(row.tag.id)) }))
       }
       for column in BrowserColumn.allCases {
         entries.append(PaletteEntry(

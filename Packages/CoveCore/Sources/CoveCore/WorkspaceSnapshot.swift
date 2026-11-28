@@ -11,12 +11,14 @@ public struct PaneSnapshot: Codable, Equatable, Sendable {
   public var sortKey: String?
   public var sortAscending: Bool?
   public var visibleColumns: [String]?
+  public var tagFilter: String?
   public init(paths: [String], selectedTab: Int, showHidden: Bool, viewMode: String? = nil,
               kindFilter: String? = nil, rowHeight: Double? = nil, sortKey: String? = nil,
-              sortAscending: Bool? = nil, visibleColumns: [String]? = nil) {
+              sortAscending: Bool? = nil, visibleColumns: [String]? = nil, tagFilter: String? = nil) {
     self.paths = paths; self.selectedTab = selectedTab; self.showHidden = showHidden
     self.viewMode = viewMode; self.kindFilter = kindFilter; self.rowHeight = rowHeight
     self.sortKey = sortKey; self.sortAscending = sortAscending; self.visibleColumns = visibleColumns
+    self.tagFilter = tagFilter
   }
 }
 
@@ -51,6 +53,7 @@ public struct WorkspaceSnapshot: Codable, Equatable, Identifiable, Sendable {
             pane.paths.allSatisfy({ $0.hasPrefix("/") && !$0.contains("\0") }),
             pane.viewMode.map({ ["list", "tiles"].contains($0) }) ?? true,
             pane.kindFilter.map({ FileKindFilter(rawValue: $0) != nil }) ?? true,
+            pane.tagFilter.map({ TagFilter(storageValue: $0) != nil }) ?? true,
             pane.rowHeight.map({ [24.0, 30.0, 38.0].contains($0) }) ?? true,
             pane.sortKey.map({ ["name", "size", "kind", "modified", "created"].contains($0) }) ?? true,
             pane.visibleColumns.map({ columns in

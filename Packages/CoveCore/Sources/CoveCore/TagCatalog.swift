@@ -46,6 +46,99 @@ public enum TagSelectionState: Equatable, Sendable {
   case none, mixed, all
 }
 
+public enum TagFilter: Equatable, Hashable, Sendable {
+  case all
+  case untagged
+  case tag(UUID)
+
+  public var storageValue: String {
+    switch self {
+    case .all: "all"
+    case .untagged: "untagged"
+    case .tag(let id): "tag:\(id.uuidString)"
+    }
+  }
+
+  public init?(storageValue: String) {
+    switch storageValue {
+    case "all":
+      self = .all
+    case "untagged":
+      self = .untagged
+    default:
+      guard storageValue.hasPrefix("tag:"),
+            let id = UUID(uuidString: String(storageValue.dropFirst(4)))
+      else { return nil }
+      self = .tag(id)
+    }
+  }
+}
+
+/// Snapshot of a tag filter evaluated against a catalog so background filtering stays Sendable and O(1) per entry.
+public struct TagFilterMatcher: Equatable, Sendable {
+  public static let all = TagFilterMatcher(filter: .all, matchingPaths: [], taggedPaths: [])
+
+  public let filter: TagFilter
+  private let matchingPaths: Set<String>
+  private let taggedPaths: Set<String>
+
+  private init(filter: TagFilter, matchingPaths: Set<String>, taggedPaths: Set<String>) {
+    self.filter = filter
+    self.matchingPaths = matchingPaths
+    self.taggedPaths = taggedPaths
+  }
+
+  public init(filter: TagFilter, catalog: TagCatalog, includeDescendants: Bool? = nil) {
+    self.filter = filter
+    switch filter {
+    case .all:
+      self.matchingPaths = []
+      self.taggedPaths = []
+    case .tag(let tagID):
+      self.matchingPaths = Set(catalog.paths(matching: tagID, includeDescendants: includeDescendants))
+      self.taggedPaths = []
+    case .untagged:
+      self.matchingPaths = []
+      let validIDs = Set(catalog.tags.map(\.id))
+      var tagged = Set<String>()
+      tagged.reserveCapacity(catalog.assignments.count)
+      for (path, ids) in catalog.assignments where ids.contains(where: { validIDs.contains($0) }) {
+        tagged.insert(path)
+      }
+      self.taggedPaths = tagged
+    }
+  }
+
+  public var isActive: Bool { filter != .all }
+
+  public func includes(_ entry: FileEntry) -> Bool {
+    switch filter {
+    case .all: true
+    case .tag: matchingPaths.contains(entry.url.path)
+    case .untagged: !taggedPaths.contains(entry.url.path)
+    }
+  }
+
+  public func includes(path: String) -> Bool {
+    let normalized = TagCatalog.normalizePath(path)
+    switch filter {
+    case .all: return true
+    case .tag: return matchingPaths.contains(normalized)
+    case .untagged: return !taggedPaths.contains(normalized)
+    }
+  }
+}
+
+public struct FolderTagSummary: Equatable, Sendable {
+  public let untaggedCount: Int
+  public let countsByTagID: [UUID: Int]
+
+  public init(untaggedCount: Int = 0, countsByTagID: [UUID: Int] = [:]) {
+    self.untaggedCount = untaggedCount
+    self.countsByTagID = countsByTagID
+  }
+}
+
 public enum TagError: LocalizedError, Equatable, Sendable {
   case invalidName
   case duplicateName(String)
@@ -393,6 +486,50 @@ public struct TagCatalog: Codable, Equatable, Sendable {
       if ids.contains(where: { targetIDs.contains($0) }) { count += 1 }
     }
     return count
+  }
+
+  /// Summarizes tag and untagged counts for a folder's already-normalized entry paths.
+  public func folderTagSummary(
+    forNormalizedPaths paths: [String],
+    untaggedCandidatePaths: [String]? = nil,
+    includeDescendants: Bool? = nil
+  ) -> FolderTagSummary {
+    let useSubtree = includeDescendants ?? includeSubtagItems
+    let validIDs = Set(tags.map(\.id))
+    let parentByID = Dictionary(tags.map { ($0.id, $0.parentID) }, uniquingKeysWith: { first, _ in first })
+    var countsByTagID: [UUID: Int] = [:]
+    var untaggedCount = 0
+    var seen = Set<String>()
+    seen.reserveCapacity(paths.count)
+    for path in paths where seen.insert(path).inserted {
+      let assigned = (assignments[path] ?? []).filter { validIDs.contains($0) }
+      if assigned.isEmpty {
+        if untaggedCandidatePaths == nil { untaggedCount += 1 }
+        continue
+      }
+      var matched = Set<UUID>()
+      for id in assigned {
+        matched.insert(id)
+        if useSubtree {
+          var cursor = parentByID[id] ?? nil
+          while let parent = cursor, matched.insert(parent).inserted {
+            cursor = parentByID[parent] ?? nil
+          }
+        }
+      }
+      for id in matched {
+        countsByTagID[id, default: 0] += 1
+      }
+    }
+    if let candidates = untaggedCandidatePaths {
+      var seenCandidates = Set<String>()
+      seenCandidates.reserveCapacity(candidates.count)
+      for path in candidates where seenCandidates.insert(path).inserted {
+        let hasTag = assignments[path]?.contains(where: { validIDs.contains($0) }) == true
+        if !hasTag { untaggedCount += 1 }
+      }
+    }
+    return FolderTagSummary(untaggedCount: untaggedCount, countsByTagID: countsByTagID)
   }
 
   public func flattenedRows(respectingExpansion: Bool = true) -> [FlattenedTagRow] {

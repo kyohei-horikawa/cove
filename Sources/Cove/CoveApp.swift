@@ -201,6 +201,12 @@ import Carbon
     add(view, "Quick Look", #selector(BrowserWindowController.quickLook(_:)), " ", [])
     add(view, L("再読み込み"), #selector(BrowserWindowController.refresh(_:)), "r")
     add(view, L("このフォルダを検索"), #selector(BrowserWindowController.focusSearch(_:)), "f")
+    let tagFilterItem = NSMenuItem(title: L("タグで絞り込み"), action: nil, keyEquivalent: "")
+    let tagFilterMenu = NSMenu(title: L("タグで絞り込み"))
+    browser.viewTagFilterMenu = tagFilterMenu
+    tagFilterMenu.delegate = browser.viewTagFilterMenuDelegate
+    tagFilterItem.submenu = tagFilterMenu
+    view.addItem(tagFilterItem)
     add(
       view, L("隠しファイルを表示"), #selector(BrowserWindowController.toggleHidden(_:)), ".",
       [.command, .shift])

@@ -36,12 +36,17 @@ public enum FileKindFilter: String, CaseIterable, Codable, Sendable {
 }
 
 extension DirectoryService {
-  public func filtered(in entries: [FileEntry], query: String, kind: FileKindFilter) throws -> [FileEntry] {
+  public func filtered(
+    in entries: [FileEntry],
+    query: String,
+    kind: FileKindFilter,
+    tag: TagFilterMatcher = .all
+  ) throws -> [FileEntry] {
     let matches = try search(in: entries, query: query)
-    guard kind != .all else { return matches }
+    guard kind != .all || tag.isActive else { return matches }
     return try matches.filter {
       try Task.checkCancellation()
-      return kind.includes($0)
+      return kind.includes($0) && tag.includes($0)
     }
   }
 }

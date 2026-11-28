@@ -1023,3 +1023,164 @@ enum TagPickerEntry: Equatable {
     return cell
   }
 }
+
+@MainActor enum TagFilterUI {
+  static func symbolImage(_ name: String) -> NSImage? {
+    let config = NSImage.SymbolConfiguration(pointSize: 11, weight: .regular)
+    return NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(config)
+  }
+
+  static func compactTitle(for filter: TagFilter, store: TagStore = .shared) -> String {
+    switch filter {
+    case .all:
+      return L("すべてのタグ")
+    case .untagged:
+      return L("タグなし項目")
+    case .tag(let id):
+      return store.tag(id: id)?.name ?? L("すべてのタグ")
+    }
+  }
+
+  static func icon(for filter: TagFilter, store: TagStore = .shared) -> NSImage? {
+    switch filter {
+    case .all:
+      return symbolImage("tag")
+    case .untagged:
+      return symbolImage("tag.slash")
+    case .tag(let id):
+      return store.tag(id: id)?.color.dotImage(diameter: 8) ?? symbolImage("tag")
+    }
+  }
+}
+
+@MainActor final class TagFilterMenuDelegate: NSObject, NSMenuDelegate {
+  weak var owner: BrowserWindowController?
+  weak var pane: PaneController?
+  weak var popUpButton: NSPopUpButton?
+
+  init(owner: BrowserWindowController? = nil, pane: PaneController? = nil, popUpButton: NSPopUpButton? = nil) {
+    self.owner = owner
+    self.pane = pane
+    self.popUpButton = popUpButton
+  }
+
+  private func addSectionHeader(_ title: String, to menu: NSMenu) {
+    if #available(macOS 14.0, *) {
+      menu.addItem(.sectionHeader(title: title))
+    } else {
+      let header = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+      header.isEnabled = false
+      menu.addItem(header)
+    }
+  }
+
+  func menuNeedsUpdate(_ menu: NSMenu) {
+    menu.removeAllItems()
+    let targetPane = pane ?? owner?.activePane
+    guard let targetPane else { return }
+    let isPopUp = popUpButton != nil
+    let activeFilter = targetPane.tagFilter
+    let store = TagStore.shared
+    let summary = targetPane.folderTagSummary()
+    let allRows = store.flattenedRows(respectingExpansion: false)
+
+    func makeFilterItem(title: String, filter: TagFilter, image: NSImage?, toolTip: String? = nil) -> NSMenuItem {
+      let action: Selector? = isPopUp
+        ? #selector(PaneController.selectTagFilterFromMenuItem(_:))
+        : (pane != nil
+          ? #selector(PaneController.selectTagFilterFromMenuItem(_:))
+          : #selector(BrowserWindowController.setTagFilterFromMenu(_:)))
+      let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+      item.target = (isPopUp || pane != nil) ? targetPane : owner
+      item.representedObject = filter.storageValue
+      item.image = image
+      item.toolTip = toolTip
+      item.state = activeFilter == filter ? .on : .off
+      item.isEnabled = true
+      return item
+    }
+
+    var selectedMenuItem: NSMenuItem?
+
+    let allItem = makeFilterItem(
+      title: L("すべてのタグ"),
+      filter: .all,
+      image: TagFilterUI.icon(for: .all, store: store))
+    menu.addItem(allItem)
+    if activeFilter == .all { selectedMenuItem = allItem }
+
+    let untaggedTitle = summary.untaggedCount > 0
+      ? "\(L("タグなし項目")) (\(summary.untaggedCount.formatted()))"
+      : L("タグなし項目")
+    let untaggedItem = makeFilterItem(
+      title: untaggedTitle,
+      filter: .untagged,
+      image: TagFilterUI.icon(for: .untagged, store: store))
+    menu.addItem(untaggedItem)
+    if activeFilter == .untagged { selectedMenuItem = untaggedItem }
+
+    menu.addItem(.separator())
+
+    if allRows.isEmpty {
+      let empty = NSMenuItem(title: L("登録済みタグがありません"), action: nil, keyEquivalent: "")
+      empty.isEnabled = false
+      menu.addItem(empty)
+    } else {
+      let inFolderRows = allRows.filter { (summary.countsByTagID[$0.tag.id] ?? 0) > 0 }
+      let inFolderIDs = Set(inFolderRows.map(\.tag.id))
+      let otherRows = allRows.filter { !inFolderIDs.contains($0.tag.id) }
+
+      if !inFolderRows.isEmpty {
+        addSectionHeader(L("このフォルダ内のタグ"), to: menu)
+        for row in inFolderRows {
+          let count = summary.countsByTagID[row.tag.id] ?? 0
+          let fullPath = store.fullPathName(of: row.tag.id)
+          let parentInSection = row.tag.parentID.map { inFolderIDs.contains($0) } ?? false
+          let baseLabel = parentInSection
+            ? String(repeating: "   ", count: row.depth) + row.tag.name
+            : (row.depth > 0 ? fullPath : row.tag.name)
+          let filter = TagFilter.tag(row.tag.id)
+          let item = makeFilterItem(
+            title: "\(baseLabel) (\(count.formatted()))",
+            filter: filter,
+            image: row.tag.color.dotImage(diameter: 8),
+            toolTip: fullPath)
+          menu.addItem(item)
+          if activeFilter == filter { selectedMenuItem = item }
+        }
+      }
+
+      if !otherRows.isEmpty {
+        if !inFolderRows.isEmpty { menu.addItem(.separator()) }
+        addSectionHeader(inFolderRows.isEmpty ? L("登録済みタグ") : L("その他のタグ"), to: menu)
+        let otherIDs = Set(otherRows.map(\.tag.id))
+        for row in otherRows {
+          let fullPath = store.fullPathName(of: row.tag.id)
+          let parentInSection = row.tag.parentID.map { otherIDs.contains($0) } ?? false
+          let baseLabel = parentInSection
+            ? String(repeating: "   ", count: row.depth) + row.tag.name
+            : (row.depth > 0 ? fullPath : row.tag.name)
+          let filter = TagFilter.tag(row.tag.id)
+          let item = makeFilterItem(
+            title: baseLabel,
+            filter: filter,
+            image: row.tag.color.dotImage(diameter: 8),
+            toolTip: fullPath)
+          menu.addItem(item)
+          if activeFilter == filter { selectedMenuItem = item }
+        }
+      }
+    }
+
+    if let popUpButton {
+      popUpButton.select(selectedMenuItem ?? allItem)
+    }
+  }
+
+  func menuDidClose(_ menu: NSMenu) {
+    guard popUpButton != nil else { return }
+    DispatchQueue.main.async { [weak pane] in
+      pane?.syncTagFilterControl()
+    }
+  }
+}

@@ -18,13 +18,16 @@ struct InlineFolderRows {
   var depths: [URL: Int] = [:]
   var listings: [URL: InlineFolderListing] = [:]
 
-  mutating func retainMatches(_ kind: FileKindFilter) throws -> Int {
+  mutating func retainMatches(_ kind: FileKindFilter, tag: TagFilterMatcher = .all) throws -> Int {
+    let expandedParents = Set(listings.keys)
     var parents: Set<String> = []
     var matchingCount = 0
     var retained: [FileEntry] = []
     for entry in entries.reversed() {
       try Task.checkCancellation()
-      let matches = kind.includes(entry)
+      // Under "Untagged", expanded parent folders act as hierarchy containers unless explicitly filtering for folders.
+      let isExpandedContainer = tag.filter == .untagged && kind != .folders && expandedParents.contains(entry.url)
+      let matches = !isExpandedContainer && kind.includes(entry) && tag.includes(entry)
       if matches { matchingCount += 1 }
       guard matches || parents.contains(entry.url.path) else {
         depths.removeValue(forKey: entry.url)

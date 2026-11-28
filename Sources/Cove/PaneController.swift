@@ -172,6 +172,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   var showHidden: Bool
   var viewMode: BrowserViewMode
   var kindFilter: FileKindFilter
+  var tagFilter: TagFilter
   private var initialDisplay: SavedPane?
   var restoringSelection = false
   private var pendingSessionSelection: Set<URL>?
@@ -251,7 +252,8 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   }
   private var childListings: [URL: InlineFolderListing] = [:]
   private var rowDepths: [URL: Int] = [:]
-  private var inlineKindFilterCounts: (matches: Int, total: Int)?
+  private var inlineFilterCounts: (matches: Int, total: Int)?
+  private var pendingTagFilterRefresh = false
   private var requestedDisclosure: URL?
   private var showsFolderDisclosure: Bool {
     viewMode == .list && !isVirtualLocation && search.stringValue.isEmpty
@@ -270,6 +272,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   let grid = FileGrid()
   let contentScroll = NSScrollView()
   let viewModeControl = NSSegmentedControl()
+  let tagFilterControl = NSPopUpButton(frame: .zero, pullsDown: false)
   let kindFilterControl = NSPopUpButton(frame: .zero, pullsDown: false)
   let pathField = NSTextField()
   let search = NSSearchField()
@@ -321,10 +324,17 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   }
   private lazy var openWithMenuDelegate = OpenWithMenuDelegate(pane: self)
   private lazy var tagMenuDelegate = TagAssignmentMenuDelegate(pane: self)
+  private lazy var tagFilterMenuDelegate = TagFilterMenuDelegate(pane: self, popUpButton: tagFilterControl)
+  private lazy var backgroundTagFilterMenuDelegate = TagFilterMenuDelegate(pane: self)
   private lazy var shareMenuDelegate = ShareMenuDelegate(pane: self)
   private let service = DirectoryService()
   private var backButton: NSButton!
   private var forwardButton: NSButton!
+  private static func resolvedTagFilter(from raw: String?) -> TagFilter {
+    guard let raw, let parsed = TagFilter(storageValue: raw) else { return .all }
+    if case .tag(let id) = parsed, TagStore.shared.tag(id: id) == nil { return .all }
+    return parsed
+  }
   init(number: Int, saved: SavedPane?, initial: URL) {
     self.number = number
     initialDisplay = saved
@@ -336,6 +346,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     showHidden = saved?.showHidden ?? false
     viewMode = saved?.viewMode.flatMap(BrowserViewMode.init(rawValue:)) ?? .list
     kindFilter = saved?.kindFilter.flatMap(FileKindFilter.init(rawValue:)) ?? .all
+    tagFilter = Self.resolvedTagFilter(from: saved?.tagFilter)
     super.init(nibName: nil, bundle: nil)
   }
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -485,6 +496,22 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     activity.style = .spinning
     activity.controlSize = .small
     activity.isDisplayedWhenStopped = false
+    tagFilterControl.menu?.autoenablesItems = false
+    tagFilterControl.menu?.delegate = tagFilterMenuDelegate
+    tagFilterControl.controlSize = .small
+    (tagFilterControl.cell as? NSPopUpButtonCell)?.lineBreakMode = .byTruncatingTail
+    tagFilterControl.setAccessibilityLabel(L("タグで絞り込み ペイン%@", String(number)))
+    tagFilterControl.toolTip = L("タグで絞り込み")
+    tagFilterControl.target = self
+    tagFilterControl.action = #selector(changeTagFilter(_:))
+    let tagPreferredWidth = tagFilterControl.widthAnchor.constraint(equalToConstant: 112)
+    tagPreferredWidth.priority = .defaultHigh
+    NSLayoutConstraint.activate([
+      tagPreferredWidth,
+      tagFilterControl.widthAnchor.constraint(greaterThanOrEqualToConstant: 78),
+      tagFilterControl.widthAnchor.constraint(lessThanOrEqualToConstant: 128),
+    ])
+    syncTagFilterControl()
     for kind in FileKindFilter.allCases { kindFilterControl.addItem(withTitle: L(kind.title)) }
     // These are always-available choices, not commands requiring column validation.
     kindFilterControl.menu?.autoenablesItems = false
@@ -495,7 +522,13 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     kindFilterControl.toolTip = L("ファイルの種類で絞り込み")
     kindFilterControl.target = self
     kindFilterControl.action = #selector(changeKindFilter(_:))
-    kindFilterControl.widthAnchor.constraint(equalToConstant: 100).isActive = true
+    let kindPreferredWidth = kindFilterControl.widthAnchor.constraint(equalToConstant: 96)
+    kindPreferredWidth.priority = .defaultHigh
+    NSLayoutConstraint.activate([
+      kindPreferredWidth,
+      kindFilterControl.widthAnchor.constraint(greaterThanOrEqualToConstant: 72),
+      kindFilterControl.widthAnchor.constraint(lessThanOrEqualToConstant: 100),
+    ])
     let createFolder = symbolButton("folder.badge.plus", L("新規フォルダ"), target: self,
       action: #selector(newFolderHere(_:)))
     createFolder.setAccessibilityLabel(L("新規フォルダ ペイン%@", String(number)))
@@ -515,7 +548,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     actions.widthAnchor.constraint(equalToConstant: 50).isActive = true
     let status = horizontal([footer, activity])
     let footerRow = PaneFooterView()
-    for control in [actions, status, kindFilterControl] {
+    for control in [actions, status, tagFilterControl, kindFilterControl] {
       control.translatesAutoresizingMaskIntoConstraints = false
       footerRow.addSubview(control)
     }
@@ -523,8 +556,10 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       actions.leadingAnchor.constraint(equalTo: footerRow.leadingAnchor, constant: 12),
       actions.centerYAnchor.constraint(equalTo: footerRow.centerYAnchor),
       status.leadingAnchor.constraint(equalTo: actions.trailingAnchor, constant: 8),
-      status.trailingAnchor.constraint(equalTo: kindFilterControl.leadingAnchor, constant: -8),
+      status.trailingAnchor.constraint(equalTo: tagFilterControl.leadingAnchor, constant: -6),
       status.centerYAnchor.constraint(equalTo: footerRow.centerYAnchor),
+      tagFilterControl.trailingAnchor.constraint(equalTo: kindFilterControl.leadingAnchor, constant: -6),
+      tagFilterControl.centerYAnchor.constraint(equalTo: footerRow.centerYAnchor),
       kindFilterControl.trailingAnchor.constraint(equalTo: footerRow.trailingAnchor, constant: -12),
       kindFilterControl.centerYAnchor.constraint(equalTo: footerRow.centerYAnchor),
     ])
@@ -751,13 +786,88 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     applyFilter()
     owner?.saveState()
   }
+  @objc func changeTagFilter(_ sender: NSPopUpButton) {
+    guard let raw = sender.selectedItem?.representedObject as? String,
+          let filter = TagFilter(storageValue: raw) else {
+      syncTagFilterControl()
+      return
+    }
+    setTagFilter(filter)
+  }
+  @objc func selectTagFilterFromMenuItem(_ sender: NSMenuItem) {
+    guard let raw = sender.representedObject as? String,
+          let filter = TagFilter(storageValue: raw) else { return }
+    setTagFilter(filter)
+  }
+  func setTagFilter(_ filter: TagFilter) {
+    owner?.activate(self)
+    if case .tag(let id) = filter, TagStore.shared.tag(id: id) == nil {
+      tagFilter = .all
+    } else {
+      tagFilter = filter
+    }
+    syncTagFilterControl()
+    applyFilter()
+    owner?.saveState()
+  }
+  func syncTagFilterControl() {
+    guard isViewLoaded else { return }
+    let store = TagStore.shared
+    if case .tag(let id) = tagFilter, store.tag(id: id) == nil {
+      tagFilter = .all
+    }
+    let menu = tagFilterControl.menu ?? NSMenu()
+    menu.removeAllItems()
+    let item = NSMenuItem(
+      title: TagFilterUI.compactTitle(for: tagFilter, store: store),
+      action: #selector(selectTagFilterFromMenuItem(_:)),
+      keyEquivalent: "")
+    item.target = self
+    item.representedObject = tagFilter.storageValue
+    item.image = TagFilterUI.icon(for: tagFilter, store: store)
+    item.isEnabled = true
+    menu.addItem(item)
+    tagFilterControl.select(item)
+    tagFilterControl.contentTintColor = tagFilter == .all ? nil : .controlAccentColor
+    switch tagFilter {
+    case .all:
+      tagFilterControl.toolTip = L("タグで絞り込み")
+    case .untagged:
+      tagFilterControl.toolTip = L("タグで絞り込み") + ": " + L("タグなし項目")
+    case .tag(let id):
+      tagFilterControl.toolTip = L("タグで絞り込み") + ": " + store.fullPathName(of: id)
+    }
+  }
+  func currentTagFilterMatcher() -> TagFilterMatcher {
+    TagFilterMatcher(filter: tagFilter, catalog: TagStore.shared.catalog)
+  }
+  func folderTagSummary() -> FolderTagSummary {
+    var candidateEntries = allEntries
+    if showsFolderDisclosure, !childListings.isEmpty {
+      for listing in childListings.values {
+        if case .loaded(let children) = listing {
+          candidateEntries.append(contentsOf: children)
+        }
+      }
+    }
+    let filteredByKind = kindFilter == .all ? candidateEntries : candidateEntries.filter { kindFilter.includes($0) }
+    let allPaths = filteredByKind.map(\.url.path)
+    let untaggedPaths: [String]?
+    if showsFolderDisclosure, !expandedFolders.isEmpty, kindFilter != .folders {
+      untaggedPaths = filteredByKind.compactMap { expandedFolders.contains($0.url) ? nil : $0.url.path }
+    } else {
+      untaggedPaths = nil
+    }
+    return TagStore.shared.catalog.folderTagSummary(
+      forNormalizedPaths: allPaths,
+      untaggedCandidatePaths: untaggedPaths)
+  }
   @objc func clearFilters(_ sender: Any?) {
     owner?.activate(self)
     search.stringValue = ""
     setLocationMode(.breadcrumb)
-    kindFilter = .all
-    kindFilterControl.selectItem(at: 0)
-    kindFilterControl.contentTintColor = nil
+    resetKindFilter()
+    resetTagFilter()
     applyFilter()
     view.window?.makeFirstResponder(fileView)
     owner?.saveState()
@@ -768,7 +878,12 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     let selected = Set(selection.map(\.url))
     suspendVisibleThumbnails()
     if mode == .tiles {
-      rows.removeAll { rowDepths[$0.url] != nil || (kindFilter != .all && !kindFilter.includes($0)) }
+      let matcher = currentTagFilterMatcher()
+      rows.removeAll {
+        rowDepths[$0.url] != nil
+          || (kindFilter != .all && !kindFilter.includes($0))
+          || (matcher.isActive && !matcher.includes($0))
+      }
       resetDisclosure()
     }
     viewMode = mode
@@ -898,6 +1013,11 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     kindFilterControl.selectItem(at: 0)
     kindFilterControl.contentTintColor = nil
   }
+  private func resetTagFilter() {
+    tagFilter = .all
+    pendingTagFilterRefresh = false
+    syncTagFilterControl()
+  }
   private func makeSortSubmenu() -> NSMenu {
     let menu = NSMenu(title: L("並べ替え"))
     for column in BrowserColumn.allCases {
@@ -1014,6 +1134,13 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       if let other { item.title = L("ペイン%@で開く", String(other.number)) }
       return ok
     }
+    if item.action == #selector(selectTagFilterFromMenuItem(_:)) {
+      guard let raw = item.representedObject as? String,
+            let filter = TagFilter(storageValue: raw) else { return false }
+      if case .tag(let id) = filter, TagStore.shared.tag(id: id) == nil { return false }
+      item.state = tagFilter == filter ? .on : .off
+      return true
+    }
     if item.action == #selector(sortByMenu(_:)) {
       guard let key = item.representedObject as? String else { return false }
       item.state = currentSortKey == key ? .on : .off
@@ -1101,6 +1228,11 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     let sortRoot = NSMenuItem(title: L("並べ替え"), action: nil, keyEquivalent: "")
     sortRoot.submenu = makeSortSubmenu()
     menu.addItem(sortRoot)
+    let tagFilterRoot = NSMenuItem(title: L("タグで絞り込み"), action: nil, keyEquivalent: "")
+    let tagFilterSubmenu = NSMenu(title: L("タグで絞り込み"))
+    tagFilterSubmenu.delegate = backgroundTagFilterMenuDelegate
+    tagFilterRoot.submenu = tagFilterSubmenu
+    menu.addItem(tagFilterRoot)
     let refreshItem = NSMenuItem(title: L("再読み込み"), action: #selector(refresh), keyEquivalent: "")
     refreshItem.target = self
     menu.addItem(refreshItem)
@@ -1475,6 +1607,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     }
     tabs[tabIndex].navigateTag(id)
     search.stringValue = ""
+    resetTagFilter()
     setLocationMode(.breadcrumb)
     if hadLocationFocus { view.window?.makeFirstResponder(fileView) }
     clearFileRows()
@@ -1904,6 +2037,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     else { tabs.append(BrowserTab(url: location.folder)); tabIndex = tabs.count - 1 }
     if !location.selection.isEmpty {
       resetKindFilter()
+      resetTagFilter()
       if location.selection.contains(where: { $0.lastPathComponent.hasPrefix(".") }) { showHidden = true }
     }
     pendingSessionSelection = location.selection.isEmpty ? nil : Set(location.selection)
@@ -1934,6 +2068,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
         guard tabIndex == expectedTab, self.target == expectedTarget else { return }
         search.stringValue = ""
         resetKindFilter()
+        resetTagFilter()
         if first.selection.contains(where: { $0.lastPathComponent.hasPrefix(".") }) { showHidden = true }
         pendingSessionSelection = Set(first.selection)
         navigate(first.folder)
@@ -2455,7 +2590,8 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
         finishWatchRefresh()
         if let entries { allEntries = entries }
         childListings.removeAll()
-        if entries != nil || !expandedFolders.isEmpty {
+        if entries != nil || !expandedFolders.isEmpty || pendingTagFilterRefresh {
+          pendingTagFilterRefresh = false
           applyFilter()
         } else {
           updateFooter()
@@ -2494,11 +2630,13 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   }
   func applyFilter(debounce: Bool = false) {
     searchTask?.cancel()
+    pendingTagFilterRefresh = false
     filterRevision += 1
     let token = filterRevision
     let entries = allEntries
     let query = search.stringValue
     let kind = kindFilter
+    let tagMatcher = currentTagFilterMatcher()
     let sortKey = table.sortDescriptors.first?.key
     let ascending = table.sortDescriptors.first?.ascending ?? true
     let showTree = showsFolderDisclosure
@@ -2514,7 +2652,9 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       }
       guard let self else { return }
       do {
-        let filtered = showTree ? entries : try await service.filtered(in: entries, query: query, kind: kind)
+        let filtered = showTree
+          ? entries
+          : try await service.filtered(in: entries, query: query, kind: kind, tag: tagMatcher)
         let sorted: [FileEntry]
         if let sortKey, !(sortKey == "name" && ascending) {
           sorted = try await service.sorted(
@@ -2526,12 +2666,12 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
           roots: sorted, rootFolder: rootFolder, expanded: expanded, cached: cached, service: service,
           includingHidden: hidden, sortKey: sortKey, ascending: ascending, folderSizes: sizesForSort)
         var counts: (matches: Int, total: Int)?
-        if showTree, kind != .all {
+        if showTree, kind != .all || tagMatcher.isActive {
           let total = tree.entries.count
-          counts = (try tree.retainMatches(kind), total)
+          counts = (try tree.retainMatches(kind, tag: tagMatcher), total)
         }
         guard !Task.isCancelled && token == filterRevision else { return }
-        inlineKindFilterCounts = counts
+        inlineFilterCounts = counts
         if showTree {
           expandedFolders = Set(tree.listings.keys)
           childListings = tree.listings
@@ -2550,7 +2690,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
         if reveal, let index = rows.firstIndex(where: { selected.contains($0.url) }) {
           scrollToRow(index)
         }
-        let isFiltered = !query.isEmpty || kind != .all
+        let isFiltered = !query.isEmpty || kind != .all || tagMatcher.isActive
         trashActionRow.isHidden = true
         if isShowingTag && !isFiltered && rows.isEmpty && missingTaggedCount > 0 {
           emptyIcon.image = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: nil)
@@ -2592,12 +2732,21 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       }
       return total + item.size
     }
-    let isFiltered = !search.stringValue.isEmpty || kindFilter != .all
-    let matches = inlineKindFilterCounts?.matches ?? rows.count
-    let total = inlineKindFilterCounts?.total ?? allEntries.count
+    let isFiltered = !search.stringValue.isEmpty || kindFilter != .all || tagFilter != .all
+    let matches = inlineFilterCounts?.matches ?? rows.count
+    let total = inlineFilterCounts?.total ?? allEntries.count
     let countText = isFiltered && matches != total
       ? L("%@ / %@項目", matches.formatted(), total.formatted())
       : L("%@項目", matches.formatted())
+    let tagFilterSuffix: String
+    switch tagFilter {
+    case .all:
+      tagFilterSuffix = ""
+    case .untagged:
+      tagFilterSuffix = " · " + L("タグなし項目")
+    case .tag(let filterID):
+      tagFilterSuffix = TagStore.shared.tag(id: filterID).map { " · " + L("タグ: %@", $0.name) } ?? ""
+    }
     let tagSuffix: String
     if let tagID = activeTagID, let tag = TagStore.shared.tag(id: tagID) {
       let missing = missingTaggedCount > 0 ? L(" ・ %@件見つかりません", String(missingTaggedCount)) : ""
@@ -2616,12 +2765,19 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
         : L(" ・ %@選択 ・ %@", String(items.count), ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)))
       + (showHidden && !isShowingTag ? L(" ・ 隠し項目表示") : "")
       + (kindFilter == .all ? "" : " · " + L(kindFilter.title))
+      + tagFilterSuffix
       + tagSuffix
     footer.toolTip = footer.stringValue
   }
   func handleTagsChanged(isVisible: Bool = true) {
     guard isViewLoaded else { return }
     let store = TagStore.shared
+    var tagFilterReset = false
+    if case .tag(let filteredID) = tagFilter, store.tag(id: filteredID) == nil {
+      tagFilter = .all
+      tagFilterReset = true
+    }
+    syncTagFilterControl()
     var activeTargetChanged = false
     var anyTabChanged = false
     for (i, tab) in tabs.enumerated() {
@@ -2647,14 +2803,26 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       let nextPaths = store.paths(matching: tagID)
       if nextPaths != loadedTagPaths {
         if isVisible { reload() }
+      } else if tagFilter != .all || tagFilterReset {
+        if isVisible { applyFilter() } else { pendingTagFilterRefresh = true }
       } else {
         updateFooter()
         refreshVisibleTagDots()
       }
+      if tagFilterReset { owner?.saveState() }
       return
     }
     if anyTabChanged || tabs.contains(where: { $0.activeTagID != nil }) { rebuildTabs() }
-    if isVisible { refreshVisibleTagDots() }
+    if tagFilter != .all || tagFilterReset {
+      if isVisible {
+        applyFilter()
+      } else {
+        pendingTagFilterRefresh = true
+      }
+      if tagFilterReset { owner?.saveState() }
+    } else if isVisible {
+      refreshVisibleTagDots()
+    }
   }
   private func refreshVisibleTagDots() {
     let store = TagStore.shared
@@ -2683,7 +2851,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     expandedFolders.removeAll()
     childListings.removeAll()
     rowDepths.removeAll()
-    inlineKindFilterCounts = nil
+    inlineFilterCounts = nil
     requestedDisclosure = nil
   }
   func canRevealListedItem(_ item: URL) -> Bool {
@@ -2726,7 +2894,12 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   private func navigateDisclosure(expand: Bool) -> Bool {
     guard showsFolderDisclosure else { return false }
     if !expand, table.selectedRowIndexes.isEmpty, !expandedFolders.isEmpty {
-      rows.removeAll { rowDepths[$0.url] != nil || (kindFilter != .all && !kindFilter.includes($0)) }
+      let matcher = currentTagFilterMatcher()
+      rows.removeAll {
+        rowDepths[$0.url] != nil
+          || (kindFilter != .all && !kindFilter.includes($0))
+          || (matcher.isActive && !matcher.includes($0))
+      }
       resetDisclosure()
       pendingSessionSelection = nil
       reloadFileViews()
@@ -3156,6 +3329,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     let restoredIndex = min(max(0, saved.selectedTab), restoredTabs.count - 1)
     let restoredViewMode = saved.viewMode.flatMap(BrowserViewMode.init(rawValue:)) ?? .list
     let restoredKind = saved.kindFilter.flatMap(FileKindFilter.init(rawValue:)) ?? .all
+    let restoredTag = Self.resolvedTagFilter(from: saved.tagFilter)
     if !isViewLoaded && !loadIfHidden {
       initialDisplay = saved
       tabs = restoredTabs
@@ -3164,6 +3338,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       showHidden = saved.showHidden
       viewMode = restoredViewMode
       kindFilter = restoredKind
+      tagFilter = restoredTag
       return
     }
     loadViewIfNeeded()
@@ -3177,9 +3352,11 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     showHidden = saved.showHidden
     viewMode = restoredViewMode
     kindFilter = restoredKind
+    tagFilter = restoredTag
     viewModeControl.selectedSegment = viewMode == .list ? 0 : 1
     kindFilterControl.selectItem(at: FileKindFilter.allCases.firstIndex(of: kindFilter) ?? 0)
     kindFilterControl.contentTintColor = kindFilter == .all ? nil : .controlAccentColor
+    syncTagFilterControl()
     search.stringValue = ""
     setLocationMode(.breadcrumb)
     restoreDisplay(saved)
@@ -3209,7 +3386,8 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       sortKey: isViewLoaded ? table.sortDescriptors.first?.key : initialDisplay?.sortKey,
       sortAscending: isViewLoaded ? table.sortDescriptors.first?.ascending : initialDisplay?.sortAscending,
       visibleColumns: isViewLoaded ? table.tableColumns.filter { !$0.isHidden }.map { $0.identifier.rawValue }
-        : initialDisplay?.visibleColumns)
+        : initialDisplay?.visibleColumns,
+      tagFilter: tagFilter == .all ? nil : tagFilter.storageValue)
   }
 }
 

@@ -94,3 +94,65 @@ import Testing
   #expect(snapshot.entries.map(\.name) == ["Sub", "photo.jpg"])
   #expect(snapshot.missingPaths == [missing.path])
 }
+
+@Test func tagFilterMatchesSpecificTagsUntaggedAndCombinesWithKindAndSearch() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent("cove-tag-filter-core-" + UUID().uuidString)
+  try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+  defer { try? FileManager.default.removeItem(at: root) }
+
+  let rawTagged = root.appendingPathComponent("DSC001.ARW")
+  let jpgTagged = root.appendingPathComponent("DSC001.jpg")
+  let rawUntagged = root.appendingPathComponent("DSC002.ARW")
+  let noteUntagged = root.appendingPathComponent("notes.txt")
+  for url in [rawTagged, jpgTagged, rawUntagged, noteUntagged] {
+    try Data("x".utf8).write(to: url)
+  }
+
+  var catalog = TagCatalog()
+  let work = try catalog.createTag(name: "仕事", color: .orange)
+  let select = try catalog.createTag(name: "セレクト", color: .blue, parentID: work.id)
+  let archive = try catalog.createTag(name: "アーカイブ", color: .gray)
+  catalog.assign(tagID: select.id, to: [rawTagged.path, jpgTagged.path])
+
+  // Storage value round-trip.
+  #expect(TagFilter(storageValue: TagFilter.all.storageValue) == .all)
+  #expect(TagFilter(storageValue: TagFilter.untagged.storageValue) == .untagged)
+  #expect(TagFilter(storageValue: TagFilter.tag(select.id).storageValue) == .tag(select.id))
+  #expect(TagFilter(storageValue: "invalid") == nil)
+  #expect(TagFilter(storageValue: "tag:not-a-uuid") == nil)
+
+  let service = DirectoryService()
+  let entries = try await service.entries(at: root)
+
+  // Parent tag matches child-tagged entries when includeSubtagItems is true, and none when false.
+  let workMatcher = TagFilterMatcher(filter: .tag(work.id), catalog: catalog)
+  #expect(try await service.filtered(in: entries, query: "", kind: .all, tag: workMatcher).map(\.name) == ["DSC001.ARW", "DSC001.jpg"])
+
+  let directWorkMatcher = TagFilterMatcher(filter: .tag(work.id), catalog: catalog, includeDescendants: false)
+  #expect(try await service.filtered(in: entries, query: "", kind: .all, tag: directWorkMatcher).isEmpty)
+
+  // Combine tag filter with kind filter & search query.
+  let selectMatcher = TagFilterMatcher(filter: .tag(select.id), catalog: catalog)
+  #expect(try await service.filtered(in: entries, query: "", kind: .raw, tag: selectMatcher).map(\.name) == ["DSC001.ARW"])
+  #expect(try await service.filtered(in: entries, query: "jpg", kind: .all, tag: selectMatcher).map(\.name) == ["DSC001.jpg"])
+
+  // Untagged filter excludes tagged items and combines with kind & search.
+  let untaggedMatcher = TagFilterMatcher(filter: .untagged, catalog: catalog)
+  #expect(try await service.filtered(in: entries, query: "", kind: .all, tag: untaggedMatcher).map(\.name) == ["DSC002.ARW", "notes.txt"])
+  #expect(try await service.filtered(in: entries, query: "", kind: .raw, tag: untaggedMatcher).map(\.name) == ["DSC002.ARW"])
+  #expect(try await service.filtered(in: entries, query: "note", kind: .all, tag: untaggedMatcher).map(\.name) == ["notes.txt"])
+
+  // Folder tag summary reports per-folder tag counts (including parent rollup) and untagged count.
+  let summary = catalog.folderTagSummary(forNormalizedPaths: entries.map(\.url.path))
+  #expect(summary.untaggedCount == 2)
+  #expect(summary.countsByTagID[select.id] == 2)
+  #expect(summary.countsByTagID[work.id] == 2)
+  #expect(summary.countsByTagID[archive.id] == nil)
+
+  // Custom untagged candidate paths exclude expanded parent containers from untagged count.
+  let reduced = catalog.folderTagSummary(
+    forNormalizedPaths: entries.map(\.url.path),
+    untaggedCandidatePaths: [rawTagged.standardizedFileURL.path, rawUntagged.standardizedFileURL.path])
+  #expect(reduced.untaggedCount == 1)
+  #expect(reduced.countsByTagID[select.id] == 2)
+}
