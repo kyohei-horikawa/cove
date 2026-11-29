@@ -321,4 +321,382 @@ extension SharedStoreTests {
     #expect(pane.tagFilter == .all)
     try await waitForRows(["a.ARW", "b.ARW", "c.jpg"])
   }
+
+  @Test @MainActor func untaggedFilterMovesSelectionAndFocusToNextItemInListAndTiles() async throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent("cove-tag-filter-focus-\(UUID().uuidString)", isDirectory: true)
+    let stateDir = root.appendingPathComponent("state", isDirectory: true)
+    let folder = root.appendingPathComponent("Photos", isDirectory: true)
+    try fm.createDirectory(at: stateDir, withIntermediateDirectories: true)
+    try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: root) }
+
+    let names = (1...15).map { String(format: "img_%02d.jpg", $0) }
+    for name in names {
+      try Data("jpg".utf8).write(to: folder.appendingPathComponent(name))
+    }
+
+    let originalTagStore = TagStore.shared
+    let originalRecent = StateStore.shared.state.recent
+    let originalMainMenu = NSApp.mainMenu
+    TagStore.shared = TagStore(fileURL: stateDir.appendingPathComponent("tags.json"))
+    defer {
+      TagStore.shared = originalTagStore
+      StateStore.shared.state.recent = originalRecent
+      NSApp.mainMenu = originalMainMenu
+    }
+
+    let pick = try TagStore.shared.createTag(name: "採用", color: .blue)
+
+    let browser = BrowserWindowController(
+      initial: folder,
+      operations: FileOperations(journalURL: stateDir.appendingPathComponent("ops.jsonl")))
+    browser.restoringWorkspace = true
+    defer {
+      browser.restoringWorkspace = true
+      browser.tagPicker?.close()
+      browser.palette?.close()
+      browser.panes.forEach { $0.teardown() }
+      browser.window?.close()
+    }
+
+    let window = try #require(browser.window)
+    browser.inspectorItem.isCollapsed = false
+    window.setContentSize(NSSize(width: 1200, height: 700))
+    window.contentView?.layoutSubtreeIfNeeded()
+
+    let delegate = AppDelegate()
+    delegate.browser = browser
+    delegate.makeMenu()
+
+    let pane = browser.activePane
+    func waitForRows(_ expected: [String]) async throws {
+      for _ in 0..<120 where pane.rows.map(\.name) != expected {
+        try await Task.sleep(for: .milliseconds(15))
+      }
+      try #require(pane.rows.map(\.name) == expected)
+    }
+
+    try await waitForRows(names)
+    pane.setViewMode(.list)
+    pane.setTagFilter(.untagged)
+    try await waitForRows(names)
+
+    // Select the 10th image (index 9 = img_10.jpg) and focus the table.
+    pane.table.selectRowIndexes(IndexSet(integer: 9), byExtendingSelection: false)
+    pane.scrollToRow(9)
+    window.makeFirstResponder(pane.fileView)
+    try #require(pane.selection.map(\.name) == ["img_10.jpg"])
+    try #require(window.firstResponder === pane.table)
+
+    // Trigger ⌃⌘1 via menu shortcut -> img_10.jpg leaves Untagged, img_11.jpg (new index 9) becomes selected with focus kept.
+    let mainMenu = try #require(NSApp.mainMenu)
+    let fileTagMenu = try #require(browser.fileTagMenu)
+    let paneDelegate = TagAssignmentMenuDelegate(pane: pane, assignsQuickShortcuts: true)
+    paneDelegate.menuNeedsUpdate(fileTagMenu)
+    fileTagMenu.autoenablesItems = false
+    for item in fileTagMenu.items where item.action != nil { item.isEnabled = true }
+
+    let ctrlCmd1 = try #require(NSEvent.keyEvent(
+      with: .keyDown, location: .zero, modifierFlags: [.command, .control], timestamp: 0,
+      windowNumber: window.windowNumber, context: nil, characters: "1",
+      charactersIgnoringModifiers: "1", isARepeat: false, keyCode: 18))
+    #expect(mainMenu.performKeyEquivalent(with: ctrlCmd1))
+
+    let expectedSelectedFooter = L(
+      " ・ %@選択 ・ %@",
+      "1",
+      ByteCountFormatter.string(fromByteCount: 3, countStyle: .file))
+    let afterListFirst = names.filter { $0 != "img_10.jpg" }
+    try await waitForRows(afterListFirst)
+    #expect(pane.table.selectedRow == 9)
+    #expect(pane.table.selectedRowIndexes == IndexSet(integer: 9))
+    #expect(pane.selection.map(\.name) == ["img_11.jpg"])
+    #expect(window.firstResponder === pane.table)
+    #expect(browser.inspectorModel.entry?.name == "img_11.jpg")
+    #expect(pane.footer.stringValue.contains(expectedSelectedFooter))
+
+    // Shift+Arrow Down extends from the new anchor (index 9 -> {9, 10}), proving anchor synchronization.
+    let shiftDownArrow = try #require(NSEvent.keyEvent(
+      with: .keyDown, location: .zero, modifierFlags: [.shift], timestamp: 0,
+      windowNumber: window.windowNumber, context: nil, characters: String(UnicodeScalar(NSDownArrowFunctionKey)!),
+      charactersIgnoringModifiers: String(UnicodeScalar(NSDownArrowFunctionKey)!), isARepeat: false, keyCode: 125))
+    pane.table.keyDown(with: shiftDownArrow)
+    #expect(pane.table.selectedRowIndexes == IndexSet([9, 10]))
+    pane.table.selectRowIndexes(IndexSet(integer: 9), byExtendingSelection: false)
+
+    // Arrow Down immediately continues from the new anchor (index 9 -> index 10 = img_12.jpg).
+    let downArrow = try #require(NSEvent.keyEvent(
+      with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+      windowNumber: window.windowNumber, context: nil, characters: String(UnicodeScalar(NSDownArrowFunctionKey)!),
+      charactersIgnoringModifiers: String(UnicodeScalar(NSDownArrowFunctionKey)!), isARepeat: false, keyCode: 125))
+    pane.table.keyDown(with: downArrow)
+    #expect(pane.table.selectedRow == 10)
+    #expect(pane.selection.map(\.name) == ["img_12.jpg"])
+
+    // Tag via Tag Picker (⌥⌘T -> ⌘↩) on img_12.jpg -> moves selection to img_13.jpg (index 10) and restores focus to table.
+    browser.showTagPicker(nil)
+    let picker = try #require(browser.tagPicker)
+    let pickerWindow = try #require(picker.window)
+    picker.table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+    let cmdReturn = try #require(NSEvent.keyEvent(
+      with: .keyDown, location: .zero, modifierFlags: [.command], timestamp: 0,
+      windowNumber: pickerWindow.windowNumber, context: nil, characters: "\r",
+      charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+    #expect(pickerWindow.performKeyEquivalent(with: cmdReturn))
+    #expect(browser.tagPicker == nil)
+
+    let afterListPicker = afterListFirst.filter { $0 != "img_12.jpg" }
+    try await waitForRows(afterListPicker)
+    #expect(pane.table.selectedRow == 10)
+    #expect(pane.selection.map(\.name) == ["img_13.jpg"])
+    #expect(window.firstResponder === pane.table)
+    #expect(browser.inspectorModel.entry?.name == "img_13.jpg")
+
+    // Switch to Tiles view and repeat: select 10th visible item (index 9 = img_11.jpg), tag it -> img_13.jpg moves into index 9.
+    pane.setViewMode(.tiles)
+    window.contentView?.layoutSubtreeIfNeeded()
+    try await waitForRows(afterListPicker)
+    pane.grid.applyProgrammaticSelection([9])
+    pane.gridSelectionChanged()
+    pane.scrollToRow(9)
+    window.makeFirstResponder(pane.fileView)
+    try #require(pane.selection.map(\.name) == ["img_11.jpg"])
+    try #require(window.firstResponder === pane.grid)
+
+    _ = browser.toggleTagOnSelection(tagID: pick.id)
+    let afterTilesTag = afterListPicker.filter { $0 != "img_11.jpg" }
+    try await waitForRows(afterTilesTag)
+    #expect(pane.grid.selectionIndexPaths == [IndexPath(item: 9, section: 0)])
+    #expect(pane.grid.selectionAnchorIndex == 9)
+    #expect(pane.grid.item(at: IndexPath(item: 9, section: 0))?.isSelected == true)
+    #expect(pane.selection.map(\.name) == ["img_13.jpg"])
+    #expect(window.firstResponder === pane.grid)
+    #expect(browser.inspectorModel.entry?.name == "img_13.jpg")
+    #expect(pane.footer.stringValue.contains(expectedSelectedFooter))
+
+    // Shift+Arrow Left extends from the new anchor (index 9 -> {8, 9}) in Tiles view.
+    let shiftLeftArrow = try #require(NSEvent.keyEvent(
+      with: .keyDown, location: .zero, modifierFlags: [.shift], timestamp: 0,
+      windowNumber: window.windowNumber, context: nil, characters: String(UnicodeScalar(NSLeftArrowFunctionKey)!),
+      charactersIgnoringModifiers: String(UnicodeScalar(NSLeftArrowFunctionKey)!), isARepeat: false, keyCode: 123))
+    pane.grid.keyDown(with: shiftLeftArrow)
+    #expect(pane.grid.selectionIndexPaths == [IndexPath(item: 8, section: 0), IndexPath(item: 9, section: 0)])
+    pane.grid.applyProgrammaticSelection([9])
+    pane.gridSelectionChanged()
+
+    // Arrow Left immediately continues from index 9 -> index 8 (img_09.jpg) in Tiles view,
+    // and Arrow Right moves back from index 8 -> index 9 (img_13.jpg).
+    let leftArrow = try #require(NSEvent.keyEvent(
+      with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+      windowNumber: window.windowNumber, context: nil, characters: String(UnicodeScalar(NSLeftArrowFunctionKey)!),
+      charactersIgnoringModifiers: String(UnicodeScalar(NSLeftArrowFunctionKey)!), isARepeat: false, keyCode: 123))
+    pane.grid.keyDown(with: leftArrow)
+    #expect(pane.grid.selectionIndexPaths == [IndexPath(item: 8, section: 0)])
+    #expect(pane.selection.map(\.name) == ["img_09.jpg"])
+
+    let rightArrow = try #require(NSEvent.keyEvent(
+      with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+      windowNumber: window.windowNumber, context: nil, characters: String(UnicodeScalar(NSRightArrowFunctionKey)!),
+      charactersIgnoringModifiers: String(UnicodeScalar(NSRightArrowFunctionKey)!), isARepeat: false, keyCode: 124))
+    pane.grid.keyDown(with: rightArrow)
+    #expect(pane.grid.selectionIndexPaths == [IndexPath(item: 9, section: 0)])
+    #expect(pane.selection.map(\.name) == ["img_13.jpg"])
+  }
+
+  @Test @MainActor func tagFilterHandlesLastItemAndEmptyResultWithoutCrashing() async throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent("cove-tag-filter-tail-\(UUID().uuidString)", isDirectory: true)
+    let stateDir = root.appendingPathComponent("state", isDirectory: true)
+    let folder = root.appendingPathComponent("Tail", isDirectory: true)
+    try fm.createDirectory(at: stateDir, withIntermediateDirectories: true)
+    try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: root) }
+
+    let files = ["a.jpg", "b.jpg", "c.jpg"]
+    for name in files {
+      try Data("jpg".utf8).write(to: folder.appendingPathComponent(name))
+    }
+
+    let originalTagStore = TagStore.shared
+    let originalRecent = StateStore.shared.state.recent
+    TagStore.shared = TagStore(fileURL: stateDir.appendingPathComponent("tags.json"))
+    defer {
+      TagStore.shared = originalTagStore
+      StateStore.shared.state.recent = originalRecent
+    }
+
+    let pick = try TagStore.shared.createTag(name: "採用", color: .green)
+
+    let browser = BrowserWindowController(
+      initial: folder,
+      operations: FileOperations(journalURL: stateDir.appendingPathComponent("ops.jsonl")))
+    browser.restoringWorkspace = true
+    defer {
+      browser.restoringWorkspace = true
+      browser.panes.forEach { $0.teardown() }
+      browser.window?.close()
+    }
+
+    let window = try #require(browser.window)
+    browser.inspectorItem.isCollapsed = false
+    window.setContentSize(NSSize(width: 1200, height: 700))
+    window.contentView?.layoutSubtreeIfNeeded()
+
+    let pane = browser.activePane
+    func waitForRows(_ expected: [String]) async throws {
+      for _ in 0..<120 where pane.rows.map(\.name) != expected {
+        try await Task.sleep(for: .milliseconds(15))
+      }
+      try #require(pane.rows.map(\.name) == expected)
+    }
+
+    for mode in [BrowserViewMode.list, BrowserViewMode.tiles] {
+      _ = TagStore.shared.removeAllTags(from: files.map { folder.appendingPathComponent($0).path })
+      pane.setViewMode(mode)
+      pane.setTagFilter(.untagged)
+      try await waitForRows(["a.jpg", "b.jpg", "c.jpg"])
+
+      // Select the last item (c.jpg, index 2) and tag it -> moves to new last item (b.jpg, index 1).
+      if mode == .list {
+        pane.table.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
+      } else {
+        pane.grid.applyProgrammaticSelection([2])
+        pane.gridSelectionChanged()
+      }
+      window.makeFirstResponder(pane.fileView)
+      _ = browser.toggleTagOnSelection(tagID: pick.id)
+      try await waitForRows(["a.jpg", "b.jpg"])
+      #expect(pane.selectedRowIndices == [1])
+      #expect(pane.selection.map(\.name) == ["b.jpg"])
+      #expect(window.firstResponder === pane.fileView)
+      #expect(browser.inspectorModel.entry?.name == "b.jpg")
+
+      // Tag b.jpg (new last item) -> moves to a.jpg (index 0).
+      _ = browser.toggleTagOnSelection(tagID: pick.id)
+      try await waitForRows(["a.jpg"])
+      #expect(pane.selectedRowIndices == [0])
+      #expect(pane.selection.map(\.name) == ["a.jpg"])
+      #expect(window.firstResponder === pane.fileView)
+
+      // Tag the final remaining item (a.jpg) -> empty list, empty selection, no crash.
+      _ = browser.toggleTagOnSelection(tagID: pick.id)
+      try await waitForRows([])
+      #expect(pane.selection.isEmpty)
+      #expect(pane.selectedRowIndices.isEmpty)
+      #expect(browser.inspectorModel.entry == nil)
+      #expect(!pane.emptyOverlay.isHidden)
+      #expect(window.firstResponder === pane.fileView)
+    }
+  }
+
+  @Test @MainActor func specificTagFilterUnassignMovesSelectionAndFocusToNextItem() async throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent("cove-tag-filter-specific-\(UUID().uuidString)", isDirectory: true)
+    let stateDir = root.appendingPathComponent("state", isDirectory: true)
+    let folder = root.appendingPathComponent("Selects", isDirectory: true)
+    try fm.createDirectory(at: stateDir, withIntermediateDirectories: true)
+    try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: root) }
+
+    let names = (1...6).map { String(format: "shot_%02d.ARW", $0) }
+    for name in names {
+      try Data("raw".utf8).write(to: folder.appendingPathComponent(name))
+    }
+
+    let originalTagStore = TagStore.shared
+    let originalRecent = StateStore.shared.state.recent
+    TagStore.shared = TagStore(fileURL: stateDir.appendingPathComponent("tags.json"))
+    defer {
+      TagStore.shared = originalTagStore
+      StateStore.shared.state.recent = originalRecent
+    }
+
+    let selectTag = try TagStore.shared.createTag(name: "セレクト", color: .orange)
+
+    let browser = BrowserWindowController(
+      initial: folder,
+      operations: FileOperations(journalURL: stateDir.appendingPathComponent("ops.jsonl")))
+    browser.restoringWorkspace = true
+    defer {
+      browser.restoringWorkspace = true
+      browser.panes.forEach { $0.teardown() }
+      browser.window?.close()
+    }
+
+    let window = try #require(browser.window)
+    browser.inspectorItem.isCollapsed = false
+    window.setContentSize(NSSize(width: 1200, height: 700))
+    window.contentView?.layoutSubtreeIfNeeded()
+
+    let pane = browser.activePane
+    func waitForRows(_ expected: [String]) async throws {
+      for _ in 0..<120 where pane.rows.map(\.name) != expected {
+        try await Task.sleep(for: .milliseconds(15))
+      }
+      try #require(pane.rows.map(\.name) == expected)
+    }
+
+    for mode in [BrowserViewMode.list, BrowserViewMode.tiles] {
+      _ = TagStore.shared.assign(tagID: selectTag.id, to: names.map { folder.appendingPathComponent($0).path })
+      pane.setViewMode(mode)
+      pane.setTagFilter(.tag(selectTag.id))
+      try await waitForRows(names)
+
+      // Select shot_03.ARW (index 2) and unassign the filtered tag -> shot_04.ARW moves into index 2 and stays focused.
+      if mode == .list {
+        pane.table.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
+      } else {
+        pane.grid.applyProgrammaticSelection([2])
+        pane.gridSelectionChanged()
+      }
+      window.makeFirstResponder(pane.fileView)
+      _ = browser.toggleTagOnSelection(tagID: selectTag.id)
+
+      let afterMiddle = names.filter { $0 != "shot_03.ARW" }
+      try await waitForRows(afterMiddle)
+      #expect(pane.selectedRowIndices == [2])
+      #expect(pane.selection.map(\.name) == ["shot_04.ARW"])
+      #expect(window.firstResponder === pane.fileView)
+      #expect(browser.inspectorModel.entry?.name == "shot_04.ARW")
+
+      // Unassigning the last item (shot_06.ARW, index 4) moves selection to new last item (shot_05.ARW, index 3).
+      if mode == .list {
+        pane.table.selectRowIndexes(IndexSet(integer: 4), byExtendingSelection: false)
+      } else {
+        pane.grid.applyProgrammaticSelection([4])
+        pane.gridSelectionChanged()
+      }
+      _ = browser.toggleTagOnSelection(tagID: selectTag.id)
+      let afterTail = afterMiddle.filter { $0 != "shot_06.ARW" }
+      try await waitForRows(afterTail)
+      #expect(pane.selectedRowIndices == [3])
+      #expect(pane.selection.map(\.name) == ["shot_05.ARW"])
+      #expect(window.firstResponder === pane.fileView)
+      #expect(browser.inspectorModel.entry?.name == "shot_05.ARW")
+    }
+  }
+
+  @Test @MainActor func fallbackSelectionIndexHandlesMiddleTailMultiSelectAndEmpty() {
+    let urls = (0..<15).map { URL(fileURLWithPath: "/tmp/img_\($0).jpg") }
+
+    // Middle item (index 9) removed -> picks former index 10 at new index 9.
+    let without9 = urls.enumerated().filter { $0.offset != 9 }.map(\.element)
+    #expect(PaneController.fallbackSelectionIndex(previousRowURLs: urls, anchorIndex: 9, newRowURLs: without9) == 9)
+
+    // Tail item (index 14) removed -> picks new tail (index 13).
+    let without14 = Array(urls.dropLast())
+    #expect(PaneController.fallbackSelectionIndex(previousRowURLs: urls, anchorIndex: 14, newRowURLs: without14) == 13)
+
+    // Multi-selection (indices 8 and 9) removed -> picks former index 10 at new index 8.
+    let without89 = urls.enumerated().filter { $0.offset != 8 && $0.offset != 9 }.map(\.element)
+    #expect(PaneController.fallbackSelectionIndex(previousRowURLs: urls, anchorIndex: 8, newRowURLs: without89) == 8)
+
+    // Tail multi-selection (indices 13 and 14) removed -> picks new tail (index 12).
+    let without1314 = Array(urls.dropLast(2))
+    #expect(PaneController.fallbackSelectionIndex(previousRowURLs: urls, anchorIndex: 13, newRowURLs: without1314) == 12)
+
+    // All items removed -> nil (empty selection).
+    #expect(PaneController.fallbackSelectionIndex(previousRowURLs: urls, anchorIndex: 9, newRowURLs: []) == nil)
+  }
 }

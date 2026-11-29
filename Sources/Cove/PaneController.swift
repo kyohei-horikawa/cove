@@ -176,6 +176,12 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   private var initialDisplay: SavedPane?
   var restoringSelection = false
   private var pendingSessionSelection: Set<URL>?
+  private struct ExcludedSelectionFallback {
+    let previousRowURLs: [URL]
+    let anchorIndex: Int
+    let restoreFocus: Bool
+  }
+  private var pendingExcludedSelectionFallback: ExcludedSelectionFallback?
   var fileView: NSView { viewMode == .list ? table : grid }
   var target: PaneTarget { tabs[tabIndex].target }
   var url: URL { tabs[tabIndex].url }
@@ -787,6 +793,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   }
   func setKindFilter(_ kind: FileKindFilter) {
     owner?.activate(self)
+    pendingExcludedSelectionFallback = nil
     kindFilter = kind
     kindFilterControl.selectItem(at: FileKindFilter.allCases.firstIndex(of: kind) ?? 0)
     kindFilterControl.contentTintColor = kind == .all ? nil : .controlAccentColor
@@ -808,6 +815,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   }
   func setTagFilter(_ filter: TagFilter) {
     owner?.activate(self)
+    pendingExcludedSelectionFallback = nil
     if case .tag(let id) = filter, TagStore.shared.tag(id: id) == nil {
       tagFilter = .all
     } else {
@@ -871,6 +879,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   }
   @objc func clearFilters(_ sender: Any?) {
     owner?.activate(self)
+    pendingExcludedSelectionFallback = nil
     search.stringValue = ""
     setLocationMode(.breadcrumb)
     resetKindFilter()
@@ -939,19 +948,88 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       }
     }
   }
+  var selectedRowIndices: [Int] {
+    viewMode == .list ? Array(table.selectedRowIndexes) : grid.selectionIndexPaths.map(\.item).sorted()
+  }
+  private func isFileViewOrDescendant(_ responder: NSResponder?) -> Bool {
+    guard let responder else { return false }
+    if responder === fileView { return true }
+    if let view = responder as? NSView { return view.isDescendant(of: fileView) }
+    return false
+  }
+  private func shouldRestoreFileViewFocusAfterTagMutation() -> Bool {
+    guard owner?.activePane === self, let window = view.window else { return false }
+    let current = window.firstResponder
+    if current == nil || current === window { return true }
+    return isFileViewOrDescendant(current)
+  }
+  func ensureFileViewFocusIfAllowed() {
+    guard let window = view.window else { return }
+    if window.firstResponder is NSTextView { return }
+    if window.firstResponder !== fileView {
+      window.makeFirstResponder(fileView)
+    }
+  }
+  private func captureExcludedSelectionFallbackIfNeeded() {
+    let restoreFocus = isFileViewOrDescendant(view.window?.firstResponder) || shouldRestoreFileViewFocusAfterTagMutation()
+    if let existing = pendingExcludedSelectionFallback {
+      if restoreFocus && !existing.restoreFocus {
+        pendingExcludedSelectionFallback = ExcludedSelectionFallback(
+          previousRowURLs: existing.previousRowURLs,
+          anchorIndex: existing.anchorIndex,
+          restoreFocus: true)
+      }
+      return
+    }
+    guard let anchorIndex = selectedRowIndices.first, !rows.isEmpty else { return }
+    pendingExcludedSelectionFallback = ExcludedSelectionFallback(
+      previousRowURLs: rows.map(\.url),
+      anchorIndex: anchorIndex,
+      restoreFocus: restoreFocus)
+  }
+  static func fallbackSelectionIndex(
+    previousRowURLs: [URL],
+    anchorIndex: Int,
+    newRowURLs: [URL]
+  ) -> Int? {
+    guard !newRowURLs.isEmpty else { return nil }
+    let newIndexByPath = Dictionary(
+      newRowURLs.enumerated().map { ($0.element.standardizedFileURL.path, $0.offset) },
+      uniquingKeysWith: { first, _ in first }
+    )
+    let clampedAnchor = min(max(0, anchorIndex), previousRowURLs.count)
+    if clampedAnchor + 1 < previousRowURLs.count {
+      for url in previousRowURLs[(clampedAnchor + 1)...] {
+        if let nextIndex = newIndexByPath[url.standardizedFileURL.path] {
+          return nextIndex
+        }
+      }
+    }
+    if clampedAnchor > 0 {
+      for url in previousRowURLs[..<clampedAnchor].reversed() {
+        if let prevIndex = newIndexByPath[url.standardizedFileURL.path] {
+          return prevIndex
+        }
+      }
+    }
+    return min(clampedAnchor, newRowURLs.count - 1)
+  }
   func reloadFileViews(preserving selected: Set<URL> = []) {
     restoringSelection = true
+    let matchedIndices = rows.indices.filter { selected.contains(rows[$0].url) }
     if viewMode == .list {
       table.reloadData()
-      table.selectRowIndexes(IndexSet(rows.indices.filter { selected.contains(rows[$0].url) }), byExtendingSelection: false)
+      table.selectRowIndexes(IndexSet(matchedIndices), byExtendingSelection: false)
     } else {
       grid.reloadData()
-      grid.selectionIndexPaths = Set(rows.indices.filter { selected.contains(rows[$0].url) }.map { IndexPath(item: $0, section: 0) })
+      grid.layoutSubtreeIfNeeded()
+      grid.applyProgrammaticSelection(matchedIndices)
     }
     restoringSelection = false
   }
   func gridSelectionChanged() {
     guard viewMode == .tiles, !restoringSelection else { return }
+    grid.syncSelectionAnchor()
     updateFooter()
     updateTrashRestoreButton()
     owner?.selectionChanged(self)
@@ -1006,6 +1084,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   }
   func setSort(key: String, ascending: Bool) {
     guard BrowserColumn(rawValue: key) != nil else { return }
+    pendingExcludedSelectionFallback = nil
     setSortDescriptorsQuietly([NSSortDescriptor(key: key, ascending: ascending)])
     applyFilter()
     owner?.saveState()
@@ -1076,6 +1155,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     if removed > 0, let tag = TagStore.shared.tag(id: tagID) {
       owner?.status(L("タグ「%@」を外しました", tag.name))
     }
+    ensureFileViewFocusIfAllowed()
   }
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
     if item.action == #selector(newFolderHere(_:)) { return owner?.busy == false && !isVirtualLocation }
@@ -1708,8 +1788,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
       table.scrollRowToVisible(index)
     } else {
-      let path = IndexPath(item: index, section: 0)
-      grid.selectionIndexPaths = [path]
+      grid.applyProgrammaticSelection([index])
       scrollToRow(index)
       gridSelectionChanged()
     }
@@ -2639,7 +2718,10 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   }
   func controlTextDidChange(_ obj: Notification) {
     if obj.object as? NSTextField === pathField { resetPathCompletion() }
-    if obj.object as? NSSearchField === search { applyFilter(debounce: allEntries.count > 2000) }
+    if obj.object as? NSSearchField === search {
+      pendingExcludedSelectionFallback = nil
+      applyFilter(debounce: allEntries.count > 2000)
+    }
   }
   func applyFilter(debounce: Bool = false) {
     searchTask?.cancel()
@@ -2694,14 +2776,42 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
           }
         }
         let stillInitialLoading = listingLoading && !backgroundRefreshing
-        let reveal = !stillInitialLoading && pendingSessionSelection != nil
+        let hadPendingSessionSelection = !stillInitialLoading && pendingSessionSelection != nil
+        let fallback = stillInitialLoading ? nil : pendingExcludedSelectionFallback
         let selected = stillInitialLoading ? Set(selection.map(\.url)) : (pendingSessionSelection ?? Set(selection.map(\.url)))
-        if !stillInitialLoading { pendingSessionSelection = nil }
+        if !stillInitialLoading {
+          pendingSessionSelection = nil
+          pendingExcludedSelectionFallback = nil
+        }
+        let hadFileViewFocus = isFileViewOrDescendant(view.window?.firstResponder)
         rows = tree.entries
         rowDepths = tree.depths
-        reloadFileViews(preserving: selected)
-        if reveal, let index = rows.firstIndex(where: { selected.contains($0.url) }) {
-          scrollToRow(index)
+        var resolvedSelection = selected
+        var revealIndex: Int?
+        let survivingIndices = rows.indices.filter { resolvedSelection.contains(rows[$0].url) }
+        if survivingIndices.isEmpty,
+           !hadPendingSessionSelection,
+           let fallback,
+           let nextIndex = Self.fallbackSelectionIndex(
+             previousRowURLs: fallback.previousRowURLs,
+             anchorIndex: fallback.anchorIndex,
+             newRowURLs: rows.map(\.url))
+        {
+          resolvedSelection = [rows[nextIndex].url]
+          revealIndex = nextIndex
+        } else if hadPendingSessionSelection, let index = survivingIndices.first {
+          revealIndex = index
+        }
+        reloadFileViews(preserving: resolvedSelection)
+        if let revealIndex {
+          scrollToRow(revealIndex)
+        }
+        if !stillInitialLoading,
+           hadFileViewFocus || (fallback?.restoreFocus == true && shouldRestoreFileViewFocusAfterTagMutation())
+        {
+          if view.window?.firstResponder !== fileView {
+            view.window?.makeFirstResponder(fileView)
+          }
         }
         let isFiltered = !query.isEmpty || kind != .all || tagMatcher.isActive
         trashActionRow.isHidden = true
@@ -2815,8 +2925,10 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       updateBreadcrumb()
       let nextPaths = store.paths(matching: tagID)
       if nextPaths != loadedTagPaths {
+        captureExcludedSelectionFallbackIfNeeded()
         if isVisible { reload() }
       } else if tagFilter != .all || tagFilterReset {
+        if tagFilter != .all { captureExcludedSelectionFallbackIfNeeded() }
         if isVisible { applyFilter() } else { pendingTagFilterRefresh = true }
       } else {
         updateFooter()
@@ -2827,6 +2939,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     }
     if anyTabChanged || tabs.contains(where: { $0.activeTagID != nil }) { rebuildTabs() }
     if tagFilter != .all || tagFilterReset {
+      if tagFilter != .all { captureExcludedSelectionFallbackIfNeeded() }
       if isVisible {
         applyFilter()
       } else {
@@ -2856,6 +2969,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   }
   private func clearFileRows() {
     searchTask?.cancel()
+    pendingExcludedSelectionFallback = nil
     allEntries = []
     rows = []
     resetDisclosure()
@@ -2992,6 +3106,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     _ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]
   ) {
     guard !updatingSortDescriptors else { return }
+    pendingExcludedSelectionFallback = nil
     applyFilter()
     owner?.saveState()
   }

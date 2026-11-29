@@ -27,6 +27,28 @@ import CoveCore
   private var typeBuffer = ""
   private var lastTypeTime: TimeInterval = 0
   private var dropHighlightPath: IndexPath?
+  private(set) var selectionAnchorIndex: Int?
+
+  func applyProgrammaticSelection(_ indices: [Int]) {
+    let count = numberOfItems(inSection: 0)
+    let valid = indices.filter { $0 >= 0 && $0 < count }.sorted()
+    let paths = Set(valid.map { IndexPath(item: $0, section: 0) })
+    deselectAll(nil)
+    if !paths.isEmpty {
+      selectItems(at: paths, scrollPosition: [])
+      selectionAnchorIndex = valid.first
+    } else {
+      selectionAnchorIndex = nil
+    }
+  }
+
+  func syncSelectionAnchor() {
+    let sorted = selectionIndexPaths.map(\.item).sorted()
+    if let current = selectionAnchorIndex, sorted.contains(current) {
+      return
+    }
+    selectionAnchorIndex = sorted.first
+  }
 
   override var acceptsFirstResponder: Bool { true }
   override func becomeFirstResponder() -> Bool {
@@ -46,12 +68,12 @@ import CoveCore
     activate?()
     window?.makeFirstResponder(self)
     guard let path = indexPathForItem(at: convert(event.locationInWindow, from: nil)) else {
-      selectionIndexPaths = []
+      applyProgrammaticSelection([])
       selectionChanged?()
       return backgroundMenu
     }
     if !selectionIndexPaths.contains(path) {
-      selectionIndexPaths = [path]
+      applyProgrammaticSelection([path.item])
       selectionChanged?()
     }
     return super.menu(for: event)
@@ -65,7 +87,7 @@ import CoveCore
        numberOfItems(inSection: 0) > 0 {
       let index = event.keyCode == 119 ? numberOfItems(inSection: 0) - 1 : 0
       let path = IndexPath(item: index, section: 0)
-      selectionIndexPaths = [path]
+      applyProgrammaticSelection([index])
       if let frame = collectionViewLayout?.layoutAttributesForItem(at: path)?.frame {
         if !visibleRect.contains(frame) {
           _ = scrollToVisible(frame.insetBy(dx: -8, dy: -8))

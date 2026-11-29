@@ -591,7 +591,7 @@ enum TagPickerEntry: Equatable {
     super.init(window: panel)
     panel.delegate = self
     panel.onDismissShortcut = { [weak self] in
-      self?.close()
+      self?.dismissAndRestoreParent()
       return true
     }
     panel.onPerformQuickShortcut = { [weak self] slot in
@@ -641,7 +641,7 @@ enum TagPickerEntry: Equatable {
     table.action = #selector(tableClicked)
     table.setAccessibilityLabel(L("タグ一覧"))
     table.activate = { [weak self] closeAfter in self?.activateSelected(closeAfter: closeAfter) }
-    table.dismiss = { [weak self] in self?.close() }
+    table.dismiss = { [weak self] in self?.dismissAndRestoreParent() }
     scroll.documentView = table
 
     for text in [hint, count, empty] {
@@ -701,6 +701,12 @@ enum TagPickerEntry: Equatable {
     window?.makeFirstResponder(search)
   }
 
+  func dismissAndRestoreParent() {
+    let parentWindow = window?.parent
+    close()
+    parentWindow?.makeKey()
+  }
+
   func windowDidResignKey(_ notification: Notification) { close() }
 
   func windowWillClose(_ notification: Notification) {
@@ -708,7 +714,7 @@ enum TagPickerEntry: Equatable {
     onClose?()
   }
 
-  override func cancelOperation(_ sender: Any?) { close() }
+  override func cancelOperation(_ sender: Any?) { dismissAndRestoreParent() }
 
   func controlTextDidChange(_ obj: Notification) {
     refresh(preservingTagID: nil)
@@ -822,7 +828,7 @@ enum TagPickerEntry: Equatable {
   func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
     guard !textView.hasMarkedText() else { return false }
     if selector == #selector(NSResponder.cancelOperation(_:)) {
-      close()
+      dismissAndRestoreParent()
       return true
     }
     if selector == #selector(NSResponder.insertNewline(_:)) {
@@ -879,7 +885,7 @@ enum TagPickerEntry: Equatable {
         : L("タグ「%@」を外しました", tagRow.tag.name)
       showFeedback(message)
       if closeAfter {
-        close()
+        dismissAndRestoreParent()
       } else {
         refresh(preservingTagID: tagRow.tag.id)
       }
@@ -889,7 +895,7 @@ enum TagPickerEntry: Equatable {
         _ = store.assign(tagID: created.id, to: targetPaths)
         showFeedback(L("タグ「%@」を作成して付与しました", created.name))
         if closeAfter {
-          close()
+          dismissAndRestoreParent()
         } else {
           refresh(preservingTagID: created.id)
         }
@@ -908,7 +914,7 @@ enum TagPickerEntry: Equatable {
       let cleared = store.removeAllTags(from: targetPaths)
       if cleared > 0 { showFeedback(L("タグをすべて外しました")) }
       if closeAfter {
-        close()
+        dismissAndRestoreParent()
       } else {
         refresh(preservingTagID: nil)
       }

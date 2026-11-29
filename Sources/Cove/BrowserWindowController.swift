@@ -350,6 +350,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     {
       previewURLs = entries.map(\.url)
       panel.reloadData()
+      if !previewURLs.isEmpty {
+        panel.refreshCurrentPreviewItem()
+      }
     }
   }
   func didNavigate(_ pane: PaneController) {
@@ -1104,9 +1107,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     controller.onClose = { [weak self, weak controller] in
       guard let self else { return }
       if self.tagPicker === controller { self.tagPicker = nil }
-      if self.window?.isKeyWindow == true {
-        self.window?.makeFirstResponder(self.activePane.fileView)
-      }
+      self.activePane.ensureFileViewFocusIfAllowed()
     }
     tagPicker = controller
     controller.present(relativeTo: window)
@@ -1115,6 +1116,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     let paths = activePane.selection.map(\.url.path)
     guard !paths.isEmpty else { return }
     createTag(parentID: nil, assignToPaths: paths)
+    activePane.ensureFileViewFocusIfAllowed()
   }
   @discardableResult
   func toggleTagOnSelection(tagID: UUID) -> Bool? {
@@ -1123,6 +1125,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     guard !paths.isEmpty else { return nil }
     let assigned = TagStore.shared.toggle(tagID: tagID, for: paths)
     status(assigned ? L("タグ「%@」を付与しました", tag.name) : L("タグ「%@」を外しました", tag.name))
+    if tagPicker == nil {
+      activePane.ensureFileViewFocusIfAllowed()
+    }
     return assigned
   }
   @objc func toggleTagOnSelection(_ sender: NSMenuItem) {
@@ -1134,6 +1139,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     guard !paths.isEmpty else { return }
     let cleared = TagStore.shared.removeAllTags(from: paths)
     if cleared > 0 { status(L("タグをすべて外しました")) }
+    if tagPicker == nil {
+      activePane.ensureFileViewFocusIfAllowed()
+    }
   }
   @objc func setTagFilterFromMenu(_ sender: NSMenuItem) {
     guard let raw = sender.representedObject as? String,
