@@ -222,7 +222,7 @@ Terminal画面への操作ツールアクセスは拒否されたため、別の
 ## ⌘I ディスク・フォルダ・項目の「情報を見る」（2026-11-26）
 `swift test --package-path Packages/CoveCore`（41件成功、新規2件）、`swift test`（34件成功、新規1件＋共有ストアテストの直列化＋日英翻訳38組追加網羅）、`swift build`、`./scripts/build-app.sh release`（警告0件、`Apple Development`署名）、`codesign --verify --deep --strict build/Cove.app`、`plutil -lint build/Cove.app/Contents/Info.plist`に成功。
 
-- **実機ボリュームAPI検証**: 実機（macOS 27.2.1）のマウント済みボリューム（APFS内蔵 `/`、APFS外付け `/Volumes/ELECOM_6TB_1`、ExFAT外付け `/Volumes/NX-P4SE2TB`）に対し、`URLResourceValues`と`statfs`の返り値を実測確認。ExFATで`volumeAvailableCapacityForImportantUsage`が`nil`ではなく`0`を返す挙動を確認し、`importantAvailable > rawAvailable`の場合のみパージ可能領域として加算する計算（`VolumeInfo.computeCapacities`）を実装した。
+- **実機ボリュームAPI検証**: 実機（macOS 27.2.1）のマウント済みボリューム（APFS内蔵 `/`、APFS外付け `/Volumes/ExternalHDD`、ExFAT外付け `/Volumes/ExternalSSD`）に対し、`URLResourceValues`と`statfs`の返り値を実測確認。ExFATで`volumeAvailableCapacityForImportantUsage`が`nil`ではなく`0`を返す挙動を確認し、`importantAvailable > rawAvailable`の場合のみパージ可能領域として加算する計算（`VolumeInfo.computeCapacities`）を実装した。
 - **CoveCore自動検証（新規2件）**: ExFAT／APFS容量・パージ可能領域・使用済みバイト数計算、`DirectoryService.volumeInfo(at:)`・`itemInfo(at:)`による実ボリューム`/`および一時フォルダ・通常ファイル・ルート指しシンボリックリンク（リンク先をボリューム解決しない）の読み取り専用取得、非fileURL拒否を検証した。
 - **GUI自動検証（新規1件）**: `BrowserWindowController.getInfoTargets()`によるサイドバー選択ボリューム・ペイン選択項目・無選択時カレントフォルダ／ボリューム・タグ空状態の解決、`GetInfoModel`のボリューム情報非同期取得、フォルダおよびフォルダ含む複数選択の再帰容量・項目数・拡張子別内訳計算（シンボリックリンク循環を追跡しない）、ExFAT／APFS表示整形、および`GetInfoWindow`の`Esc`クローズを検証した。
 - **隔離スモーク検証**: 専用一時`--state-directory`でrelease版`build/Cove.app`を起動・`state.json`保存・正常終了すること、およびライブの`~/Library/Application Support/Cove/`が未変更であることを確認した。
@@ -256,7 +256,7 @@ Terminal画面への操作ツールアクセスは拒否されたため、別の
 ## ゴミ箱からの復元（元の場所に戻す・対向ペインへ復元・指定フォルダへ復元）（2026-11-27）
 `swift test --package-path Packages/CoveCore`（46件成功、新規1件）、`swift test`（36件成功、ゴミ箱復元メニュー・ボタン検証追加＋日英翻訳18組追加網羅）、`swift build`、`./scripts/build-app.sh release`（警告0件、`Apple Development`署名）、`codesign --verify --deep --strict build/Cove.app`に成功。
 
-- **実機 API・バイナリ形式確認**: macOS 27.2.1 実機で `getattrlist`（読み取り専用）により `/`（APFS）と `/Volumes/ELECOM_6TB_1`（APFS）が `VOL_CAP_INT_RENAME_EXCL` 対応、`/Volumes/NX-P4SE2TB`（ExFAT）が非対応であることを確認。また実機の `~/Desktop/.DS_Store` が `Bud1` 形式であり、読み取り専用パーサー `DSStorePutBackReader.readRecords` が実データからレコードをクラッシュなく抽出できることを確認した。
+- **実機 API・バイナリ形式確認**: macOS 27.2.1 実機で `getattrlist`（読み取り専用）により `/`（APFS）と `/Volumes/ExternalHDD`（APFS）が `VOL_CAP_INT_RENAME_EXCL` 対応、`/Volumes/ExternalSSD`（ExFAT）が非対応であることを確認。また実機の `~/Desktop/.DS_Store` が `Bud1` 形式であり、読み取り専用パーサー `DSStorePutBackReader.readRecords` が実データからレコードをクラッシュなく抽出できることを確認した。
 - **CoveCore自動検証（新規1件）**: 隔離一時ディレクトリで `FileOperations` の再起動後相当（空の `undoStack`）からの `operations.jsonl` 参照による `putBackFromTrash`、同名ファイル既存時の非上書き拒否、`done:restore-trash` 監査ログ記録、元の場所不明のフォルダの任意フォルダ復元（`restoreFromTrash`）、ゴミ箱外元パスおよびゴミ箱内復元先の拒否、および合成 `Bud1` B-tree からの `ptbL`/`ptbN` 復元先解決を検証した。
 - **GUI自動検証**: ゴミ箱バナーの復元ボタン状態、`putBackSelected`／`restoreSelectedToOtherPane`／`restoreSelectedToFolder` の `validateMenuItem` ガード、および日英翻訳キー・置換個数一致を確認した。
 - **隔離スモーク検証**: 専用一時 `--state-directory` で release 版 `build/Cove.app` の起動・終了およびライブ `~/Library/Application Support/Cove/` 未変更を確認した。
@@ -265,7 +265,7 @@ Terminal画面への操作ツールアクセスは拒否されたため、別の
 ## 外付けボリュームの取り出し（Eject）ボタン・メニュー（2026-11-27）
 `swift test --package-path Packages/CoveCore`（46件成功、取り出し判定テスト拡張）、`swift test`（37件成功、新規1件＋日英翻訳6組追加網羅）、`swift build`、`./scripts/build-app.sh release`（警告0件、`Apple Development`署名）、`codesign --verify --deep --strict build/Cove.app`に成功。
 
-- **実機ボリューム属性確認（読み取り専用）**: macOS 27.2.1 実機で `/`（`rootFS=true, internal=true`）、`/Volumes/ELECOM_6TB_1`（`rootFS=false, ejectable=false, removable=false, internal=false`）、`/Volumes/NX-P4SE2TB`（`rootFS=false, ejectable=false, removable=false, internal=false`）の `URLResourceValues` を実測確認し、USB 外付け SSD／HDD でも確実に取り出しボタンが表示される `VolumeInfo.canEject` 判定を実装・単体テストした。
+- **実機ボリューム属性確認（読み取り専用）**: macOS 27.2.1 実機で `/`（`rootFS=true, internal=true`）、`/Volumes/ExternalHDD`（`rootFS=false, ejectable=false, removable=false, internal=false`）、`/Volumes/ExternalSSD`（`rootFS=false, ejectable=false, removable=false, internal=false`）の `URLResourceValues` を実測確認し、USB 外付け SSD／HDD でも確実に取り出しボタンが表示される `VolumeInfo.canEject` 判定を実装・単体テストした。
 - **GUI自動検証（新規1件）**: サイドバーセルが起動ボリューム `/` には取り出しボタンを出さず、外付けボリューム行にのみ取り出しボタンを配置すること、選択行からの取り出し対象解決、`validateMenuItem` ガード、および日英翻訳キー・置換個数一致を確認した（ユーザーの接続中ドライブをテスト中にアンマウントしていない）。
 - **隔離スモーク検証**: 専用一時 `--state-directory` で release 版 `build/Cove.app` の起動・終了およびライブ `~/Library/Application Support/Cove/` 未変更を確認した。
 - **未検証**: 実外付けドライブに対する `NSWorkspace.unmountAndEjectDevice(at:)` の実アンマウント実行・使用中エラー時の表示、サイドバー取り出しボタンの画面目視と実クリック操作、VoiceOver。

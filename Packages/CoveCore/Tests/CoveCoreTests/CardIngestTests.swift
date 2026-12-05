@@ -23,7 +23,7 @@ private struct IngestFixture {
     return url
   }
   var request: CardIngestRequest {
-    .init(dcim: dcim, ssdRoot: ssd, hddRoot: hdd, eventName: "261113 fromis_9 Tokyo")
+    .init(dcim: dcim, ssdRoot: ssd, hddRoot: hdd, eventName: "261113 Event Tokyo")
   }
   var service: CardIngestService {
     CardIngestService(mountValidator: { path in
@@ -137,7 +137,7 @@ private actor IngestProgressLog {
   var request = f.request; request.eventName = "linked"
   await #expect(throws: CardIngestError.self) { try await f.service.run(request) }
   for name in ["", " ", ".", "..", "a/b", "bad\nname"] { #expect(!CardIngestService.validEventName(name)) }
-  #expect(CardIngestService.validEventName("261113 fromis_9 Tokyo"))
+  #expect(CardIngestService.validEventName("261113 Event Tokyo"))
   var insideCard = f.request; insideCard.ssdRoot = f.dcim.appendingPathComponent("output")
   await #expect(throws: CardIngestError.self) { try await f.service.run(insideCard) }
 }

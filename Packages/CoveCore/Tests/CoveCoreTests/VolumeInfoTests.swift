@@ -36,7 +36,7 @@ import Testing
     mountURL: URL(fileURLWithPath: "/"), isRootFileSystem: true,
     isEjectable: false, isRemovable: false, isInternal: true, isLocal: true))
   #expect(VolumeInfo.canEject(
-    mountURL: URL(fileURLWithPath: "/Volumes/NX-P4SE2TB"), isRootFileSystem: false,
+    mountURL: URL(fileURLWithPath: "/Volumes/ExternalSSD"), isRootFileSystem: false,
     isEjectable: false, isRemovable: false, isInternal: false, isLocal: true))
   #expect(VolumeInfo.canEject(
     mountURL: URL(fileURLWithPath: "/Volumes/SDCARD"), isRootFileSystem: false,

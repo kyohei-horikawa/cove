@@ -27,7 +27,7 @@ extension SharedStoreTests {
     sidebar.rows = [
       SidebarController.Row(title: "Macintosh HD", symbol: "internaldrive", url: URL(fileURLWithPath: "/"), isEjectableVolume: false),
       SidebarController.Row(
-        title: "NX-P4SE2TB", symbol: "externaldrive", url: URL(fileURLWithPath: "/Volumes/NX-P4SE2TB"),
+        title: "ExternalSSD", symbol: "externaldrive", url: URL(fileURLWithPath: "/Volumes/ExternalSSD"),
         isEjectableVolume: true, volumeCapacity: (used: "1.2 TB", total: "2 TB")),
       SidebarController.Row(
         title: "Unknown Capacity", symbol: "externaldrive", url: URL(fileURLWithPath: "/Volumes/Unknown"),
@@ -56,9 +56,9 @@ extension SharedStoreTests {
     let content = try #require(title.superview)
     let capacity = try #require(content.subviews.compactMap { $0 as? NSTextField }.last)
     let eject = try #require(extButtons.first)
-    let accessibilityLabel = L("%@、使用済み %@、総容量 %@", "NX-P4SE2TB", "1.2 TB", "2 TB")
+    let accessibilityLabel = L("%@、使用済み %@、総容量 %@", "ExternalSSD", "1.2 TB", "2 TB")
     #expect(title.accessibilityLabel() == accessibilityLabel)
-    #expect(eject.accessibilityLabel() == L("%@を取り出す", "NX-P4SE2TB"))
+    #expect(eject.accessibilityLabel() == L("%@を取り出す", "ExternalSSD"))
     #expect(!capacity.isAccessibilityElement())
 
     let rowHost = NSView()
@@ -103,8 +103,8 @@ extension SharedStoreTests {
     sidebar.table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
     #expect(sidebar.selectedEjectableVolume() == nil)
     sidebar.table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
-    #expect(sidebar.selectedEjectableVolume()?.url.path == "/Volumes/NX-P4SE2TB")
-    #expect(sidebar.selectedEjectableVolume()?.name == "NX-P4SE2TB")
+    #expect(sidebar.selectedEjectableVolume()?.url.path == "/Volumes/ExternalSSD")
+    #expect(sidebar.selectedEjectableVolume()?.name == "ExternalSSD")
 
     // Menu validation refuses when window is not key and guards root safely.
     let ejectItem = NSMenuItem(title: "", action: #selector(BrowserWindowController.ejectSelectedVolume(_:)), keyEquivalent: "e")

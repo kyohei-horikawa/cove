@@ -6,3 +6,7 @@ build/
 .env*
 !.env.example
 benchmark-local/
+DerivedData/
+xcuserdata/
+TestResults/
+*.xcresult

@@ -52,7 +52,7 @@ cat > "$app_path/Contents/Info.plist" <<'PLIST'
 </array>
 <key>CFBundleDevelopmentRegion</key><string>ja</string>
 <key>CFBundleLocalizations</key><array><string>ja</string><string>en</string></array>
-<key>NSHumanReadableCopyright</key><string>Cove — Personal file manager</string>
+<key>NSHumanReadableCopyright</key><string>Copyright (c) 2026 Kyohei Horikawa</string>
 </dict></plist>
 PLIST
 sign_identity="${COVE_CODESIGN_IDENTITY:-}"

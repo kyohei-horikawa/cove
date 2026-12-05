@@ -1,72 +1,114 @@
 # Cove
 
-写真と開発作業のための、macOS専用ネイティブファイルマネージャー。Coveは「入り江」。個人用の初期版0.1.0です。
+A native macOS file manager for photo culling and development work. *Cove* means a small inlet. This is a personal 0.1.0 preview.
 
-## 起動
+[日本語のREADME](README.ja.md)
+
+## Features
+
+- Browse with Finder, using 1, 2, or 4 panes, per-pane tabs, and named workspaces
+- Switch list and tile views, with Material Icon Theme icons, asynchronous photo thumbnails, and an inspector
+- Navigate with a path field, breadcrumbs, name search, kind filters (RAW / JPEG / image / video / folder / XMP), column sorting, and display density
+- Save favorites, Finder-style color tags (stored only by Cove, not in file xattrs), and presets that reopen a layout plus a set of folders
+- Search commands and locations from a palette (`⇧⌘P` / `⌘P`)
+- Copy with SHA-256 verification, and move regular files only after that verification (items go to Trash, not permanent deletion)
+- Ingest verified ARW files from a camera card into an event folder on an external volume
+- Share and AirDrop from menus, the toolbar, and the command palette
+- Use Quick Look, Open With (per-extension apps pinned inside Cove only), and optionally set Cove as the default file browser
+- Switch the UI between Japanese and English, and between system, light, and dark appearance
+- Open the current folder in [Ghostty](https://ghostty.org/) when it is installed
+- Use the `cove` launcher and the `cove-files` CLI for listing, stats, metadata, hashing, and thumbnails
+
+RAW thumbnails use an embedded preview when one is available. Cove does not fully develop RAW files.
+
+### Keyboard shortcuts
+
+| Action | Shortcut |
+|---|---|
+| Path field / parent folder / back and forward | `⌘L` / `⌘↑` / `⌘[` · `⌘]` |
+| Move along the breadcrumb | `⌥←` · `⌥→` |
+| Search this folder / close search | `⌘F` / `Esc` |
+| Command and location palette / location only | `⇧⌘P` / `⌘P` |
+| Save workspace | `⇧⌘S` |
+| Save current panes as a preset / recall presets 1–9 | `⌃⌘S` / `⌃⇧1`–`9` |
+| Zoom in / out / reset | `⌘+` (`⌘=` also works) / `⌘-` / `⌘0` |
+| List view / tile view | `⌥⌘1` / `⌥⌘2` |
+| New tab / close tab / reopen / previous and next tab | `⌘T` / `⌘W` / `⇧⌘T` / `⇧⌘[` · `⇧⌘]` |
+| New folder / rename / Move to Trash | `⇧⌘N` / `Return` / `⌘Delete` (no confirmation) |
+| Create a new tag | `⌃⌘T` |
+| Copy / paste / move copied items | `⌘C` / `⌘V` / `⌥⌘V` (move asks for confirmation) |
+| Copy / move to the opposite pane | `F5` / `F6` (move asks for confirmation) |
+| Quick Look / hidden files / copy path | `Space` / `⇧⌘.` / `⌥⌘C` |
+| Toggle split view / inspector | `⌘2` / `⌥⌘I` |
+| Jump to panes 1–4 / next pane | `Control`+`1`–`4` / `Control`+`Tab` |
+| Folder statistics / history / limited undo | `⇧⌘I` / `⇧⌘H` / `⌘Z` |
+
+A longer usage description, including sidebar, tags, presets, and Open With, is in the [Japanese README](README.ja.md#使い方).
+
+## Screenshots
+
+<!-- TODO: add screenshots of the multi-pane browser, inspector, and card-ingest sheet once they are captured for this public repository. The repo does not currently include app screenshots. -->
+
+## Requirements
+
+- macOS 14.0 or later
+- Apple Silicon
+- Xcode / Swift 6 (developed with Xcode 27.2 and Swift 6.4.2)
+- The only external package dependency is [Apple Swift Argument Parser](https://github.com/apple/swift-argument-parser) 1.8.2, fetched on the first build
+- File and folder icons include pre-generated PNGs from [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme) v5.40.0 (MIT). See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)
+
+## Build and run
+
 ```sh
-cd /Users/kyohei/orca/projects/cove
 ./scripts/build-app.sh
 open build/Cove.app
 ```
-作成済みアプリは`build/Cove.app`。macOS 14+、Apple Silicon、Xcode/Swift 6が必要。外部パッケージ依存はApple Swift Argument Parser 1.8.2のみ（初回build時にGitHubから取得）。ファイル・フォルダ用アイコンにMaterial Icon Theme v5.40.0（MIT License）の事前生成PNG素材を同梱しています（[ライセンス一覧](THIRD_PARTY_LICENSES.md)）。`./scripts/build-app.sh`はキーチェーンに有効な`Apple Development`証明書があれば自動で署名し（再ビルド時のフォルダアクセス許可の再確認を抑止）、なければアドホック署名（`-`）へフォールバックします（環境変数`COVE_CODESIGN_IDENTITY`で明示指定可）。公証なしのローカル用。Finderと共存し、ファイルを外部送信しません。
 
-## 使い方
-| 操作 | ショートカット |
-|---|---|
-| パス入力 / 親フォルダ / 戻る・進む | ⌘L / ⌘↑ / ⌘[・⌘] |
-| パンくずリストを左右へ移動 | ⌥←・⌥→ |
-| このフォルダを検索 / 検索を閉じる | ⌘F / Esc |
-| コマンドと場所 / フォルダへ移動 | ⇧⌘P / ⌘P |
-| ワークスペース保存 | ⇧⌘S |
-| 現在のペインをプリセットに保存 / プリセット呼出（1〜9番） | ⌃⌘S / ⌃⇧1〜9 |
-| 表示を拡大 / 縮小 / 標準 | ⌘＋（⌘＝も可） / ⌘− / ⌘0 |
-| リスト表示 / タイル表示 | ⌥⌘1 / ⌥⌘2 |
-| タブ作成 / 閉じる / 復元 / 前後切替 | ⌘T / ⌘W / ⇧⌘T / ⇧⌘[・⇧⌘] |
-| 新規フォルダ / 名前変更 / ゴミ箱 | ⇧⌘N / Return / ⌘Delete（確認なし） |
-| 新しいタグを作成 | ⌃⌘T |
-| コピー / ペースト / コピーした項目を移動 | ⌘C / ⌘V / ⌥⌘V（確認あり） |
-| 対向ペインへコピー / 移動 | F5 / F6（移動は確認あり） |
-| Quick Look / 隠しファイル / パスコピー | Space / ⇧⌘. / ⌥⌘C |
-| 分割表示のオン・オフ / 情報パネル | ⌘2 / ⌥⌘I |
-| ペイン1〜4へ直接移動 / 次のペイン | Control＋1〜4 / Control＋Tab |
-| フォルダ統計 / 履歴 / 限定Undo | ⇧⌘I / ⇧⌘H / ⌘Z |
+The built app is `build/Cove.app`. `./scripts/build-app.sh` signs with a valid `Apple Development` identity from the keychain when one is available (this reduces TCC prompts on rebuild) and falls back to ad-hoc signing (`-`). Override the identity with `COVE_CODESIGN_IDENTITY`. The build is for local use and is not notarized.
 
-各ペイン上部の一覧／四角のボタンでリストとタイルを切り替えられます。選択を維持し、表示形式も次回起動に復元します。一覧・タイル・情報パネルのファイル／フォルダにはMaterial Icon Themeのアイコンを表示し（`.app`はmacOS標準アイコンを維持）、写真のサムネイルと情報パネルのプレビューは引き続き非同期で読み込んで表示します。RAWは埋め込み画像を取れる場合のみ表示します。
-各ペイン下部の「すべて」メニューでRAW／JPEG／画像／動画／フォルダ／XMPを絞り込めます。名前検索と併用でき、設定はペインごとに保存します。絞り込みは拡張子による分類で、元ファイルを書き換えません。
-ワークスペースメニューで現在の1・2・4ペイン構成・タブ・場所・表示形式・種類フィルター・密度・並べ替えを名前付きで保存できます。保存した名前を選ぶと復元し、「直前の配置に戻す」で切替前へ戻れます。名前変更と保存設定の削除も同じメニューから行えます。
-サイドバーの「プリセット」セクション・メニューバーの「プリセット」・コマンドパレットから、ペイン構成（1ペイン／左右2ペイン／上下2ペイン／4ペイン）と各ペインで開くフォルダの組を名前付きプリセットとして保存・編集・一括呼び出しできます。見出しの`＋`または⌃⌘Sで現在のペインから作成でき、エディタ上でレイアウト変更や各ペインのフォルダ選択・パス入力（「現在のペインを取り込む」対応）が可能です。クリックまたは⌃⇧1〜9でレイアウトと全ペインのフォルダを一括オープンし（表示形式・列・他タブ・戻る履歴は維持、右クリックから「新しいタブで開く」「現在のペインで更新」「複製」「上下移動」「削除…」も実行可能）、設定は`Application Support/Cove/presets.json`に保存します（Cove内でのフォルダリネーム・Undo時はパスも追従します）。
-⇧⌘Pで操作・場所・保存ワークスペースを検索、⌘Pで場所だけを検索。↑↓で選びReturnで実行、Escで閉じます。日本語名や英語キーワード（例：raw、tiles、workspace）に対応し、絶対パス・`~/`からの移動もできます。ファイルの中身やディスク全体を検索する機能ではありません。
-初期は名前/容量の2列。「表示 → 作成日時・更新日時の列を表示」で日時2列を追加できます。個別の表示切替は列見出しの右クリック、または「表示 → カラム」から選べます。日時列の見出しをクリックすると昇順／降順に並べ替えられ、タイル表示中でも「表示 → 並べ替え」、空白右クリックの「並べ替え」、コマンドパレットから並べ替えを変更できます。表示列と並べ替えはペインごと・ワークスペースに保存します。列が収まらない場合は横スクロールできます。表示メニューでは表示密度も選べます。⌘＋／⌘−で操作対象ペインのサイズを3段階に変更でき、⌘0で標準へ戻せます。リストは文字・アイコンと行高、タイルは画像領域と文字が連動します。サイズは次回起動とワークスペースにも引き継ぎます。タイルは左詰め・12ptの間隔で配置し、余った幅を列間へ広げません。長い名前は1行で省略し、フルパスはツールチップで確認できます。複数選択時の情報パネルには件数内訳と合計容量を表示し、単一選択のシンボリックリンクにはリンク先パスを表示します。選択情報の各値は右クリックでコピー、EXIF撮影日は3形式でコピーできます。お気に入りはツールバーの星で追加/解除します。
-上部はタブとナビゲーションの2段。場所は幅に応じてパンくず／上位フォルダのメニューになり、⌘Lでパス入力に切り替わります。ファイル一覧・タイル表示中は⌥←／⌥→でパンくずの階層を左（親）や右（元の配下／選択中フォルダ）へ1段ずつ移動できます（広いパンくず表示では配下の履歴も薄く残ります）。パス入力中はTab／Shift＋Tabで直下フォルダ名を補完できます（シンボリックリンクは追跡しません）。パンくず右のコピーアイコンは、ファイルの選択に関係なく、そのペインで表示しているフォルダの絶対パスをコピーします。検索は各ペインの虫眼鏡または⌘Fから開きます。タブは名前に応じた幅で表示し、×で個別に閉じ、収まらないタブは横スクロール／一覧メニューから選べます。表示→外観でシステム・ライト・ダークを選べ、次回起動にも引き継ぎます。
-サイドバーの「お気に入り」横の＋からフォルダを選んで追加できます。「移動 → お気に入りにフォルダを追加…」とコマンドパレットからも開けます。「お気に入り」の見出しや登録済みの行へフォルダをドラッグ＆ドロップしても追加できます。ファイル本体の移動やコピーは行いません。ドロップした通常ファイル・リンク・存在しない場所は登録せず、混在していればフォルダだけを追加します。同じパスの重複追加は省略し、登録は次回起動にも残ります。登録済みフォルダの行末の×、または右クリックの「お気に入りから削除 / Remove from Favorites」で解除できます。元のフォルダは削除しません。現在の場所の追加／解除は引き続きツールバーの星または⇧⌘Dで行えます。
-サイドバーの「タグ」セクションでは、色付きの階層（ネスト）タグを作成・管理できます。見出しの`＋`（または⌃⌘T）でタグを作成し、`•••`から「すべて展開」「すべて折りたたむ」「子タグの項目も含める」を切り替えられます。タグの右クリックから子タグ追加・編集・色変更・階層移動・削除ができ、サイドバー上では左右矢印キーで展開／折りたたみできます。ファイルやフォルダへのタグ付与は、サイドバーのタグ行またはタグ表示中のペインへのドラッグ＆ドロップ、右クリック／ファイルメニューの「タグ」サブメニュー、情報パネルのタグ欄から行えます。タグをクリックすると該当項目（設定オン時は子タグの項目も重複排除して集計）をペインに表示し、パンくずや⌥←／⌥→で親子タグ間を移動できます。一覧とタイルにはタグ色のドットを表示します。タグの定義と紐付けは`Application Support/Cove/tags.json`にのみ保存し、元の写真やファイルの拡張属性（xattr）は書き換えません。Cove内での名前変更・移動・Undo時はタグの紐付けパスも自動で追従します。
-ファイル・フォルダの行とタイルにはホバー時に薄い背景と影を表示します。選択中は選択色を優先します。「表示 → 言語 / View → Language」から日本語・English・システム設定を切り替えられます。切替はすぐに反映され、タブ・場所・検索・選択を保持します。言語設定は次回起動にも残ります。未指定時はOSの優先言語の先頭が日本語なら日本語、それ以外は英語です。
-ツールバーの左右分割・上下分割は独立した切替です。片方をオンにすると2ペイン、両方をオンにすると4ペイン、両方オフで1ペインです。「View → Four Panes / 表示 → 4ペイン」から直接4分割にもできます。Ctrl＋TabでPane 1→2→3→4の順に移動し、4ペインのF5／F6は同じ段の隣ペインが対象です。追加したPane 3／4は最初にPane 1／2の場所・表示設定を引き継ぎ、その後は独立して保存します。
-下部は各ペインの件数・種類フィルターの1段です。コピー完了などの通知は一覧の下隅に3秒間表示し、ファイル操作の進行中は表示を維持します。
-一覧・タイルの空白、空フォルダの表示上を右クリックすると「新規フォルダ / New Folder」から名前を入力して作成できます。作成先は右クリックしたペインの現在のフォルダです。「移動 / Go」のペイン1〜4への移動はControl＋1〜4に対応し、非表示のペインは選べません。
-各ペインの左下には新規フォルダと「Ghosttyで開く / Open in Ghostty」のボタンがあります。Ghosttyボタンと空白の右クリックは現在のフォルダを開き、フォルダ項目の右クリックはそのフォルダを開きます。通常ファイルや複数項目の右クリックでは現在のフォルダを開きます。Ghosttyのインストールが必要です。
-右クリックの「このアプリケーションで開く / Open With」サブメニューでは、ピン留めした固定アプリや拡張子のおすすめアプリからすぐ開けます。「`.ext` の固定アプリを設定…」または「その他…」パネルのチェックボックスで拡張子ごとの Cove 内固定アプリを登録でき、登録済み拡張子はダブルクリック／⌘↓／「開く」で常にそのアプリで開きます（macOS 全体の関連付けは変更しません）。単一選択時の情報パネルにも固定中のアプリを表示します。
-`Cove`メニューの「Coveを標準ファイルブラウザにする / Use Cove as Default File Browser」から、`Cove.app`の登録と「Finderで表示」向けの標準ファイルビューア設定（`NSFileViewer`）を切り替えられ、再度選ぶと以前の設定へ戻せます（macOSの制約により`public.folder`の標準アプリ変更がOS側で拒否される場合があります）。
-移動は通常ファイルのみ。コピーをSHA-256検証してから元をゴミ箱へ入れます。⌘Deleteは確認なしでゴミ箱へ移動し、⌘Zで起動中の直前操作を戻せます。ファイルメニュー・右クリックからの削除は確認付きです。パス入力などの文字編集中は⌘Deleteでファイルを削除しません。コピーUndo、転送途中キャンセル、全Phaseの機能はまだ未実装です。[実装範囲と制約](docs/KNOWN_LIMITATIONS.md)を確認してください。
+Install the `cove` launcher after building (existing files are not overwritten):
 
-## CLIと開発
-端末からCoveでフォルダやファイルを開くランチャー`cove`は、`./scripts/build-app.sh`実行後に`./scripts/install-cli.sh`で`~/.local/bin/cove`へリンクできます（既存ファイルは上書きしません）。
 ```sh
 ./scripts/install-cli.sh
 cove .
 cove /path/to/file.ARW
 ```
-既存のプロジェクト管理CLIとの衝突を避け、ファイル操作CLIは`cove-files`です。
+
+The file-operations CLI is named `cove-files` so it does not clash with other project CLIs:
+
 ```sh
 swift run cove-files list . --search swift
 swift run cove-files stats .
 swift run cove-files metadata /path/to/photo.ARW
 swift run cove-files hash /path/to/file
 swift test --package-path Packages/CoveCore
-swift test # GUIの翻訳リソース・アイコン・外部オープン・ドロップ入力のテスト
+swift test
 ```
-CLI `thumbnail`もGUIと同じImageIOの抽出経路を使います。RAWは埋め込みpreviewが取得できる場合だけ出力し、フル現像しません。GUIはAppKit/SwiftUI、共有コアは独立した[Swift Package](Packages/CoveCore/Package.swift)。Xcodeでは`Package.swift`を開けます。ユーザー状態と操作ログは`~/Library/Application Support/Cove/`に保存します。
 
-## 設計・実測
-[要件](REQUIREMENTS.md)・[アーキテクチャ](ARCHITECTURE.md)・[技術選定](TECH_STACK.md)・[実装計画](IMPLEMENTATION_PLAN.md)・[開発規約](AGENTS.md)・[検証](docs/VERIFICATION.md)・[性能](docs/BENCHMARKS.md)。
-100k列挙の初期メモリ増加をSwift側で改善しました。数字は内部APFS/合成データのコア測定で、RAWやSSD性能を示しません。Phase 2のタイル／サムネイル／上限付きキャッシュを追加済み。関連ファイル／イベント機能は今後追加します。
+`swift test` covers GUI translation resources, icons, external open, and drop-input behavior. Open `Package.swift` in Xcode to work in the IDE. User state and audit logs are stored in `~/Library/Application Support/Cove/`.
+
+## Architecture
+
+`Packages/CoveCore` is a standalone Swift package that does not import AppKit or SwiftUI. It owns directory listing, file operations, metadata, search, thumbnails, tags, volumes, trash, and card ingest.
+
+`Sources/Cove` is the AppKit + SwiftUI application: windows, split views, list and grid, menus, drag and drop, and Quick Look. Each pane keeps its own navigation, tabs, selection, and filters. Listings refresh through FSEvents.
+
+`Sources/CoveCLI` and `Sources/CoveBench` share the same core for a read-only CLI and synthetic benchmarks.
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) (Japanese) for the full design, plus [REQUIREMENTS.md](REQUIREMENTS.md), [TECH_STACK.md](TECH_STACK.md), [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md), [docs/VERIFICATION.md](docs/VERIFICATION.md), and [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+
+## Privacy
+
+Cove does not send local files to a network service. It does not edit original RAW files or third-party catalogs. Tags are stored only in `~/Library/Application Support/Cove/tags.json` and are not written as file extended attributes. RAW thumbnails use an embedded preview when one exists; Cove does not fully develop RAW.
+
+## Status
+
+Personal 0.1.0 preview. Cove is meant to coexist with Finder, not replace it. There is no App Store build and no notarization.
+
+Implemented highlights include multi-pane browsing, workspaces, presets, tags, verified ARW card ingest, Share/AirDrop, and bounded thumbnail caching. Still unimplemented, among other items: a gallery view, related-file grouping (RAW/JPEG/XMP), full event-folder templates beyond card ingest, batch rename, EXIF-criteria search and smart folders, copy undo, in-flight transfer cancel, and a transfer or backup queue. See [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md).
+
+Folder and symlink moves are not supported. `⌘Delete` moves items to Trash without confirmation; the File menu and context-menu Delete commands ask first.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

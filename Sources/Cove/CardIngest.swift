@@ -3,8 +3,8 @@ import CoveCore
 import SwiftUI
 
 struct CardIngestPreferences: Codable, Equatable {
-  var ssdRoot = "/Volumes/SSD/Photos"
-  var hddRoot = "/Volumes/HDD"
+  var ssdRoot = ""
+  var hddRoot = ""
   var ssdOnly = false
 }
 
@@ -122,7 +122,7 @@ struct CardIngestView: View {
           }
           GridRow {
             Text(L("イベント名"))
-            TextField("261113 fromis_9 Tokyo", text: $model.eventName)
+            TextField("261113 Event Tokyo", text: $model.eventName)
               .textFieldStyle(.roundedBorder).accessibilityLabel(L("イベント名"))
           }
         }

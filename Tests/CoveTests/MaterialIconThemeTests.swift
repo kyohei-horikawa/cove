@@ -104,7 +104,7 @@ import Testing
   try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
   defer { try? FileManager.default.removeItem(at: root) }
 
-  let ordinary = root.appendingPathComponent("261115 fromis_9 Tokyo", isDirectory: true)
+  let ordinary = root.appendingPathComponent("261115 Event Tokyo", isDirectory: true)
   let named = root.appendingPathComponent("idea", isDirectory: true)
   for url in [ordinary, named] {
     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)

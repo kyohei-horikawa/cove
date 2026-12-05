@@ -106,8 +106,8 @@ extension SharedStoreTests {
 
     // 7. Formatting handles ExFAT (no purgeable) and APFS (with purgeable) clearly.
     let exfatVol = VolumeInfo(
-      mountURL: URL(fileURLWithPath: "/Volumes/NX-P4SE2TB"),
-      name: "NX-P4SE2TB", format: "ExFAT", fileSystemType: "exfat", deviceNode: "/dev/disk10s1",
+      mountURL: URL(fileURLWithPath: "/Volumes/ExternalSSD"),
+      name: "ExternalSSD", format: "ExFAT", fileSystemType: "exfat", deviceNode: "/dev/disk10s1",
       totalBytes: 2_048_379_060_224, availableBytes: 173_625_311_232,
       rawAvailableBytes: 173_625_311_232, purgeableBytes: 0, usedBytes: 1_874_753_748_992,
       isInternal: false, isRemovable: false, isEjectable: false, isReadOnly: false, isLocal: true,

@@ -200,12 +200,12 @@ import Testing
 
   // 4. Read-only DSStorePutBackReader parses synthetic Bud1 + DSDB B-tree with ptbL/ptbN accurately.
   let dsData = makeSyntheticDSStore(records: [
-    ("finder-pic.jpg", "ptbL", "Users/kyohei/Downloads/"),
+    ("finder-pic.jpg", "ptbL", "Users/demo/Downloads/"),
     ("finder-pic.jpg", "ptbN", "original-name.jpg"),
   ])
   let parsed = DSStorePutBackReader.readRecords(from: dsData)
   #expect(parsed.count == 2)
-  #expect(parsed[0] == DSStoreRecord(filename: "finder-pic.jpg", code: "ptbL", stringValue: "Users/kyohei/Downloads/"))
+  #expect(parsed[0] == DSStoreRecord(filename: "finder-pic.jpg", code: "ptbL", stringValue: "Users/demo/Downloads/"))
   #expect(parsed[1] == DSStoreRecord(filename: "finder-pic.jpg", code: "ptbN", stringValue: "original-name.jpg"))
 
   let finderTrash = root.appendingPathComponent("ExtVol/.Trashes/501", isDirectory: true)
@@ -214,7 +214,7 @@ import Testing
   let finderItem = finderTrash.appendingPathComponent("finder-pic.jpg")
   try Data("f".utf8).write(to: finderItem)
   let putBackFromDS = DSStorePutBackReader.putBackURL(for: finderItem, homeTrash: homeTrash)
-  #expect(putBackFromDS?.path == root.appendingPathComponent("ExtVol/Users/kyohei/Downloads/original-name.jpg").standardizedFileURL.path)
+  #expect(putBackFromDS?.path == root.appendingPathComponent("ExtVol/Users/demo/Downloads/original-name.jpg").standardizedFileURL.path)
 
   // Also verify read-only parsing of a real macOS .DS_Store if present on this machine (no crash/error).
   let desktopDS = fm.homeDirectoryForCurrentUser.appendingPathComponent("Desktop/.DS_Store")

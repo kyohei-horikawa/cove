@@ -18,11 +18,11 @@ import Testing
   let model = CardIngestModel(preferences: preferences, persist: { _ in })
   #expect(model.preferences == preferences)
   #expect(!model.canStart)
-  model.eventName = "261113 fromis_9 Tokyo"
+  model.eventName = "261113 Event Tokyo"
   #expect(!model.canStart)
   model.dcimPath = "/Volumes/Card/DCIM"
   #expect(model.canStart)
-  #expect(model.destinationPreview == "/Volumes/Travel/Photos/261113 fromis_9 Tokyo")
+  #expect(model.destinationPreview == "/Volumes/Travel/Photos/261113 Event Tokyo")
   model.eventName = "../escape"
   #expect(!model.canStart)
   model.eventName = "Event"
@@ -66,7 +66,7 @@ import Testing
   let model = CardIngestModel(service: .init(mountValidator: { path in
     throw CardIngestError.unmounted(path.path)
   }), persist: { _ in })
-  model.mode = .hddFoldersOnly; model.eventName = "Event"
+  model.mode = .hddFoldersOnly; model.eventName = "Event"; model.hddPath = "/Volumes/Archive"
   var completionCalled = false
   model.onComplete = { _ in completionCalled = true }
   model.start()
@@ -113,7 +113,7 @@ extension SharedStoreTests {
       for mode in CardIngestMode.allCases {
         let model = CardIngestModel(persist: { _ in })
         model.mode = mode
-        model.eventName = "261113 fromis_9 Tokyo"
+        model.eventName = "261113 Event Tokyo"
         let controller = CardIngestSheetController(model: model)
         let window = try #require(controller.window)
         window.appearance = NSAppearance(named: language == "ja" ? .aqua : .darkAqua)
