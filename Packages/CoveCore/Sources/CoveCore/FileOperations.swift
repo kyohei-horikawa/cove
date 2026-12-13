@@ -127,8 +127,10 @@ public struct EmptyTrashOutcome: Sendable, Equatable {
 }
 
 public actor FileOperations: FileOperating {
+  typealias ExclusiveRenameImpl = @Sendable (UnsafePointer<CChar>, UnsafePointer<CChar>) -> Int32
   private let fm = FileManager.default
   private let journalURL: URL
+  private let exclusiveRenameImpl: ExclusiveRenameImpl
   private enum Undo: Sendable {
     case folder(URL, String)
     case rename(URL, URL, String, Bool)
@@ -136,7 +138,21 @@ public actor FileOperations: FileOperating {
   }
   private var undoStack: [Undo] = []
   public var canUndo: Bool { !undoStack.isEmpty }
-  public init(journalURL: URL) { self.journalURL = journalURL }
+  public init(journalURL: URL) {
+    self.journalURL = journalURL
+    self.exclusiveRenameImpl = Self.systemExclusiveRename
+  }
+  init(journalURL: URL, exclusiveRenameImpl: @escaping ExclusiveRenameImpl) {
+    self.journalURL = journalURL
+    self.exclusiveRenameImpl = exclusiveRenameImpl
+  }
+  private static func systemExclusiveRename(
+    _ from: UnsafePointer<CChar>,
+    _ to: UnsafePointer<CChar>
+  ) -> Int32 {
+    let code = renamex_np(from, to, UInt32(RENAME_EXCL))
+    return code == 0 ? 0 : errno
+  }
   public static func validateName(_ name: String) throws {
     guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
       ![".", ".."].contains(name),
@@ -233,20 +249,44 @@ public actor FileOperations: FileOperating {
     }
   }
   /// Atomic non-overwriting publication, including dangling symlinks at destination.
-  private func exclusiveRename(_ source: URL, _ destination: URL) throws {
+  /// On volumes without `RENAME_EXCL` (such as ExFAT/FAT32), falls back to an `lstat` collision check
+  /// followed immediately by `rename(2)` while preserving non-overwriting behavior.
+  func exclusiveRename(_ source: URL, _ destination: URL) throws {
     let err: Int32 = source.withUnsafeFileSystemRepresentation { from in
       destination.withUnsafeFileSystemRepresentation { to in
         guard let from, let to else { return EINVAL }
-        let code = renamex_np(from, to, UInt32(RENAME_EXCL))
-        return code == 0 ? 0 : errno
+        return exclusiveRenameImpl(from, to)
       }
     }
     if err != 0 {
       if err == EEXIST { throw CoveError.collision(destination.path) }
       if err == ENOTSUP || err == EOPNOTSUPP {
-        throw CoveError.unsupported(
-          "保存先ボリュームは非上書きの原子的リネームに対応していません: \(destination.path)")
+        try nonAtomicExclusiveRenameFallback(source, destination)
+        return
       }
+      throw NSError(
+        domain: NSPOSIXErrorDomain, code: Int(err),
+        userInfo: [NSLocalizedDescriptionKey: String(cString: strerror(err))])
+    }
+  }
+  private func nonAtomicExclusiveRenameFallback(_ source: URL, _ destination: URL) throws {
+    let err: Int32 = source.withUnsafeFileSystemRepresentation { from in
+      destination.withUnsafeFileSystemRepresentation { to in
+        guard let from, let to else { return EINVAL }
+        var destStat = stat()
+        if lstat(to, &destStat) == 0 {
+          return EEXIST
+        }
+        let statErr = errno
+        if statErr != ENOENT {
+          return statErr
+        }
+        let code = Darwin.rename(from, to)
+        return code == 0 ? 0 : errno
+      }
+    }
+    if err != 0 {
+      if err == EEXIST { throw CoveError.collision(destination.path) }
       throw NSError(
         domain: NSPOSIXErrorDomain, code: Int(err),
         userInfo: [NSLocalizedDescriptionKey: String(cString: strerror(err))])
