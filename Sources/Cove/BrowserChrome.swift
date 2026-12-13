@@ -18,9 +18,16 @@ import AppKit
   path.stroke()
 }
 
-/// Status feedback should not reserve a second bottom bar or intercept file clicks.
+/// Status feedback should not reserve a second bottom bar or intercept file clicks,
+/// except for an explicit interactive control such as a transfer Cancel button.
 @MainActor final class StatusNoticeView: NSVisualEffectView {
-  override func hitTest(_ point: NSPoint) -> NSView? { nil }
+  weak var interactiveButton: NSButton?
+  override func hitTest(_ point: NSPoint) -> NSView? {
+    guard let button = interactiveButton, !button.isHidden, button.isEnabled else { return nil }
+    let local = convert(point, from: superview)
+    let inButton = button.convert(local, from: self)
+    return button.bounds.contains(inButton) ? button : nil
+  }
   override var wantsUpdateLayer: Bool { true }
   override func updateLayer() {
     super.updateLayer()

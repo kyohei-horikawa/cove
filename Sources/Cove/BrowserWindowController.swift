@@ -45,6 +45,14 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   let statusNotice = StatusNoticeView()
   var statusDismissTask: Task<Void, Never>?
   let operationSpinner = NSProgressIndicator()
+  let transferProgressBar = NSProgressIndicator()
+  let transferFileLabel = NSTextField(labelWithString: "")
+  let transferBytesLabel = NSTextField(labelWithString: "")
+  let transferCancelButton = NSButton(title: "", target: nil, action: nil)
+  private var transferDetailRow: NSStackView?
+  private var transferProgressWidthConstraint: NSLayoutConstraint?
+  private var transferProgressSessionID = 0
+  private var transferCancelling = false
   var busy = false
   var canUndo = false
   private var pendingCompletionStatus: String?
@@ -174,11 +182,43 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     operationSpinner.isDisplayedWhenStopped = false
     operationSpinner.isHidden = true
     operationSpinner.translatesAutoresizingMaskIntoConstraints = false
-    statusLabel.font = .systemFont(ofSize: 11)
+    statusLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
     statusLabel.textColor = .labelColor
     statusLabel.lineBreakMode = .byTruncatingMiddle
+    statusLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
     statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-    let noticeContent = horizontal([operationSpinner, statusLabel])
+    transferCancelButton.title = L("キャンセル")
+    transferCancelButton.bezelStyle = .rounded
+    transferCancelButton.controlSize = .small
+    transferCancelButton.target = self
+    transferCancelButton.action = #selector(cancelCurrentOperation(_:))
+    transferCancelButton.isHidden = true
+    transferCancelButton.setContentHuggingPriority(.required, for: .horizontal)
+    transferCancelButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+    transferProgressBar.style = .bar
+    transferProgressBar.controlSize = .small
+    transferProgressBar.minValue = 0
+    transferProgressBar.maxValue = 1
+    transferProgressBar.isIndeterminate = true
+    transferProgressBar.isHidden = true
+    transferProgressBar.translatesAutoresizingMaskIntoConstraints = false
+    transferFileLabel.font = .systemFont(ofSize: 10.5)
+    transferFileLabel.textColor = .secondaryLabelColor
+    transferFileLabel.lineBreakMode = .byTruncatingMiddle
+    transferFileLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    transferBytesLabel.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
+    transferBytesLabel.textColor = .secondaryLabelColor
+    transferBytesLabel.alignment = .right
+    transferBytesLabel.setContentHuggingPriority(.required, for: .horizontal)
+    transferBytesLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+    let headerRow = horizontal([operationSpinner, statusLabel, transferCancelButton])
+    let detailRow = horizontal([transferFileLabel, transferBytesLabel], spacing: 10)
+    detailRow.isHidden = true
+    transferDetailRow = detailRow
+    let noticeContent = NSStackView(views: [headerRow, transferProgressBar, detailRow])
+    noticeContent.orientation = .vertical
+    noticeContent.alignment = .leading
+    noticeContent.spacing = 5
     noticeContent.translatesAutoresizingMaskIntoConstraints = false
     statusNotice.material = .popover
     statusNotice.blendingMode = .withinWindow
@@ -187,9 +227,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     statusNotice.layer?.cornerRadius = 8
     statusNotice.layer?.masksToBounds = true
     statusNotice.isHidden = true
+    statusNotice.interactiveButton = transferCancelButton
     statusNotice.translatesAutoresizingMaskIntoConstraints = false
     statusNotice.addSubview(noticeContent)
     content.view.addSubview(statusNotice)
+    let widthConstraint = transferProgressBar.widthAnchor.constraint(greaterThanOrEqualToConstant: 280)
+    widthConstraint.isActive = false
+    transferProgressWidthConstraint = widthConstraint
     NSLayoutConstraint.activate([
       splitView.leadingAnchor.constraint(equalTo: content.view.leadingAnchor),
       splitView.trailingAnchor.constraint(equalTo: content.view.trailingAnchor),
@@ -197,6 +241,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       splitView.bottomAnchor.constraint(equalTo: content.view.bottomAnchor),
       operationSpinner.widthAnchor.constraint(equalToConstant: 16),
       operationSpinner.heightAnchor.constraint(equalToConstant: 16),
+      headerRow.widthAnchor.constraint(equalTo: noticeContent.widthAnchor),
+      transferProgressBar.widthAnchor.constraint(equalTo: noticeContent.widthAnchor),
+      detailRow.widthAnchor.constraint(equalTo: noticeContent.widthAnchor),
       statusNotice.leadingAnchor.constraint(equalTo: paneSplit.view.leadingAnchor, constant: 12),
       statusNotice.trailingAnchor.constraint(lessThanOrEqualTo: paneSplit.view.trailingAnchor, constant: -12),
       statusNotice.bottomAnchor.constraint(equalTo: paneSplit.view.bottomAnchor, constant: -36),
@@ -454,6 +501,139 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     guard a.runModal() == .alertFirstButtonReturn else { return nil }
     return field.stringValue
   }
+  enum TransferProgressKind: Sendable {
+    case move, copy, duplicate
+
+    var titleKey: String {
+      switch self {
+      case .move: return "移動中"
+      case .copy: return "コピー中"
+      case .duplicate: return "複製中"
+      }
+    }
+  }
+
+  private func phaseTitle(for phase: FileTransferPhase, kind: TransferProgressKind) -> String {
+    switch phase {
+    case .preparing: return L("準備中…")
+    case .copying:
+      return kind == .copy ? L("コピー中") : L("コピー中")
+    case .verifying: return L("検証中")
+    case .trashingSource: return L("移動元をゴミ箱へ")
+    }
+  }
+
+  func beginTransferProgress(kind: TransferProgressKind, itemCount: Int, firstFileName: String?) -> Int {
+    transferProgressSessionID &+= 1
+    let sessionID = transferProgressSessionID
+    transferCancelling = false
+    transferCancelButton.title = L("キャンセル")
+    transferCancelButton.isEnabled = true
+    transferCancelButton.isHidden = false
+    transferProgressWidthConstraint?.isActive = true
+    transferProgressBar.isHidden = false
+    transferProgressBar.isIndeterminate = true
+    transferProgressBar.doubleValue = 0
+    transferProgressBar.startAnimation(nil)
+    transferFileLabel.stringValue = firstFileName ?? ""
+    transferBytesLabel.stringValue = ""
+    transferDetailRow?.isHidden = false
+    let countSuffix = itemCount > 1 ? " (1/\(itemCount))" : ""
+    status("\(L(kind.titleKey))\(countSuffix) · \(L("準備中…"))")
+    return sessionID
+  }
+
+  func updateTransferProgress(
+    sessionID: Int,
+    kind: TransferProgressKind,
+    itemIndex: Int,
+    itemCount: Int,
+    priorBytes: Int64,
+    itemBytes: Int64,
+    batchTotalBytes: Int64,
+    progress: FileTransferProgress
+  ) {
+    guard sessionID == transferProgressSessionID, busy else { return }
+    let displayFraction: Double?
+    let displayCompleted: Int64
+    let displayTotal: Int64
+    if itemCount <= 1 {
+      displayFraction = progress.phaseFraction ?? progress.fractionCompleted
+      displayCompleted = progress.completedBytes
+      displayTotal = progress.totalBytes
+    } else if batchTotalBytes > 0 {
+      let itemContrib = Double(itemBytes) * (progress.fractionCompleted ?? 0)
+      let frac = min(1.0, max(0.0, (Double(priorBytes) + itemContrib) / Double(batchTotalBytes)))
+      displayFraction = frac
+      displayCompleted = min(batchTotalBytes, priorBytes + Int64(itemContrib.rounded()))
+      displayTotal = batchTotalBytes
+    } else {
+      let frac = min(
+        1.0,
+        max(0.0, (Double(itemIndex) + (progress.fractionCompleted ?? 0)) / Double(max(1, itemCount))))
+      displayFraction = frac
+      displayCompleted = 0
+      displayTotal = 0
+    }
+
+    if let fraction = displayFraction {
+      if transferProgressBar.isIndeterminate {
+        transferProgressBar.stopAnimation(nil)
+        transferProgressBar.isIndeterminate = false
+      }
+      transferProgressBar.doubleValue = fraction
+    } else if !transferProgressBar.isIndeterminate {
+      transferProgressBar.isIndeterminate = true
+      transferProgressBar.startAnimation(nil)
+    }
+
+    let phaseText = phaseTitle(for: progress.phase, kind: kind)
+    let countSuffix = itemCount > 1 ? " (\(itemIndex + 1)/\(itemCount))" : ""
+    let percentSuffix = displayFraction.map { " · \(Int(($0 * 100).rounded()))%" } ?? ""
+    if transferCancelling {
+      status(L("キャンセル中…"))
+    } else if kind == .copy && progress.phase == .copying {
+      status("\(L(kind.titleKey))\(countSuffix)\(percentSuffix)")
+    } else {
+      status("\(L(kind.titleKey))\(countSuffix) · \(phaseText)\(percentSuffix)")
+    }
+
+    if let name = progress.currentFileName, !name.isEmpty {
+      transferFileLabel.stringValue = name
+      transferFileLabel.toolTip = name
+    }
+    if displayTotal > 0 {
+      let doneText = ByteCountFormatter.string(fromByteCount: displayCompleted, countStyle: .file)
+      let totalText = ByteCountFormatter.string(fromByteCount: displayTotal, countStyle: .file)
+      transferBytesLabel.stringValue = "\(doneText) / \(totalText)"
+    } else {
+      transferBytesLabel.stringValue = ""
+    }
+  }
+
+  func hideTransferProgress() {
+    transferProgressSessionID &+= 1
+    transferCancelling = false
+    transferProgressBar.stopAnimation(nil)
+    transferProgressBar.isIndeterminate = true
+    transferProgressBar.doubleValue = 0
+    transferProgressBar.isHidden = true
+    transferProgressWidthConstraint?.isActive = false
+    transferDetailRow?.isHidden = true
+    transferFileLabel.stringValue = ""
+    transferBytesLabel.stringValue = ""
+    transferCancelButton.isHidden = true
+    transferCancelButton.isEnabled = true
+  }
+
+  @objc func cancelCurrentOperation(_ sender: Any?) {
+    guard busy, !transferCancelling else { return }
+    transferCancelling = true
+    transferCancelButton.isEnabled = false
+    status(L("キャンセル中…"))
+    operationTask?.cancel()
+  }
+
   func runOperation(_ label: String, work: @escaping @Sendable () async throws -> [URL]) {
     guard !busy else {
       NSSound.beep()
@@ -469,8 +649,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       pendingCompletionStatus = nil
       do {
         revealed = try await work()
+        hideTransferProgress()
         status(pendingCompletionStatus ?? (L("完了: ") + label))
-      } catch is CancellationError { status(L("操作をキャンセルしました")) } catch {
+      } catch is CancellationError {
+        hideTransferProgress()
+        status(L("操作をキャンセルしました"))
+      } catch {
+        hideTransferProgress()
         status(L("中断: ") + errorText(error))
         showError(error)
       }
@@ -944,13 +1129,37 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     let ops = operations
     let label = L("複製して検証中")
     let total = urls.count
+    let firstName = urls.first?.lastPathComponent
     runOperation(label) { [weak self] in
+      let sessionID = await MainActor.run {
+        self?.beginTransferProgress(kind: .duplicate, itemCount: total, firstFileName: firstName) ?? 0
+      }
+      var itemSizes: [Int64] = []
+      itemSizes.reserveCapacity(total)
+      for source in urls {
+        itemSizes.append((try? await ops.logicalBytes(of: source)) ?? 0)
+      }
+      let batchTotal = itemSizes.reduce(0, +)
+      var priorBytes: Int64 = 0
       var created: [URL] = []
       for (index, source) in urls.enumerated() {
-        if total > 1 {
-          await MainActor.run { self?.status("\(label) (\(index + 1)/\(total))") }
+        let itemSize = itemSizes[index]
+        let prior = priorBytes
+        let dupURL = try await ops.duplicate(source) { [weak self] progress in
+          Task { @MainActor in
+            self?.updateTransferProgress(
+              sessionID: sessionID,
+              kind: .duplicate,
+              itemIndex: index,
+              itemCount: total,
+              priorBytes: prior,
+              itemBytes: itemSize,
+              batchTotalBytes: batchTotal,
+              progress: progress)
+          }
         }
-        created.append(try await ops.duplicate(source))
+        priorBytes += itemSize
+        created.append(dupURL)
       }
       return created
     }
@@ -1006,22 +1215,47 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     }
     let ops = operations
     let label = moving ? L("移動と検証中") : L("コピーと検証中")
+    let kind: TransferProgressKind = moving ? .move : .copy
     let total = sources.count
+    let firstName = sources.first?.lastPathComponent
     runOperation(label) { [weak self] in
+      let sessionID = await MainActor.run {
+        self?.beginTransferProgress(kind: kind, itemCount: total, firstFileName: firstName) ?? 0
+      }
+      var itemSizes: [Int64] = []
+      itemSizes.reserveCapacity(total)
+      for source in sources {
+        itemSizes.append((try? await ops.logicalBytes(of: source)) ?? 0)
+      }
+      let batchTotal = itemSizes.reduce(0, +)
+      var priorBytes: Int64 = 0
       var created: [URL] = []
       for (index, source) in sources.enumerated() {
-        if total > 1 {
-          await MainActor.run { self?.status("\(label) (\(index + 1)/\(total))") }
-        }
+        let itemSize = itemSizes[index]
+        let prior = priorBytes
         let target = destination.appendingPathComponent(source.lastPathComponent)
+        let reportProgress: @Sendable (FileTransferProgress) -> Void = { [weak self] progress in
+          Task { @MainActor in
+            self?.updateTransferProgress(
+              sessionID: sessionID,
+              kind: kind,
+              itemIndex: index,
+              itemCount: total,
+              priorBytes: prior,
+              itemBytes: itemSize,
+              batchTotalBytes: batchTotal,
+              progress: progress)
+          }
+        }
         if moving {
-          try await ops.moveFile(source, to: target)
+          try await ops.moveFile(source, to: target, progress: reportProgress)
           await MainActor.run {
             TagStore.shared.migratePath(from: source.path, to: target.path, includeDescendants: false)
           }
         } else {
-          try await ops.copy(source, to: target)
+          try await ops.copy(source, to: target, progress: reportProgress)
         }
+        priorBytes += itemSize
         created.append(target)
       }
       return created

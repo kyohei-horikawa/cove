@@ -618,3 +618,10 @@
 "その他のタグ" = "Other Tags";
 "登録済みタグ" = "Registered Tags";
 "登録済みタグがありません" = "No registered tags";
+"移動中" = "Moving";
+"コピー中" = "Copying";
+"複製中" = "Duplicating";
+"準備中…" = "Preparing…";
+"検証中" = "Verifying";
+"移動元をゴミ箱へ" = "Moving source to Trash";
+"キャンセル中…" = "Cancelling…";
