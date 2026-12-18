@@ -45,6 +45,14 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   let statusNotice = StatusNoticeView()
   var statusDismissTask: Task<Void, Never>?
   let operationSpinner = NSProgressIndicator()
+  let transferProgressBar = NSProgressIndicator()
+  let transferFileLabel = NSTextField(labelWithString: "")
+  let transferBytesLabel = NSTextField(labelWithString: "")
+  let transferCancelButton = NSButton(title: "", target: nil, action: nil)
+  private var transferDetailRow: NSStackView?
+  private var transferProgressWidthConstraint: NSLayoutConstraint?
+  private var transferProgressSessionID = 0
+  private var transferCancelling = false
   var busy = false
   var canUndo = false
   private var pendingCompletionStatus: String?
@@ -174,11 +182,43 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     operationSpinner.isDisplayedWhenStopped = false
     operationSpinner.isHidden = true
     operationSpinner.translatesAutoresizingMaskIntoConstraints = false
-    statusLabel.font = .systemFont(ofSize: 11)
+    statusLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
     statusLabel.textColor = .labelColor
     statusLabel.lineBreakMode = .byTruncatingMiddle
+    statusLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
     statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-    let noticeContent = horizontal([operationSpinner, statusLabel])
+    transferCancelButton.title = L("キャンセル")
+    transferCancelButton.bezelStyle = .rounded
+    transferCancelButton.controlSize = .small
+    transferCancelButton.target = self
+    transferCancelButton.action = #selector(cancelCurrentOperation(_:))
+    transferCancelButton.isHidden = true
+    transferCancelButton.setContentHuggingPriority(.required, for: .horizontal)
+    transferCancelButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+    transferProgressBar.style = .bar
+    transferProgressBar.controlSize = .small
+    transferProgressBar.minValue = 0
+    transferProgressBar.maxValue = 1
+    transferProgressBar.isIndeterminate = true
+    transferProgressBar.isHidden = true
+    transferProgressBar.translatesAutoresizingMaskIntoConstraints = false
+    transferFileLabel.font = .systemFont(ofSize: 10.5)
+    transferFileLabel.textColor = .secondaryLabelColor
+    transferFileLabel.lineBreakMode = .byTruncatingMiddle
+    transferFileLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    transferBytesLabel.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
+    transferBytesLabel.textColor = .secondaryLabelColor
+    transferBytesLabel.alignment = .right
+    transferBytesLabel.setContentHuggingPriority(.required, for: .horizontal)
+    transferBytesLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+    let headerRow = horizontal([operationSpinner, statusLabel, transferCancelButton])
+    let detailRow = horizontal([transferFileLabel, transferBytesLabel], spacing: 10)
+    detailRow.isHidden = true
+    transferDetailRow = detailRow
+    let noticeContent = NSStackView(views: [headerRow, transferProgressBar, detailRow])
+    noticeContent.orientation = .vertical
+    noticeContent.alignment = .leading
+    noticeContent.spacing = 5
     noticeContent.translatesAutoresizingMaskIntoConstraints = false
     statusNotice.material = .popover
     statusNotice.blendingMode = .withinWindow
@@ -187,9 +227,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     statusNotice.layer?.cornerRadius = 8
     statusNotice.layer?.masksToBounds = true
     statusNotice.isHidden = true
+    statusNotice.interactiveButton = transferCancelButton
     statusNotice.translatesAutoresizingMaskIntoConstraints = false
     statusNotice.addSubview(noticeContent)
     content.view.addSubview(statusNotice)
+    let widthConstraint = transferProgressBar.widthAnchor.constraint(greaterThanOrEqualToConstant: 280)
+    widthConstraint.isActive = false
+    transferProgressWidthConstraint = widthConstraint
     NSLayoutConstraint.activate([
       splitView.leadingAnchor.constraint(equalTo: content.view.leadingAnchor),
       splitView.trailingAnchor.constraint(equalTo: content.view.trailingAnchor),
@@ -197,6 +241,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       splitView.bottomAnchor.constraint(equalTo: content.view.bottomAnchor),
       operationSpinner.widthAnchor.constraint(equalToConstant: 16),
       operationSpinner.heightAnchor.constraint(equalToConstant: 16),
+      headerRow.widthAnchor.constraint(equalTo: noticeContent.widthAnchor),
+      transferProgressBar.widthAnchor.constraint(equalTo: noticeContent.widthAnchor),
+      detailRow.widthAnchor.constraint(equalTo: noticeContent.widthAnchor),
       statusNotice.leadingAnchor.constraint(equalTo: paneSplit.view.leadingAnchor, constant: 12),
       statusNotice.trailingAnchor.constraint(lessThanOrEqualTo: paneSplit.view.trailingAnchor, constant: -12),
       statusNotice.bottomAnchor.constraint(equalTo: paneSplit.view.bottomAnchor, constant: -36),
@@ -233,6 +280,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
           Task { @MainActor in
             guard let self else { return }
             self.sidebar.refreshVolumes()
+            self.sidebar.refreshIPhones()
             self.getInfoController?.model.reload()
             for index in self.layout.visibleIndices {
               self.panes[index].reload(background: true)
@@ -454,6 +502,139 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     guard a.runModal() == .alertFirstButtonReturn else { return nil }
     return field.stringValue
   }
+  enum TransferProgressKind: Sendable {
+    case move, copy, duplicate
+
+    var titleKey: String {
+      switch self {
+      case .move: return "移動中"
+      case .copy: return "コピー中"
+      case .duplicate: return "複製中"
+      }
+    }
+  }
+
+  private func phaseTitle(for phase: FileTransferPhase, kind: TransferProgressKind) -> String {
+    switch phase {
+    case .preparing: return L("準備中…")
+    case .copying:
+      return kind == .copy ? L("コピー中") : L("コピー中")
+    case .verifying: return L("検証中")
+    case .trashingSource: return L("移動元をゴミ箱へ")
+    }
+  }
+
+  func beginTransferProgress(kind: TransferProgressKind, itemCount: Int, firstFileName: String?) -> Int {
+    transferProgressSessionID &+= 1
+    let sessionID = transferProgressSessionID
+    transferCancelling = false
+    transferCancelButton.title = L("キャンセル")
+    transferCancelButton.isEnabled = true
+    transferCancelButton.isHidden = false
+    transferProgressWidthConstraint?.isActive = true
+    transferProgressBar.isHidden = false
+    transferProgressBar.isIndeterminate = true
+    transferProgressBar.doubleValue = 0
+    transferProgressBar.startAnimation(nil)
+    transferFileLabel.stringValue = firstFileName ?? ""
+    transferBytesLabel.stringValue = ""
+    transferDetailRow?.isHidden = false
+    let countSuffix = itemCount > 1 ? " (1/\(itemCount))" : ""
+    status("\(L(kind.titleKey))\(countSuffix) · \(L("準備中…"))")
+    return sessionID
+  }
+
+  func updateTransferProgress(
+    sessionID: Int,
+    kind: TransferProgressKind,
+    itemIndex: Int,
+    itemCount: Int,
+    priorBytes: Int64,
+    itemBytes: Int64,
+    batchTotalBytes: Int64,
+    progress: FileTransferProgress
+  ) {
+    guard sessionID == transferProgressSessionID, busy else { return }
+    let displayFraction: Double?
+    let displayCompleted: Int64
+    let displayTotal: Int64
+    if itemCount <= 1 {
+      displayFraction = progress.phaseFraction ?? progress.fractionCompleted
+      displayCompleted = progress.completedBytes
+      displayTotal = progress.totalBytes
+    } else if batchTotalBytes > 0 {
+      let itemContrib = Double(itemBytes) * (progress.fractionCompleted ?? 0)
+      let frac = min(1.0, max(0.0, (Double(priorBytes) + itemContrib) / Double(batchTotalBytes)))
+      displayFraction = frac
+      displayCompleted = min(batchTotalBytes, priorBytes + Int64(itemContrib.rounded()))
+      displayTotal = batchTotalBytes
+    } else {
+      let frac = min(
+        1.0,
+        max(0.0, (Double(itemIndex) + (progress.fractionCompleted ?? 0)) / Double(max(1, itemCount))))
+      displayFraction = frac
+      displayCompleted = 0
+      displayTotal = 0
+    }
+
+    if let fraction = displayFraction {
+      if transferProgressBar.isIndeterminate {
+        transferProgressBar.stopAnimation(nil)
+        transferProgressBar.isIndeterminate = false
+      }
+      transferProgressBar.doubleValue = fraction
+    } else if !transferProgressBar.isIndeterminate {
+      transferProgressBar.isIndeterminate = true
+      transferProgressBar.startAnimation(nil)
+    }
+
+    let phaseText = phaseTitle(for: progress.phase, kind: kind)
+    let countSuffix = itemCount > 1 ? " (\(itemIndex + 1)/\(itemCount))" : ""
+    let percentSuffix = displayFraction.map { " · \(Int(($0 * 100).rounded()))%" } ?? ""
+    if transferCancelling {
+      status(L("キャンセル中…"))
+    } else if kind == .copy && progress.phase == .copying {
+      status("\(L(kind.titleKey))\(countSuffix)\(percentSuffix)")
+    } else {
+      status("\(L(kind.titleKey))\(countSuffix) · \(phaseText)\(percentSuffix)")
+    }
+
+    if let name = progress.currentFileName, !name.isEmpty {
+      transferFileLabel.stringValue = name
+      transferFileLabel.toolTip = name
+    }
+    if displayTotal > 0 {
+      let doneText = ByteCountFormatter.string(fromByteCount: displayCompleted, countStyle: .file)
+      let totalText = ByteCountFormatter.string(fromByteCount: displayTotal, countStyle: .file)
+      transferBytesLabel.stringValue = "\(doneText) / \(totalText)"
+    } else {
+      transferBytesLabel.stringValue = ""
+    }
+  }
+
+  func hideTransferProgress() {
+    transferProgressSessionID &+= 1
+    transferCancelling = false
+    transferProgressBar.stopAnimation(nil)
+    transferProgressBar.isIndeterminate = true
+    transferProgressBar.doubleValue = 0
+    transferProgressBar.isHidden = true
+    transferProgressWidthConstraint?.isActive = false
+    transferDetailRow?.isHidden = true
+    transferFileLabel.stringValue = ""
+    transferBytesLabel.stringValue = ""
+    transferCancelButton.isHidden = true
+    transferCancelButton.isEnabled = true
+  }
+
+  @objc func cancelCurrentOperation(_ sender: Any?) {
+    guard busy, !transferCancelling else { return }
+    transferCancelling = true
+    transferCancelButton.isEnabled = false
+    status(L("キャンセル中…"))
+    operationTask?.cancel()
+  }
+
   func runOperation(_ label: String, work: @escaping @Sendable () async throws -> [URL]) {
     guard !busy else {
       NSSound.beep()
@@ -469,8 +650,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       pendingCompletionStatus = nil
       do {
         revealed = try await work()
+        hideTransferProgress()
         status(pendingCompletionStatus ?? (L("完了: ") + label))
-      } catch is CancellationError { status(L("操作をキャンセルしました")) } catch {
+      } catch is CancellationError {
+        hideTransferProgress()
+        status(L("操作をキャンセルしました"))
+      } catch {
+        hideTransferProgress()
         status(L("中断: ") + errorText(error))
         showError(error)
       }
@@ -526,7 +712,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     return base
   }
   @objc func newFolder(_ sender: Any?) {
-    guard !busy, !activePane.isVirtualLocation else { return }
+    guard !busy, !activePane.isVirtualLocation, !activePane.isIPhoneLocation else { return }
     let existing = Set(activePane.allEntries.map(\.name))
     let suggested = Self.nextAvailableFolderName(base: L("新しいフォルダ"), existingNames: existing)
     guard let name = prompt(L("新規フォルダ"), value: suggested) else { return }
@@ -542,6 +728,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     }
   }
   func openGhostty(at folder: URL) {
+    guard !IPhoneBrowser.shared.isManaged(folder) else { return }
     guard let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.mitchellh.ghostty") else {
       showError(NSError(domain: "Cove.Ghostty", code: 1,
         userInfo: [NSLocalizedDescriptionKey: L("Ghosttyが見つかりません")]))
@@ -553,7 +740,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     }
   }
   @objc func renameSelected(_ sender: Any?) {
-    guard !busy, !activePane.isShowingTrash,
+    guard !busy, !activePane.isShowingTrash, !activePane.selectionIsOnIPhone,
       let selected = activePane.selection.first, activePane.selection.count == 1,
       !DirectoryService.isPathInTrash(selected.url),
       let name = prompt(
@@ -589,7 +776,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   }
   private func trashSelection(requiresConfirmation: Bool) {
     let urls = activePane.trashSelectionURLs
-    guard !busy, !urls.isEmpty, !activePane.isShowingTrash,
+    guard !busy, !urls.isEmpty, !activePane.isShowingTrash, !activePane.selectionIsOnIPhone,
           !urls.contains(where: { DirectoryService.isPathInTrash($0) }) else { return }
     trashURLs(urls, requiresConfirmation: requiresConfirmation)
   }
@@ -939,18 +1126,42 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   }
   @objc func duplicateSelected(_ sender: Any?) {
     let urls = activePane.topLevelSelection.map(\.url)
-    guard !urls.isEmpty, !busy, !activePane.isShowingTrash,
+    guard !urls.isEmpty, !busy, !activePane.isShowingTrash, !activePane.selectionIsOnIPhone,
           !urls.contains(where: { DirectoryService.isPathInTrash($0) }) else { return }
     let ops = operations
     let label = L("複製して検証中")
     let total = urls.count
+    let firstName = urls.first?.lastPathComponent
     runOperation(label) { [weak self] in
+      let sessionID = await MainActor.run {
+        self?.beginTransferProgress(kind: .duplicate, itemCount: total, firstFileName: firstName) ?? 0
+      }
+      var itemSizes: [Int64] = []
+      itemSizes.reserveCapacity(total)
+      for source in urls {
+        itemSizes.append((try? await ops.logicalBytes(of: source)) ?? 0)
+      }
+      let batchTotal = itemSizes.reduce(0, +)
+      var priorBytes: Int64 = 0
       var created: [URL] = []
       for (index, source) in urls.enumerated() {
-        if total > 1 {
-          await MainActor.run { self?.status("\(label) (\(index + 1)/\(total))") }
+        let itemSize = itemSizes[index]
+        let prior = priorBytes
+        let dupURL = try await ops.duplicate(source) { [weak self] progress in
+          Task { @MainActor in
+            self?.updateTransferProgress(
+              sessionID: sessionID,
+              kind: .duplicate,
+              itemIndex: index,
+              itemCount: total,
+              priorBytes: prior,
+              itemBytes: itemSize,
+              batchTotalBytes: batchTotal,
+              progress: progress)
+          }
         }
-        created.append(try await ops.duplicate(source))
+        priorBytes += itemSize
+        created.append(dupURL)
       }
       return created
     }
@@ -968,14 +1179,14 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     status(L("絶対パスをコピーしました"))
   }
   @objc func pasteFiles(_ sender: Any?) {
-    guard !busy, !activePane.isVirtualLocation,
+    guard !busy, !activePane.isVirtualLocation, !activePane.isIPhoneLocation,
       let urls = NSPasteboard.general.readObjects(
         forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty
     else { return }
     transfer(urls, to: activePane.url, moving: false)
   }
   @objc func pasteAndMove(_ sender: Any?) {
-    guard !busy, !activePane.isVirtualLocation,
+    guard !busy, !activePane.isVirtualLocation, !activePane.isIPhoneLocation,
       let urls = NSPasteboard.general.readObjects(
         forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty
     else { return }
@@ -986,11 +1197,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     transfer(urls, to: activePane.url, moving: true)
   }
   @objc func copyToOther(_ sender: Any?) {
-    guard let target = otherPane, !target.isVirtualLocation else { return }
+    guard let target = otherPane, !target.isVirtualLocation, !target.isIPhoneLocation else { return }
     transfer(activePane.topLevelSelection.map(\.url), to: target.url, moving: false)
   }
   @objc func moveToOther(_ sender: Any?) {
-    guard let target = otherPane, !target.isVirtualLocation, !activePane.isShowingTrash else { return }
+    guard let target = otherPane, !target.isVirtualLocation, !target.isIPhoneLocation,
+          !activePane.isShowingTrash, !activePane.selectionIsOnIPhone else { return }
     let urls = activePane.selection.map(\.url)
     guard !urls.contains(where: { DirectoryService.isPathInTrash($0) }) else { return }
     transfer(urls, to: target.url, moving: true)
@@ -1006,22 +1218,47 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     }
     let ops = operations
     let label = moving ? L("移動と検証中") : L("コピーと検証中")
+    let kind: TransferProgressKind = moving ? .move : .copy
     let total = sources.count
+    let firstName = sources.first?.lastPathComponent
     runOperation(label) { [weak self] in
+      let sessionID = await MainActor.run {
+        self?.beginTransferProgress(kind: kind, itemCount: total, firstFileName: firstName) ?? 0
+      }
+      var itemSizes: [Int64] = []
+      itemSizes.reserveCapacity(total)
+      for source in sources {
+        itemSizes.append((try? await ops.logicalBytes(of: source)) ?? 0)
+      }
+      let batchTotal = itemSizes.reduce(0, +)
+      var priorBytes: Int64 = 0
       var created: [URL] = []
       for (index, source) in sources.enumerated() {
-        if total > 1 {
-          await MainActor.run { self?.status("\(label) (\(index + 1)/\(total))") }
-        }
+        let itemSize = itemSizes[index]
+        let prior = priorBytes
         let target = destination.appendingPathComponent(source.lastPathComponent)
+        let reportProgress: @Sendable (FileTransferProgress) -> Void = { [weak self] progress in
+          Task { @MainActor in
+            self?.updateTransferProgress(
+              sessionID: sessionID,
+              kind: kind,
+              itemIndex: index,
+              itemCount: total,
+              priorBytes: prior,
+              itemBytes: itemSize,
+              batchTotalBytes: batchTotal,
+              progress: progress)
+          }
+        }
         if moving {
-          try await ops.moveFile(source, to: target)
+          try await ops.moveFile(source, to: target, progress: reportProgress)
           await MainActor.run {
             TagStore.shared.migratePath(from: source.path, to: target.path, includeDescendants: false)
           }
         } else {
-          try await ops.copy(source, to: target)
+          try await ops.copy(source, to: target, progress: reportProgress)
         }
+        priorBytes += itemSize
         created.append(target)
       }
       return created
@@ -1403,7 +1640,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     return lines.joined(separator: "\n")
   }
   @objc func showStatistics(_ sender: Any?) {
-    guard !activePane.isVirtualLocation, !isOnEjectingVolume(activePane.url) else { return }
+    guard !activePane.isVirtualLocation, !activePane.isIPhoneLocation,
+          !isOnEjectingVolume(activePane.url) else { return }
     statisticsTask?.cancel()
     statisticsRevision += 1
     let rev = statisticsRevision
@@ -1590,12 +1828,40 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       updateToolbar()
       return
     }
-    previewURLs = activePane.selection.map(\.url)
+    let urls = activePane.selection.map(\.url)
+    guard !urls.isEmpty else { return }
+    if urls.contains(where: { IPhoneBrowser.shared.isManaged($0) }) {
+      Task { @MainActor [weak self] in
+        guard let self else { return }
+        do {
+          try await self.materializeIPhoneFiles(urls)
+          self.presentQuickLook(urls)
+        } catch {
+          self.showError(error)
+        }
+      }
+      return
+    }
+    presentQuickLook(urls)
+  }
+  private func presentQuickLook(_ urls: [URL]) {
+    previewURLs = urls
     guard !previewURLs.isEmpty, let panel = QLPreviewPanel.shared() else { return }
     panel.updateController()
     panel.makeKeyAndOrderFront(nil)
     panel.reloadData()
     updateToolbar()
+  }
+  func materializeIPhoneFiles(_ urls: [URL]) async throws {
+    let managed = urls.filter { IPhoneBrowser.shared.isManaged($0) }
+    guard !managed.isEmpty else { return }
+    status(L("iPhoneから読み込み中…"))
+    try await Task.detached(priority: .userInitiated) {
+      for url in managed {
+        try Task.checkCancellation()
+        try IPhoneBrowser.shared.materialize(url)
+      }
+    }.value
   }
   override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool { true }
   nonisolated override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {
@@ -1668,7 +1934,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       return mainWindowKey && !activePane.isVirtualLocation
     }
     if a == #selector(showCardIngest(_:)) { return mainWindowKey && !busy }
-    if a == #selector(newFolder(_:)) { return mainWindowKey && !busy && !activePane.isVirtualLocation }
+    if a == #selector(newFolder(_:)) {
+      return mainWindowKey && !busy && !activePane.isVirtualLocation && !activePane.isIPhoneLocation
+    }
     if a == #selector(newTag(_:)) { return mainWindowKey }
     if a == #selector(setTagFilterFromMenu(_:)) {
       guard let raw = item.representedObject as? String,
@@ -1684,7 +1952,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     }
     if a == #selector(restoreSelectedToOtherPane(_:)) {
       return mainWindowKey && !busy && activePane.isShowingTrash
-        && dualPane && otherPane?.isVirtualLocation == false && !activePane.selection.isEmpty
+        && dualPane && otherPane?.isVirtualLocation == false && otherPane?.isIPhoneLocation == false
+        && !activePane.selection.isEmpty
     }
     if a == #selector(restoreSelectedToFolder(_:)) {
       return mainWindowKey && !busy && activePane.isShowingTrash && !activePane.selection.isEmpty
@@ -1699,20 +1968,25 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
       item.title = L("ボリュームを取り出す")
       return false
     }
-    if a == #selector(showStatistics(_:)) { return mainWindowKey && !activePane.isVirtualLocation }
+    if a == #selector(showStatistics(_:)) {
+      return mainWindowKey && !activePane.isVirtualLocation && !activePane.isIPhoneLocation
+    }
     if a == #selector(undo(_:)) || a == #selector(undoOperation(_:)) { return mainWindowKey && !busy && canUndo }
     if a == #selector(pasteFiles(_:)) || a == #selector(pasteAndMove(_:)) {
-      return mainWindowKey && !busy && !activePane.isVirtualLocation && hasPasteboardFileURLs
+      return mainWindowKey && !busy && !activePane.isVirtualLocation && !activePane.isIPhoneLocation
+        && hasPasteboardFileURLs
     }
     if a == #selector(trashSelectedImmediately(_:)) {
       let selection = activePane.selection
-      return mainWindowKey && !busy && !activePane.isShowingTrash && !selection.isEmpty
+      return mainWindowKey && !busy && !activePane.isShowingTrash && !activePane.selectionIsOnIPhone
+        && !selection.isEmpty
         && !selection.contains(where: { DirectoryService.isPathInTrash($0.url) })
         && window?.firstResponder === activePane.fileView
     }
     if a == #selector(trashSelected(_:)) {
       let selection = activePane.selection
-      return mainWindowKey && !busy && !activePane.isShowingTrash && !selection.isEmpty
+      return mainWindowKey && !busy && !activePane.isShowingTrash && !activePane.selectionIsOnIPhone
+        && !selection.isEmpty
         && !selection.contains(where: { DirectoryService.isPathInTrash($0.url) })
     }
     if a == #selector(copyPaths(_:)) {
@@ -1781,19 +2055,23 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
           : L("ペイン%@へ移動…", String(otherPane.number))
       }
       if a == #selector(moveToOther(_:)),
-         activePane.isShowingTrash || activePane.selection.contains(where: { DirectoryService.isPathInTrash($0.url) })
+         activePane.isShowingTrash || activePane.selectionIsOnIPhone
+         || activePane.selection.contains(where: { DirectoryService.isPathInTrash($0.url) })
       {
         return false
       }
-      return mainWindowKey && dualPane && otherPane?.isVirtualLocation == false && !activePane.selection.isEmpty
+      return mainWindowKey && dualPane && otherPane?.isVirtualLocation == false
+        && otherPane?.isIPhoneLocation == false && !activePane.selection.isEmpty
     }
     if a == #selector(renameSelected(_:)) {
-      return mainWindowKey && !activePane.isShowingTrash && activePane.selection.count == 1
+      return mainWindowKey && !activePane.isShowingTrash && !activePane.selectionIsOnIPhone
+        && activePane.selection.count == 1
         && !DirectoryService.isPathInTrash(activePane.selection[0].url)
     }
     if a == #selector(duplicateSelected(_:)) {
       let selection = activePane.selection
-      return mainWindowKey && !activePane.isShowingTrash && !selection.isEmpty
+      return mainWindowKey && !activePane.isShowingTrash && !activePane.selectionIsOnIPhone
+        && !selection.isEmpty
         && !selection.contains(where: { DirectoryService.isPathInTrash($0.url) })
     }
     if a == #selector(openSelectedWithApp(_:)) {
@@ -1826,10 +2104,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     let enabled: Bool
     switch id {
     case "ingest": enabled = !busy && window?.attachedSheet == nil
-    case "folder": enabled = !busy && !activePane.isVirtualLocation
+    case "folder": enabled = !busy && !activePane.isVirtualLocation && !activePane.isIPhoneLocation
     case "favorite": enabled = !activePane.isVirtualLocation
     case "panes", "rows": enabled = !busy
-    case "transfer": enabled = !busy && dualPane && otherPane?.isVirtualLocation == false && !activePane.selection.isEmpty
+    case "transfer":
+      enabled = !busy && dualPane && otherPane?.isVirtualLocation == false
+        && otherPane?.isIPhoneLocation == false && !activePane.selection.isEmpty
     case "share": enabled = !shareableSelectionURLs.isEmpty
     case "preview": enabled = !activePane.selection.isEmpty || panelOpen
     default: enabled = true

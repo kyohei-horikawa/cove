@@ -16,6 +16,25 @@ public struct FileEntry: Identifiable, Hashable, Codable, Sendable {
   public init(url: URL) throws {
     try self.init(url: url, displayURL: url)
   }
+  /// Listing entry that does not exist on the local disk yet (iPhone projection).
+  public init(
+    listedAt url: URL,
+    isDirectory: Bool,
+    isSymbolicLink: Bool = false,
+    size: Int64 = 0,
+    modified: Date? = nil,
+    created: Date? = nil
+  ) {
+    let normalized = URL(fileURLWithPath: url.standardizedFileURL.path)
+    self.url = normalized
+    name = normalized.lastPathComponent.isEmpty ? "/" : normalized.lastPathComponent
+    fileExtension = normalized.pathExtension.lowercased()
+    self.isSymbolicLink = isSymbolicLink
+    self.isDirectory = isDirectory && !isSymbolicLink
+    self.size = (self.isDirectory || self.isSymbolicLink) ? 0 : size
+    self.modified = modified
+    self.created = created
+  }
   init(url: URL, displayURL: URL) throws {
     let v = try url.resourceValues(forKeys: [
       .isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey,

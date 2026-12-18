@@ -314,6 +314,23 @@ extension BrowserWindowController {
     guard !entries.isEmpty else { return }
     let prefs = StateStore.shared.openWithPreferences
     let plan = prefs.planOpen(for: entries) { OpenWithHelper.appExists(at: $0) }
+    let urls = plan.batches.flatMap(\.urls)
+    if urls.contains(where: { IPhoneBrowser.shared.isManaged($0) }) {
+      Task { @MainActor [weak self] in
+        guard let self else { return }
+        do {
+          try await self.materializeIPhoneFiles(urls)
+          self.presentOpenPlan(plan)
+        } catch {
+          self.showError(error)
+        }
+      }
+      return
+    }
+    presentOpenPlan(plan)
+  }
+
+  private func presentOpenPlan(_ plan: (batches: [OpenWithPreferences.OpenBatch], missingApps: [String])) {
     if let firstMissing = plan.missingApps.first {
       status(L("固定アプリ「%@」が見つからないため、macOSの既定アプリで開きました",
         OpenWithHelper.appDisplayName(at: firstMissing)))
@@ -339,7 +356,20 @@ extension BrowserWindowController {
     guard let appPath = sender.representedObject as? String else { return }
     let urls = activePane.selection.map(\.url)
     guard !urls.isEmpty else { return }
-    openURLs(urls, withApplicationAt: URL(fileURLWithPath: appPath))
+    let app = URL(fileURLWithPath: appPath)
+    if urls.contains(where: { IPhoneBrowser.shared.isManaged($0) }) {
+      Task { @MainActor [weak self] in
+        guard let self else { return }
+        do {
+          try await self.materializeIPhoneFiles(urls)
+          self.openURLs(urls, withApplicationAt: app)
+        } catch {
+          self.showError(error)
+        }
+      }
+      return
+    }
+    openURLs(urls, withApplicationAt: app)
   }
 
   @objc func openWith(_ sender: Any?) {

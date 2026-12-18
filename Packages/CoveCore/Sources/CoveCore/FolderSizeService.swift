@@ -171,6 +171,7 @@ public actor FolderSizeService {
     guard folder.isFileURL else {
       throw CoveError.unsupported("ローカルフォルダのみサイズを計算できます。")
     }
+    if IPhoneBrowser.shared.isManaged(folder) { return nil }
     let normalizedPath = Self.normalizedPath(for: folder)
     if skipVolumeRoots {
       if normalizedPath == "/" { return nil }

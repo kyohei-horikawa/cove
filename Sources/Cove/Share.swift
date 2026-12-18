@@ -375,7 +375,21 @@ extension BrowserWindowController {
       NSSound.beep()
       return
     }
-    _ = shareCoordinator.presentPicker(for: urls, relativeTo: anchor.rect, of: anchor.view, preferredEdge: .minY)
+    let rect = anchor.rect
+    let view = anchor.view
+    if urls.contains(where: { IPhoneBrowser.shared.isManaged($0) }) {
+      Task { @MainActor [weak self] in
+        guard let self else { return }
+        do {
+          try await self.materializeIPhoneFiles(urls)
+          _ = self.shareCoordinator.presentPicker(for: urls, relativeTo: rect, of: view, preferredEdge: .minY)
+        } catch {
+          self.showError(error)
+        }
+      }
+      return
+    }
+    _ = shareCoordinator.presentPicker(for: urls, relativeTo: rect, of: view, preferredEdge: .minY)
   }
 
   @objc func shareSelectedViaAirDrop(_ sender: Any?) {
@@ -384,11 +398,38 @@ extension BrowserWindowController {
       NSSound.beep()
       return
     }
+    if urls.contains(where: { IPhoneBrowser.shared.isManaged($0) }) {
+      Task { @MainActor [weak self] in
+        guard let self else { return }
+        do {
+          try await self.materializeIPhoneFiles(urls)
+          _ = self.shareCoordinator.performAirDrop(for: urls)
+        } catch {
+          self.showError(error)
+        }
+      }
+      return
+    }
     _ = shareCoordinator.performAirDrop(for: urls)
   }
 
   @objc func performSharingServiceFromMenu(_ sender: NSMenuItem) {
     guard let payload = sender.representedObject as? ShareMenuActionPayload else { return }
-    _ = shareCoordinator.perform(service: payload.service, with: payload.urls)
+    let urls = payload.urls
+    let service = payload.service
+    guard !urls.isEmpty else { return }
+    if urls.contains(where: { IPhoneBrowser.shared.isManaged($0) }) {
+      Task { @MainActor [weak self] in
+        guard let self else { return }
+        do {
+          try await self.materializeIPhoneFiles(urls)
+          _ = self.shareCoordinator.perform(service: service, with: urls)
+        } catch {
+          self.showError(error)
+        }
+      }
+      return
+    }
+    _ = shareCoordinator.perform(service: service, with: urls)
   }
 }

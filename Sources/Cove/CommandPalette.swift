@@ -290,14 +290,16 @@ extension BrowserWindowController {
             NSApp.sendAction(selector, to: self, from: item)
           }))
       }
-      if !activePane.isVirtualLocation {
+      if !activePane.isVirtualLocation && !activePane.isIPhoneLocation {
         entries.append(PaletteEntry(
           title: L("現在のフォルダをGhosttyで開く"), detail: L("操作 ・ ") + activePane.url.lastPathComponent,
           symbol: "terminal", keywords: "ghostty terminal shell 端末",
           run: { [weak self] in
-            guard let self, !self.activePane.isVirtualLocation else { return }
+            guard let self, !self.activePane.isVirtualLocation, !self.activePane.isIPhoneLocation else { return }
             self.openGhostty(at: self.activePane.url)
           }))
+      }
+      if !activePane.isVirtualLocation {
         entries.append(PaletteEntry(
           title: L("現在のフォルダパスをコピー"), detail: L("操作 ・ ") + activePane.url.path,
           symbol: "doc.on.doc", keywords: "copy folder path directory",

@@ -71,7 +71,9 @@ enum BreadcrumbTrail {
 
   var displayName: String {
     switch target {
-    case .folder(let u): return u.lastPathComponent.isEmpty ? "/" : u.lastPathComponent
+    case .folder(let u):
+      if let title = IPhoneBrowser.shared.displayTitle(for: u) { return title }
+      return u.lastPathComponent.isEmpty ? "/" : u.lastPathComponent
     case .tag(let id): return TagStore.shared.tag(id: id)?.name ?? L("タグ")
     case .trash: return L("ゴミ箱")
     }
@@ -189,12 +191,17 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   var isShowingTag: Bool { activeTagID != nil }
   var isShowingTrash: Bool { tabs[tabIndex].isTrash }
   var isVirtualLocation: Bool { isShowingTag || isShowingTrash }
+  var isIPhoneLocation: Bool { IPhoneBrowser.shared.isManaged(url) }
+  var selectionIsOnIPhone: Bool {
+    isIPhoneLocation || selection.contains { IPhoneBrowser.shared.isManaged($0.url) }
+  }
   var tabDisplayTitle: String { tabs[tabIndex].displayName }
   var canGoBack: Bool { tabs[tabIndex].index > 0 }
   var canGoForward: Bool { tabs[tabIndex].index + 1 < tabs[tabIndex].history.count }
   var canGoUp: Bool {
     switch target {
-    case .folder(let u): return u.standardizedFileURL.path != "/"
+    case .folder(let u):
+      return u.standardizedFileURL.path != "/" && !IPhoneBrowser.shared.isDeviceRoot(u)
     case .tag(let id): return TagStore.shared.tag(id: id)?.parentID != nil
     case .trash: return false
     }
@@ -1158,14 +1165,18 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     ensureFileViewFocusIfAllowed()
   }
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
-    if item.action == #selector(newFolderHere(_:)) { return owner?.busy == false && !isVirtualLocation }
+    if item.action == #selector(newFolderHere(_:)) {
+      return owner?.busy == false && !isVirtualLocation && !isIPhoneLocation
+    }
     if item.action == #selector(pasteHere(_:)) || item.action == #selector(pasteAndMoveHere(_:)) {
-      return owner?.busy == false && !isVirtualLocation && owner?.hasPasteboardFileURLs == true
+      return owner?.busy == false && !isVirtualLocation && !isIPhoneLocation && owner?.hasPasteboardFileURLs == true
     }
     if item.action == #selector(showStatisticsHere(_:))
       || item.action == #selector(openCurrentFolderInGhostty(_:))
-      || item.action == #selector(copyFolderPath)
     {
+      return !isVirtualLocation && !isIPhoneLocation
+    }
+    if item.action == #selector(copyFolderPath) {
       return !isVirtualLocation
     }
     if item.action == #selector(showInfoHere(_:)) {
@@ -1187,6 +1198,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     if item.action == #selector(restoreSelectedToOtherPaneHere(_:)) {
       let other = owner?.otherPane
       let ok = isShowingTrash && owner?.dualPane == true && other?.isVirtualLocation == false
+        && other?.isIPhoneLocation == false
       item.isHidden = !ok
       if let other { item.title = L("ペイン%@へ復元", String(other.number)) }
       return ok && owner?.busy == false && !selection.isEmpty
@@ -1196,6 +1208,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       return isShowingTrash && owner?.busy == false && !selection.isEmpty
     }
     if item.action == #selector(openSelectionInGhostty(_:)) {
+      if isIPhoneLocation { return false }
       if isVirtualLocation { return selection.count == 1 }
       return true
     }
@@ -1444,8 +1457,8 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     }
   }
   func updateActionButtons() {
-    newFolderButton?.isEnabled = owner?.busy == false && !isVirtualLocation
-    terminalButton?.isEnabled = !isVirtualLocation
+    newFolderButton?.isEnabled = owner?.busy == false && !isVirtualLocation && !isIPhoneLocation
+    terminalButton?.isEnabled = !isVirtualLocation && !isIPhoneLocation
     copyPathButton?.isEnabled = !isVirtualLocation
     trashBar.isHidden = !(isShowingTrash && !trashPermissionDenied)
     emptyTrashButton.isEnabled = owner?.busy == false && !allEntries.isEmpty
@@ -1966,6 +1979,25 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     }
     breadcrumbTagIDs = []
     let folder = BreadcrumbTrail.normalize(url)
+    if let iphoneItems = IPhoneBrowser.shared.pathItems(for: folder), !iphoneItems.isEmpty {
+      let current = folder.path
+      breadcrumb.url = nil
+      breadcrumb.pathItems = iphoneItems.enumerated().map { index, item in
+        let control = IPhonePathControlItem()
+        control.folderURL = item.url
+        control.title = item.title
+        let weight: NSFont.Weight = item.url.standardizedFileURL.path == current ? .semibold : .regular
+        let color: NSColor = item.url.standardizedFileURL.path == current ? .labelColor
+          : index < iphoneItems.count - 1 ? .secondaryLabelColor : .tertiaryLabelColor
+        control.attributedTitle = NSAttributedString(
+          string: item.title,
+          attributes: [.font: NSFont.systemFont(ofSize: 12, weight: weight), .foregroundColor: color])
+        return control
+      }
+      breadcrumb.toolTip = iphoneItems.map(\.title).joined(separator: " / ")
+        + "\n" + folder.path + L("\n⌘Lでパスを編集 ・ ⌥←／⌥→でパンくず移動")
+      return
+    }
     let trail = BreadcrumbTrail.normalize(tabs[tabIndex].breadcrumbTrail)
     breadcrumb.toolTip = folder.path + L("\n⌘Lでパスを編集 ・ ⌥←／⌥→でパンくず移動")
     guard breadcrumb.pathStyle == .standard else {
@@ -2180,6 +2212,21 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
       menu.addItem(item)
       return
     }
+    if isIPhoneLocation {
+      menu.removeAllItems()
+      let current = url.standardizedFileURL.path
+      for item in breadcrumb.pathItems {
+        let menuItem = NSMenuItem(
+          title: item.title,
+          action: #selector(breadcrumbIPhoneMenuSelected(_:)),
+          keyEquivalent: "")
+        menuItem.target = self
+        menuItem.representedObject = (item as? IPhonePathControlItem)?.folderURL
+        menuItem.state = (item as? IPhonePathControlItem)?.folderURL?.standardizedFileURL.path == current ? .on : .off
+        menu.addItem(menuItem)
+      }
+      return
+    }
     if case .tag(let tagID) = target {
       menu.removeAllItems()
       let chain = TagStore.shared.lineage(of: tagID)
@@ -2206,6 +2253,11 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     openTag(id)
     view.window?.makeFirstResponder(fileView)
   }
+  @objc private func breadcrumbIPhoneMenuSelected(_ sender: NSMenuItem) {
+    guard let folder = sender.representedObject as? URL else { return }
+    navigate(folder)
+    view.window?.makeFirstResponder(fileView)
+  }
   @objc func breadcrumbClicked() {
     guard let clicked = breadcrumb.clickedPathItem else { return }
     if isShowingTag {
@@ -2216,6 +2268,8 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
         breadcrumbTagIDs.indices.contains(index) {
         openTag(breadcrumbTagIDs[index])
       }
+    } else if let folder = (clicked as? IPhonePathControlItem)?.folderURL {
+      navigate(folder)
     } else if let clickedURL = clicked.url {
       navigate(clickedURL)
     }
@@ -2637,8 +2691,9 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     }
     monitorTask?.cancel()
     let monitor = monitor
+    let watchesFileSystem = !IPhoneBrowser.shared.isManaged(folder)
     let watchedChildFolders = watchedChildFolders
-    monitorTask = Task { [weak self] in
+    monitorTask = watchesFileSystem ? Task { [weak self] in
       do {
         try await monitor.watch(folder, expandedRelativePaths: { watchedChildFolders.withLock { $0 } }) { [weak self] in
           Task { @MainActor [weak self] in
@@ -2650,7 +2705,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
         guard !Task.isCancelled else { return }
         self?.owner?.status(L("監視: %@", errorText(error)))
       }
-    }
+    } : nil
     let invalidateTargets = invalidateFolderSizes
       ? ([folder] + allEntries.filter { $0.isDirectory && !$0.isSymbolicLink }.map(\.url) + Array(expandedFolders))
       : []
@@ -3287,6 +3342,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
   { rows.indices.contains(row) ? rows[row].url as NSURL : nil }
   func shouldAcceptDrop(_ urls: [URL], into target: URL) -> Bool {
     guard owner?.busy != true, !urls.isEmpty else { return false }
+    if IPhoneBrowser.shared.isManaged(target) { return false }
     if isShowingTag { return true }
     if isShowingTrash { return !urls.allSatisfy { DirectoryService.isPathInTrash($0) } }
     let destinationPath = target.standardizedFileURL.path
@@ -3521,6 +3577,10 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
 
 @MainActor private final class TagPathControlItem: NSPathControlItem {
   var tagID: UUID?
+}
+
+@MainActor private final class IPhonePathControlItem: NSPathControlItem {
+  var folderURL: URL?
 }
 
 @MainActor private final class NameTableCellView: NSTableCellView {

@@ -3,7 +3,17 @@ import Darwin
 import Foundation
 
 public enum FileIntegrity {
+  struct ManifestItem: Codable {
+    let path: String
+    let kind: String
+    let digest: String
+  }
+
   public static func sha256(at url: URL) throws -> String {
+    try sha256(at: url) { _ in }
+  }
+
+  static func sha256(at url: URL, onRead: (Int64) -> Void) throws -> String {
     let fd = url.withUnsafeFileSystemRepresentation { ptr -> Int32 in
       guard let ptr else { return -1 }
       return Darwin.open(ptr, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
@@ -38,6 +48,7 @@ public enum FileIntegrity {
       }
       if readCount > 0 {
         hash.update(data: Data(buffer.prefix(readCount)))
+        onRead(Int64(readCount))
       } else if readCount == 0 {
         break
       } else {
@@ -50,13 +61,20 @@ public enum FileIntegrity {
     }
     return hash.finalize().map { String(format: "%02x", $0) }.joined()
   }
-  private struct Item: Codable {
-    let path: String
-    let kind: String
-    let digest: String
+
+  static func digest(for items: [ManifestItem]) throws -> String {
+    let sorted = items.sorted { $0.path < $1.path }
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    return SHA256.hash(data: try encoder.encode(sorted)).map { String(format: "%02x", $0) }.joined()
   }
+
   public static func manifest(at root: URL) throws -> String {
-    var items: [Item] = []
+    try manifest(at: root) { _, _ in }
+  }
+
+  static func manifest(at root: URL, onRead: (Int64, String) -> Void) throws -> String {
+    var items: [ManifestItem] = []
     var pending: [(URL, String)] = [(URL(fileURLWithPath: root.standardizedFileURL.path), "")]
     while let (url, relative) = pending.popLast() {
       try Task.checkCancellation()
@@ -64,24 +82,59 @@ public enum FileIntegrity {
       let entry = try FileEntry(url: fresh)
       if entry.isSymbolicLink {
         items.append(
-          Item(
+          ManifestItem(
             path: relative, kind: "link",
             digest: try FileManager.default.destinationOfSymbolicLink(atPath: fresh.path)))
       } else if entry.isDirectory {
-        items.append(Item(path: relative, kind: "directory", digest: ""))
+        items.append(ManifestItem(path: relative, kind: "directory", digest: ""))
         for child in try FileManager.default.contentsOfDirectory(
           at: fresh, includingPropertiesForKeys: nil)
         {
           pending.append((URL(fileURLWithPath: child.path), relative + "/" + child.lastPathComponent))
         }
       } else {
-        items.append(Item(path: relative, kind: "file", digest: try sha256(at: fresh)))
+        let name = fresh.lastPathComponent
+        let fileDigest = try sha256(at: fresh) { bytes in
+          onRead(bytes, name)
+        }
+        items.append(ManifestItem(path: relative, kind: "file", digest: fileDigest))
       }
     }
-    items.sort { $0.path < $1.path }
-    let encoder = JSONEncoder()
-    encoder.outputFormatting = [.sortedKeys]
-    return SHA256.hash(data: try encoder.encode(items)).map { String(format: "%02x", $0) }.joined()
+    return try digest(for: items)
+  }
+}
+
+public enum FileTransferPhase: String, Sendable, Equatable {
+  case preparing
+  case copying
+  case verifying
+  case trashingSource
+}
+
+public struct FileTransferProgress: Sendable, Equatable {
+  public let phase: FileTransferPhase
+  public let completedBytes: Int64
+  public let totalBytes: Int64
+  /// Monotonic 0...1 progress across this item's transfer (nil while indeterminate).
+  public let fractionCompleted: Double?
+  /// Phase-local 0...1 progress for single-item display (nil while indeterminate).
+  public let phaseFraction: Double?
+  public let currentFileName: String?
+
+  public init(
+    phase: FileTransferPhase,
+    completedBytes: Int64 = 0,
+    totalBytes: Int64 = 0,
+    fractionCompleted: Double? = nil,
+    phaseFraction: Double? = nil,
+    currentFileName: String? = nil
+  ) {
+    self.phase = phase
+    self.completedBytes = completedBytes
+    self.totalBytes = totalBytes
+    self.fractionCompleted = fractionCompleted
+    self.phaseFraction = phaseFraction
+    self.currentFileName = currentFileName
   }
 }
 
@@ -127,8 +180,11 @@ public struct EmptyTrashOutcome: Sendable, Equatable {
 }
 
 public actor FileOperations: FileOperating {
+  typealias ExclusiveRenameImpl = @Sendable (UnsafePointer<CChar>, UnsafePointer<CChar>) -> Int32
   private let fm = FileManager.default
   private let journalURL: URL
+  private let iPhone: IPhoneBrowser
+  private let exclusiveRenameImpl: ExclusiveRenameImpl
   private enum Undo: Sendable {
     case folder(URL, String)
     case rename(URL, URL, String, Bool)
@@ -136,7 +192,23 @@ public actor FileOperations: FileOperating {
   }
   private var undoStack: [Undo] = []
   public var canUndo: Bool { !undoStack.isEmpty }
-  public init(journalURL: URL) { self.journalURL = journalURL }
+  public init(journalURL: URL, iPhone: IPhoneBrowser = .shared) {
+    self.journalURL = journalURL
+    self.iPhone = iPhone
+    self.exclusiveRenameImpl = Self.systemExclusiveRename
+  }
+  init(journalURL: URL, exclusiveRenameImpl: @escaping ExclusiveRenameImpl, iPhone: IPhoneBrowser = .shared) {
+    self.journalURL = journalURL
+    self.iPhone = iPhone
+    self.exclusiveRenameImpl = exclusiveRenameImpl
+  }
+  private static func systemExclusiveRename(
+    _ from: UnsafePointer<CChar>,
+    _ to: UnsafePointer<CChar>
+  ) -> Int32 {
+    let code = renamex_np(from, to, UInt32(RENAME_EXCL))
+    return code == 0 ? 0 : errno
+  }
   public static func validateName(_ name: String) throws {
     guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
       ![".", ".."].contains(name),
@@ -233,20 +305,44 @@ public actor FileOperations: FileOperating {
     }
   }
   /// Atomic non-overwriting publication, including dangling symlinks at destination.
-  private func exclusiveRename(_ source: URL, _ destination: URL) throws {
+  /// On volumes without `RENAME_EXCL` (such as ExFAT/FAT32), falls back to an `lstat` collision check
+  /// followed immediately by `rename(2)` while preserving non-overwriting behavior.
+  func exclusiveRename(_ source: URL, _ destination: URL) throws {
     let err: Int32 = source.withUnsafeFileSystemRepresentation { from in
       destination.withUnsafeFileSystemRepresentation { to in
         guard let from, let to else { return EINVAL }
-        let code = renamex_np(from, to, UInt32(RENAME_EXCL))
-        return code == 0 ? 0 : errno
+        return exclusiveRenameImpl(from, to)
       }
     }
     if err != 0 {
       if err == EEXIST { throw CoveError.collision(destination.path) }
       if err == ENOTSUP || err == EOPNOTSUPP {
-        throw CoveError.unsupported(
-          "保存先ボリュームは非上書きの原子的リネームに対応していません: \(destination.path)")
+        try nonAtomicExclusiveRenameFallback(source, destination)
+        return
       }
+      throw NSError(
+        domain: NSPOSIXErrorDomain, code: Int(err),
+        userInfo: [NSLocalizedDescriptionKey: String(cString: strerror(err))])
+    }
+  }
+  private func nonAtomicExclusiveRenameFallback(_ source: URL, _ destination: URL) throws {
+    let err: Int32 = source.withUnsafeFileSystemRepresentation { from in
+      destination.withUnsafeFileSystemRepresentation { to in
+        guard let from, let to else { return EINVAL }
+        var destStat = stat()
+        if lstat(to, &destStat) == 0 {
+          return EEXIST
+        }
+        let statErr = errno
+        if statErr != ENOENT {
+          return statErr
+        }
+        let code = Darwin.rename(from, to)
+        return code == 0 ? 0 : errno
+      }
+    }
+    if err != 0 {
+      if err == EEXIST { throw CoveError.collision(destination.path) }
       throw NSError(
         domain: NSPOSIXErrorDomain, code: Int(err),
         userInfo: [NSLocalizedDescriptionKey: String(cString: strerror(err))])
@@ -274,6 +370,7 @@ public actor FileOperations: FileOperating {
     try? fm.removeItem(at: container)
   }
   public func createFolder(at url: URL) throws {
+    try iPhone.denyWrite(url)
     try Self.validateName(url.lastPathComponent)
     try ensureFree(url)
     try log("begin:create-folder", url)
@@ -282,6 +379,7 @@ public actor FileOperations: FileOperating {
     logBestEffort("done:create-folder", url)
   }
   public func rename(_ source: URL, to name: String) throws -> URL {
+    try iPhone.denyWrite(source)
     try Self.validateName(name)
     let normalizedSource = URL(fileURLWithPath: source.standardizedFileURL.path)
     let target = normalizedSource.deletingLastPathComponent().appendingPathComponent(name)
@@ -301,7 +399,14 @@ public actor FileOperations: FileOperating {
     return target
   }
   public func duplicate(_ source: URL) throws -> URL {
+    try duplicate(source, progress: nil)
+  }
+  public func duplicate(
+    _ source: URL,
+    progress: (@Sendable (FileTransferProgress) -> Void)?
+  ) throws -> URL {
     try Task.checkCancellation()
+    try iPhone.denyWrite(source)
     let freshSource = URL(fileURLWithPath: source.standardizedFileURL.path)
     let entry = try FileEntry(url: freshSource)
     let parent = freshSource.deletingLastPathComponent()
@@ -312,7 +417,7 @@ public actor FileOperations: FileOperating {
       let destination = parent.appendingPathComponent(candidateName)
       if exists(destination) { continue }
       do {
-        try copy(source, to: destination)
+        try copy(source, to: destination, progress: progress)
         return destination
       } catch CoveError.collision {
         continue
@@ -320,11 +425,183 @@ public actor FileOperations: FileOperating {
     }
     throw CoveError.collision(parent.appendingPathComponent(entry.name + " copy").path)
   }
+  /// Computes logical regular-file byte total without following symlinks.
+  public func logicalBytes(of source: URL) throws -> Int64 {
+    var total: Int64 = 0
+    var pending: [URL] = [URL(fileURLWithPath: source.standardizedFileURL.path)]
+    while let url = pending.popLast() {
+      try Task.checkCancellation()
+      let fresh = URL(fileURLWithPath: url.path)
+      let entry = try FileEntry(url: fresh)
+      if entry.isSymbolicLink {
+        continue
+      } else if entry.isDirectory {
+        for child in try fm.contentsOfDirectory(at: fresh, includingPropertiesForKeys: nil) {
+          pending.append(URL(fileURLWithPath: child.path))
+        }
+      } else {
+        total += max(0, entry.size)
+      }
+    }
+    return total
+  }
+  private func streamCopyRegularFile(
+    from source: URL,
+    to destination: URL,
+    onBytes: (Int64) -> Void
+  ) throws -> String {
+    let srcFD = source.withUnsafeFileSystemRepresentation { ptr -> Int32 in
+      guard let ptr else { return -1 }
+      return Darwin.open(ptr, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+    }
+    if srcFD < 0 {
+      let err = errno
+      if err == ELOOP {
+        throw CoveError.unsupported("SHA-256の対象は通常ファイルのみです。")
+      }
+      throw NSError(
+        domain: NSPOSIXErrorDomain, code: Int(err),
+        userInfo: [NSLocalizedDescriptionKey: String(cString: strerror(err))])
+    }
+    defer { Darwin.close(srcFD) }
+    var st = stat()
+    guard fstat(srcFD, &st) == 0 else {
+      let err = errno
+      throw NSError(
+        domain: NSPOSIXErrorDomain, code: Int(err),
+        userInfo: [NSLocalizedDescriptionKey: String(cString: strerror(err))])
+    }
+    guard (st.st_mode & S_IFMT) == S_IFREG else {
+      throw CoveError.unsupported("SHA-256の対象は通常ファイルのみです。")
+    }
+
+    let dstFD = destination.withUnsafeFileSystemRepresentation { ptr -> Int32 in
+      guard let ptr else { return -1 }
+      return Darwin.open(ptr, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+    }
+    if dstFD < 0 {
+      let err = errno
+      if err == EEXIST { throw CoveError.collision(destination.path) }
+      throw NSError(
+        domain: NSPOSIXErrorDomain, code: Int(err),
+        userInfo: [NSLocalizedDescriptionKey: String(cString: strerror(err))])
+    }
+    defer { Darwin.close(dstFD) }
+
+    var hash = SHA256()
+    var buffer = [UInt8](repeating: 0, count: 1_048_576)
+    while true {
+      try Task.checkCancellation()
+      let readCount = buffer.withUnsafeMutableBytes { raw -> Int in
+        guard let base = raw.baseAddress else { return 0 }
+        return Darwin.read(srcFD, base, raw.count)
+      }
+      if readCount > 0 {
+        hash.update(data: Data(buffer.prefix(readCount)))
+        try buffer.withUnsafeBytes { raw in
+          guard let base = raw.baseAddress else { return }
+          var written = 0
+          while written < readCount {
+            try Task.checkCancellation()
+            let rc = Darwin.write(dstFD, base.advanced(by: written), readCount - written)
+            if rc > 0 {
+              written += rc
+            } else {
+              let err = errno
+              if err == EINTR { continue }
+              throw NSError(
+                domain: NSPOSIXErrorDomain, code: Int(err),
+                userInfo: [NSLocalizedDescriptionKey: String(cString: strerror(err))])
+            }
+          }
+        }
+        onBytes(Int64(readCount))
+      } else if readCount == 0 {
+        break
+      } else {
+        let err = errno
+        if err == EINTR { continue }
+        throw NSError(
+          domain: NSPOSIXErrorDomain, code: Int(err),
+          userInfo: [NSLocalizedDescriptionKey: String(cString: strerror(err))])
+      }
+    }
+
+    if fcopyfile(srcFD, dstFD, nil, copyfile_flags_t(COPYFILE_STAT | COPYFILE_XATTR)) != 0 {
+      let metaErr = errno
+      if metaErr == ENOTSUP || metaErr == EOPNOTSUPP || metaErr == EPERM || metaErr == EINVAL {
+        _ = fcopyfile(srcFD, dstFD, nil, copyfile_flags_t(COPYFILE_STAT))
+      }
+    }
+    _ = fsync(dstFD)
+    return hash.finalize().map { String(format: "%02x", $0) }.joined()
+  }
+  private func streamCopyTree(
+    from source: URL,
+    to staging: URL,
+    onBytes: (Int64, String) -> Void
+  ) throws -> String {
+    var items: [FileIntegrity.ManifestItem] = []
+    var copiedDirectories: [(URL, URL)] = []
+    var pending: [(URL, URL, String)] = [(URL(fileURLWithPath: source.standardizedFileURL.path), staging, "")]
+    while let (src, dst, relative) = pending.popLast() {
+      try Task.checkCancellation()
+      let freshSrc = URL(fileURLWithPath: src.path)
+      let entry = try FileEntry(url: freshSrc)
+      if entry.isSymbolicLink {
+        let linkTarget = try fm.destinationOfSymbolicLink(atPath: freshSrc.path)
+        try fm.createSymbolicLink(atPath: dst.path, withDestinationPath: linkTarget)
+        items.append(FileIntegrity.ManifestItem(path: relative, kind: "link", digest: linkTarget))
+      } else if entry.isDirectory {
+        try fm.createDirectory(
+          at: dst, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        copiedDirectories.append((freshSrc, dst))
+        items.append(FileIntegrity.ManifestItem(path: relative, kind: "directory", digest: ""))
+        for child in try fm.contentsOfDirectory(at: freshSrc, includingPropertiesForKeys: nil) {
+          let childName = child.lastPathComponent
+          pending.append((
+            URL(fileURLWithPath: child.path),
+            dst.appendingPathComponent(childName),
+            relative + "/" + childName
+          ))
+        }
+      } else {
+        let fileName = freshSrc.lastPathComponent
+        let fileDigest = try streamCopyRegularFile(from: freshSrc, to: dst) { bytes in
+          onBytes(bytes, fileName)
+        }
+        items.append(FileIntegrity.ManifestItem(path: relative, kind: "file", digest: fileDigest))
+      }
+    }
+    // Restore directory metadata bottom-up so read-only parents stay writable while populating children.
+    for (srcDir, dstDir) in copiedDirectories.reversed() {
+      srcDir.withUnsafeFileSystemRepresentation { s in
+        dstDir.withUnsafeFileSystemRepresentation { d in
+          guard let s, let d else { return }
+          _ = copyfile(s, d, nil, copyfile_flags_t(COPYFILE_STAT))
+        }
+      }
+    }
+    return try FileIntegrity.digest(for: items)
+  }
   public func copy(_ source: URL, to destination: URL) throws {
+    try copy(source, to: destination, progress: nil)
+  }
+  public func copy(
+    _ source: URL,
+    to destination: URL,
+    progress: (@Sendable (FileTransferProgress) -> Void)?
+  ) throws {
     try Task.checkCancellation()
+    try iPhone.denyWrite(destination)
     try Self.validateName(destination.lastPathComponent)
     try ensureFree(destination)
-    let sourceEntry = try FileEntry(url: URL(fileURLWithPath: source.standardizedFileURL.path))
+    let normalizedSource = URL(fileURLWithPath: source.standardizedFileURL.path)
+    if iPhone.isManaged(normalizedSource) {
+      progress?(FileTransferProgress(phase: .preparing, currentFileName: normalizedSource.lastPathComponent))
+      try iPhone.materialize(normalizedSource)
+    }
+    let sourceEntry = try FileEntry(url: normalizedSource)
     if sourceEntry.isDirectory && !sourceEntry.isSymbolicLink {
       let sourcePath = source.resolvingSymlinksInPath().standardizedFileURL.path
       let parent = destination.deletingLastPathComponent().resolvingSymlinksInPath()
@@ -333,6 +610,9 @@ public actor FileOperations: FileOperating {
         throw CoveError.unsupported("フォルダを自身の内側へコピーできません。")
       }
     }
+    let rootName = normalizedSource.lastPathComponent
+    progress?(FileTransferProgress(phase: .preparing, currentFileName: rootName))
+    let totalBytes = try logicalBytes(of: normalizedSource)
     try log("begin:copy", source, destination)
     let container = destination.deletingLastPathComponent().appendingPathComponent(
       ".cove-stage-" + UUID().uuidString)
@@ -341,33 +621,139 @@ public actor FileOperations: FileOperating {
     let staging = container.appendingPathComponent("payload")
     // Only this operation's successfully created private staging tree is removed.
     defer { removeStagingTree(container) }
-    let before = try FileIntegrity.manifest(at: source)
-    try fm.copyItem(at: source, to: staging)
-    let copied = try FileIntegrity.manifest(at: staging)
-    guard before == copied, try FileIntegrity.manifest(at: source) == before else {
+
+    var lastEmitTime: CFAbsoluteTime = 0
+    func emitThrottled(_ value: FileTransferProgress, force: Bool = false) {
+      guard let progress else { return }
+      let now = CFAbsoluteTimeGetCurrent()
+      if force || now - lastEmitTime >= 0.06 {
+        lastEmitTime = now
+        progress(value)
+      }
+    }
+
+    emitThrottled(
+      FileTransferProgress(
+        phase: .copying,
+        completedBytes: 0,
+        totalBytes: totalBytes,
+        fractionCompleted: 0,
+        phaseFraction: 0,
+        currentFileName: rootName),
+      force: true)
+
+    var copiedBytes: Int64 = 0
+    let before = try streamCopyTree(from: normalizedSource, to: staging) { delta, name in
+      copiedBytes += delta
+      let phaseFrac = totalBytes > 0 ? min(1.0, Double(copiedBytes) / Double(totalBytes)) : 1.0
+      emitThrottled(
+        FileTransferProgress(
+          phase: .copying,
+          completedBytes: min(copiedBytes, totalBytes),
+          totalBytes: totalBytes,
+          fractionCompleted: 0.5 * phaseFrac,
+          phaseFraction: phaseFrac,
+          currentFileName: name))
+    }
+    emitThrottled(
+      FileTransferProgress(
+        phase: .copying,
+        completedBytes: totalBytes,
+        totalBytes: totalBytes,
+        fractionCompleted: 0.5,
+        phaseFraction: 1.0,
+        currentFileName: rootName),
+      force: true)
+
+    emitThrottled(
+      FileTransferProgress(
+        phase: .verifying,
+        completedBytes: 0,
+        totalBytes: totalBytes,
+        fractionCompleted: 0.5,
+        phaseFraction: 0,
+        currentFileName: rootName),
+      force: true)
+
+    let verifyTotalBytes = totalBytes * 2
+    var verifiedReadBytes: Int64 = 0
+    let copied = try FileIntegrity.manifest(at: staging) { delta, name in
+      verifiedReadBytes += delta
+      let phaseFrac = verifyTotalBytes > 0
+        ? min(1.0, Double(verifiedReadBytes) / Double(verifyTotalBytes)) : 1.0
+      let displayBytes = min(totalBytes, verifiedReadBytes / 2)
+      emitThrottled(
+        FileTransferProgress(
+          phase: .verifying,
+          completedBytes: displayBytes,
+          totalBytes: totalBytes,
+          fractionCompleted: 0.5 + 0.5 * phaseFrac,
+          phaseFraction: phaseFrac,
+          currentFileName: name))
+    }
+    let recheckedSource = try FileIntegrity.manifest(at: normalizedSource) { delta, name in
+      verifiedReadBytes += delta
+      let phaseFrac = verifyTotalBytes > 0
+        ? min(1.0, Double(verifiedReadBytes) / Double(verifyTotalBytes)) : 1.0
+      let displayBytes = min(totalBytes, verifiedReadBytes / 2)
+      emitThrottled(
+        FileTransferProgress(
+          phase: .verifying,
+          completedBytes: displayBytes,
+          totalBytes: totalBytes,
+          fractionCompleted: 0.5 + 0.5 * phaseFrac,
+          phaseFraction: phaseFrac,
+          currentFileName: name))
+    }
+    guard before == copied, recheckedSource == before else {
       throw CoveError.verificationFailed
     }
+    emitThrottled(
+      FileTransferProgress(
+        phase: .verifying,
+        completedBytes: totalBytes,
+        totalBytes: totalBytes,
+        fractionCompleted: 1.0,
+        phaseFraction: 1.0,
+        currentFileName: rootName),
+      force: true)
+
     try Task.checkCancellation()
     try exclusiveRename(staging, destination)
     logBestEffort("done:verified-copy", source, destination)
   }
   public func moveFile(_ source: URL, to destination: URL) throws {
-    let e = try FileEntry(url: URL(fileURLWithPath: source.standardizedFileURL.path))
+    try moveFile(source, to: destination, progress: nil)
+  }
+  public func moveFile(
+    _ source: URL,
+    to destination: URL,
+    progress: (@Sendable (FileTransferProgress) -> Void)?
+  ) throws {
+    if iPhone.isManaged(source) { throw CoveError.unsupported(IPhoneBrowser.moveMessage) }
+    try iPhone.denyWrite(destination)
+    let normalizedSource = URL(fileURLWithPath: source.standardizedFileURL.path)
+    let e = try FileEntry(url: normalizedSource)
     guard !e.isDirectory && !e.isSymbolicLink else {
       throw CoveError.unsupported("初期版の検証付き移動は通常ファイルのみ対応します。フォルダはコピーをご利用ください。")
     }
     let id = try identity(source)
-    let before = try FileIntegrity.sha256(at: source)
-    try copy(source, to: destination)
+    try copy(source, to: destination, progress: progress)
     try same(source, id)
-    guard try FileIntegrity.sha256(at: source) == before,
-      try FileIntegrity.sha256(at: destination) == before
-    else { throw CoveError.verificationFailed }
+    progress?(
+      FileTransferProgress(
+        phase: .trashingSource,
+        completedBytes: e.size,
+        totalBytes: e.size,
+        fractionCompleted: 1.0,
+        phaseFraction: 1.0,
+        currentFileName: e.name))
     try Task.checkCancellation()
     try trash(source)  // Reversible source removal only after verification.
     logBestEffort("done:verified-move", source, destination)
   }
   public func trash(_ url: URL) throws {
+    try iPhone.denyWrite(url)
     let id = try identity(url)
     try log("begin:trash", url)
     var result: NSURL?
