@@ -2,6 +2,27 @@ import Foundation
 import Testing
 @testable import CoveCore
 
+@Test func guiPathStillFindsHomebrewLibimobiledevice() {
+  let dock = IPhoneProcess.searchDirectories(path: "/usr/bin:/bin:/usr/sbin:/sbin")
+  #expect(dock == ["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/opt/homebrew/bin", "/usr/local/bin"])
+  let thisMac = IPhoneProcess.searchDirectories(path: "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+  #expect(thisMac.first == "/usr/local/bin")
+  #expect(thisMac.contains("/opt/homebrew/bin"))
+  #expect(IPhoneProcess.searchDirectories(path: nil) == [
+    "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin",
+  ])
+  #expect(IPhoneProcess.searchDirectories(path: "/opt/homebrew/bin:/usr/bin").filter { $0 == "/opt/homebrew/bin" }.count == 1)
+
+  let brew = "/opt/homebrew/bin/idevice_id"
+  let local = "/usr/local/bin/idevice_id"
+  if FileManager.default.isExecutableFile(atPath: brew),
+     !FileManager.default.isExecutableFile(atPath: local),
+     !FileManager.default.isExecutableFile(atPath: "/usr/bin/idevice_id")
+  {
+    #expect(IPhoneProcess.toolURL("idevice_id", path: "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")?.path == brew)
+  }
+}
+
 @Test func ideviceIDPrefersUSBAndKeepsNetworkWhenUSBQueryFails() throws {
   let both = ScriptedCommands { command in
     if command.tool == "idevice_id" {
