@@ -708,14 +708,31 @@ enum IPhoneProcess {
       stderr: String(data: output.stderr, encoding: .utf8) ?? "")
   }
 
-  static func toolURL(_ name: String) -> URL? {
-    let path = ProcessInfo.processInfo.environment["PATH"]
-      ?? "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
-    for directory in path.split(separator: ":") where !directory.isEmpty {
-      let candidate = URL(fileURLWithPath: String(directory)).appendingPathComponent(name)
+  static func toolURL(_ name: String, path: String? = nil) -> URL? {
+    let searchPath = path ?? ProcessInfo.processInfo.environment["PATH"]
+    for directory in searchDirectories(path: searchPath) {
+      let candidate = URL(fileURLWithPath: directory).appendingPathComponent(name)
       if FileManager.default.isExecutableFile(atPath: candidate.path) { return candidate }
     }
     return nil
+  }
+
+  /// Directories searched for `idevice_id` and the other libimobiledevice tools.
+  /// A missing PATH keeps the old Homebrew-first fallback. A set PATH is used as-is,
+  /// then Homebrew's standard prefixes are appended. Dock and Finder launch Cove with
+  /// `PATH=/usr/bin:/bin:/usr/sbin:/sbin` (this Mac prepends `/usr/local/bin` only),
+  /// which does not include `/opt/homebrew/bin`.
+  static func searchDirectories(path: String?) -> [String] {
+    let fallback = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+    var directories = path?
+      .split(separator: ":")
+      .map(String.init)
+      .filter { !$0.isEmpty } ?? fallback
+    if directories.isEmpty { directories = fallback }
+    for extra in ["/opt/homebrew/bin", "/usr/local/bin"] where !directories.contains(extra) {
+      directories.append(extra)
+    }
+    return directories
   }
 }
 
