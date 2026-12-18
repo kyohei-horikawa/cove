@@ -183,6 +183,7 @@ public actor FileOperations: FileOperating {
   typealias ExclusiveRenameImpl = @Sendable (UnsafePointer<CChar>, UnsafePointer<CChar>) -> Int32
   private let fm = FileManager.default
   private let journalURL: URL
+  private let iPhone: IPhoneBrowser
   private let exclusiveRenameImpl: ExclusiveRenameImpl
   private enum Undo: Sendable {
     case folder(URL, String)
@@ -191,12 +192,14 @@ public actor FileOperations: FileOperating {
   }
   private var undoStack: [Undo] = []
   public var canUndo: Bool { !undoStack.isEmpty }
-  public init(journalURL: URL) {
+  public init(journalURL: URL, iPhone: IPhoneBrowser = .shared) {
     self.journalURL = journalURL
+    self.iPhone = iPhone
     self.exclusiveRenameImpl = Self.systemExclusiveRename
   }
-  init(journalURL: URL, exclusiveRenameImpl: @escaping ExclusiveRenameImpl) {
+  init(journalURL: URL, exclusiveRenameImpl: @escaping ExclusiveRenameImpl, iPhone: IPhoneBrowser = .shared) {
     self.journalURL = journalURL
+    self.iPhone = iPhone
     self.exclusiveRenameImpl = exclusiveRenameImpl
   }
   private static func systemExclusiveRename(
@@ -367,6 +370,7 @@ public actor FileOperations: FileOperating {
     try? fm.removeItem(at: container)
   }
   public func createFolder(at url: URL) throws {
+    try iPhone.denyWrite(url)
     try Self.validateName(url.lastPathComponent)
     try ensureFree(url)
     try log("begin:create-folder", url)
@@ -375,6 +379,7 @@ public actor FileOperations: FileOperating {
     logBestEffort("done:create-folder", url)
   }
   public func rename(_ source: URL, to name: String) throws -> URL {
+    try iPhone.denyWrite(source)
     try Self.validateName(name)
     let normalizedSource = URL(fileURLWithPath: source.standardizedFileURL.path)
     let target = normalizedSource.deletingLastPathComponent().appendingPathComponent(name)
@@ -401,6 +406,7 @@ public actor FileOperations: FileOperating {
     progress: (@Sendable (FileTransferProgress) -> Void)?
   ) throws -> URL {
     try Task.checkCancellation()
+    try iPhone.denyWrite(source)
     let freshSource = URL(fileURLWithPath: source.standardizedFileURL.path)
     let entry = try FileEntry(url: freshSource)
     let parent = freshSource.deletingLastPathComponent()
@@ -587,9 +593,14 @@ public actor FileOperations: FileOperating {
     progress: (@Sendable (FileTransferProgress) -> Void)?
   ) throws {
     try Task.checkCancellation()
+    try iPhone.denyWrite(destination)
     try Self.validateName(destination.lastPathComponent)
     try ensureFree(destination)
     let normalizedSource = URL(fileURLWithPath: source.standardizedFileURL.path)
+    if iPhone.isManaged(normalizedSource) {
+      progress?(FileTransferProgress(phase: .preparing, currentFileName: normalizedSource.lastPathComponent))
+      try iPhone.materialize(normalizedSource)
+    }
     let sourceEntry = try FileEntry(url: normalizedSource)
     if sourceEntry.isDirectory && !sourceEntry.isSymbolicLink {
       let sourcePath = source.resolvingSymlinksInPath().standardizedFileURL.path
@@ -719,6 +730,8 @@ public actor FileOperations: FileOperating {
     to destination: URL,
     progress: (@Sendable (FileTransferProgress) -> Void)?
   ) throws {
+    if iPhone.isManaged(source) { throw CoveError.unsupported(IPhoneBrowser.moveMessage) }
+    try iPhone.denyWrite(destination)
     let normalizedSource = URL(fileURLWithPath: source.standardizedFileURL.path)
     let e = try FileEntry(url: normalizedSource)
     guard !e.isDirectory && !e.isSymbolicLink else {
@@ -740,6 +753,7 @@ public actor FileOperations: FileOperating {
     logBestEffort("done:verified-move", source, destination)
   }
   public func trash(_ url: URL) throws {
+    try iPhone.denyWrite(url)
     let id = try identity(url)
     try log("begin:trash", url)
     var result: NSURL?

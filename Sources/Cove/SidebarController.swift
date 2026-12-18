@@ -69,7 +69,9 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     let isEjectable: Bool
   }
   private var cachedVolumes: [CachedVolume] = []
+  private var cachedIPhones: [IPhoneVolume] = []
   private var volumeRefreshTask: Task<Void, Never>?
+  private var iPhoneRefreshTask: Task<Void, Never>?
   override func loadView() {
     let effect = NSVisualEffectView()
     effect.material = .sidebar
@@ -131,6 +133,7 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     ])
     refresh()
     refreshVolumes()
+    refreshIPhones()
   }
   func refreshVolumes() {
     volumeRefreshTask?.cancel()
@@ -188,6 +191,17 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
       }.value
       guard let self, !Task.isCancelled else { return }
       cachedVolumes = volumes
+      refresh()
+    }
+  }
+  func refreshIPhones() {
+    iPhoneRefreshTask?.cancel()
+    iPhoneRefreshTask = Task { [weak self] in
+      let phones = await Task.detached(priority: .utility) {
+        IPhoneBrowser.shared.connectedVolumes()
+      }.value
+      guard let self, !Task.isCancelled else { return }
+      cachedIPhones = phones
       refresh()
     }
   }
@@ -276,6 +290,12 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
         customToolTip: tipLines.joined(separator: "\n"),
         isEjectableVolume: volume.isEjectable,
         volumeCapacity: capacity))
+    }
+    for phone in cachedIPhones {
+      let tip = phone.network
+        ? L("iPhone（ネットワーク）\n%@", phone.title)
+        : L("iPhone\n%@", phone.title)
+      rows.append(Row(title: phone.title, symbol: "iphone", url: phone.url, customToolTip: tip))
     }
     if !StateStore.shared.state.recent.isEmpty {
       rows.append(Row(title: L("最近のフォルダ"), symbol: "", url: nil, isRecent: true))
@@ -1101,10 +1121,12 @@ extension SidebarController: NSMenuDelegate, NSMenuItemValidation {
       openTab.representedObject = url
       menu.addItem(openTab)
 
-      let terminal = NSMenuItem(title: L("Ghosttyで開く"), action: #selector(openRowInGhostty(_:)), keyEquivalent: "")
-      terminal.target = self
-      terminal.representedObject = url
-      menu.addItem(terminal)
+      if !IPhoneBrowser.shared.isManaged(url) {
+        let terminal = NSMenuItem(title: L("Ghosttyで開く"), action: #selector(openRowInGhostty(_:)), keyEquivalent: "")
+        terminal.target = self
+        terminal.representedObject = url
+        menu.addItem(terminal)
+      }
 
       let copyPath = NSMenuItem(title: L("パスをコピー"), action: #selector(copyRowPath(_:)), keyEquivalent: "")
       copyPath.target = self

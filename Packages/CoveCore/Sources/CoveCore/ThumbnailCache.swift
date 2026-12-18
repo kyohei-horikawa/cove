@@ -9,6 +9,9 @@ public actor ThumbnailCache: ThumbnailProviding {
     let bytes: Int
     var accessed: TimeInterval
   }
+  private static let imageExtensions: Set<String> = [
+    "jpg", "jpeg", "jpe", "png", "gif", "heic", "heif", "tif", "tiff", "webp", "bmp",
+  ]
   private let directory: URL
   private let byteLimit: Int
   private let entryLimit: Int
@@ -27,6 +30,11 @@ public actor ThumbnailCache: ThumbnailProviding {
       throw CoveError.unsupported("サムネイルサイズは32〜2048pxです。")
     }
     try Task.checkCancellation()
+    if IPhoneBrowser.shared.isManaged(url),
+       Self.imageExtensions.contains(url.pathExtension.lowercased())
+    {
+      try IPhoneBrowser.shared.materialize(url)
+    }
     guard let version = try version(of: url) else { return nil }
     let identity = "cove-thumbnail-v1\u{0}\(url.path)\u{0}\(version)\u{0}\(maxPixelSize)"
     let key = SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()

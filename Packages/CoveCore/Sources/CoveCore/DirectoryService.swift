@@ -1,8 +1,12 @@
 import Foundation
 
 public actor DirectoryService: DirectoryListing, FileSearching {
-  public init() {}
+  private let iPhone: IPhoneBrowser
+  public init(iPhone: IPhoneBrowser = .shared) { self.iPhone = iPhone }
   public func entries(at folder: URL, includingHidden: Bool = false) throws -> [FileEntry] {
+    if let remote = try iPhone.entries(at: folder, includingHidden: includingHidden) {
+      return remote
+    }
     return try autoreleasepool {
       try Task.checkCancellation()
       let keys: [URLResourceKey] = [
@@ -42,6 +46,9 @@ public actor DirectoryService: DirectoryListing, FileSearching {
     let prefix = rootPath == "/" ? "/" : rootPath + "/"
     guard folderPath != rootPath, folderPath.hasPrefix(prefix) else {
       throw CoveError.unsupported("フォルダを指定してください。")
+    }
+    if iPhone.isManaged(folder) {
+      return try entries(at: folder, includingHidden: includingHidden)
     }
     var directory = URL(fileURLWithPath: rootPath)
     for component in folderPath.dropFirst(prefix.count).split(separator: "/") {
@@ -128,6 +135,9 @@ public actor DirectoryService: DirectoryListing, FileSearching {
     }
   }
   public func statistics(at folder: URL) throws -> FolderStatistics {
+    if iPhone.isManaged(folder) {
+      throw CoveError.unsupported("iPhoneのフォルダ統計は計算しません。")
+    }
     var result = FolderStatistics()
     let root = URL(fileURLWithPath: folder.standardizedFileURL.path)
     let rootValues = try root.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
