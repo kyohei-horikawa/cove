@@ -633,3 +633,14 @@
 "iPhoneから読み込み中…" = "Reading from iPhone…";
 "iPhone（ネットワーク）\n%@" = "iPhone (Network)\n%@";
 "iPhone\n%@" = "iPhone\n%@";
+"コピーを照合" = "Verify Copies";
+"コピーの照合を切り替え" = "Toggle Copy Verification";
+"オフにすると照合せずコピーし、移動元は残します" = "When off, copies skip verification and the source is kept";
+"照合なしのコピーに切り替えました。移動元は削除しません。" = "Copies will skip verification. Sources will not be deleted.";
+"コピー後に照合します" = "Copies will be verified";
+"照合なしでコピー中" = "Copying without verification";
+"照合せずに%@項目をコピーしますか？" = "Copy %@ items without verification?";
+"保存先: %@\n照合しないため、移動元はゴミ箱へ入れません。" = "Destination: %@\nThe source stays in place because this copy is not verified.";
+"照合せずコピー" = "Copy Without Verification";
+"照合なしでコピーしました" = "Copied without verification";
+"照合なしでコピーしました。移動元は残しています。" = "Copied without verification. The source was kept.";

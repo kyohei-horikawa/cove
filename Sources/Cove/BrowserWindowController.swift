@@ -503,13 +503,14 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     return field.stringValue
   }
   enum TransferProgressKind: Sendable {
-    case move, copy, duplicate
+    case move, copy, duplicate, unverifiedCopy
 
     var titleKey: String {
       switch self {
       case .move: return "移動中"
       case .copy: return "コピー中"
       case .duplicate: return "複製中"
+      case .unverifiedCopy: return "照合なしでコピー中"
       }
     }
   }
@@ -593,7 +594,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     let percentSuffix = displayFraction.map { " · \(Int(($0 * 100).rounded()))%" } ?? ""
     if transferCancelling {
       status(L("キャンセル中…"))
-    } else if kind == .copy && progress.phase == .copying {
+    } else if (kind == .copy || kind == .unverifiedCopy) && progress.phase == .copying {
       status("\(L(kind.titleKey))\(countSuffix)\(percentSuffix)")
     } else {
       status("\(L(kind.titleKey))\(countSuffix) · \(phaseText)\(percentSuffix)")
@@ -1209,16 +1210,32 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
   }
   func transfer(_ sources: [URL], to destination: URL, moving: Bool) {
     guard !busy, !sources.isEmpty else { return }
-    if moving
+    // Card ingest does not come through here. iPhone copies stay verified.
+    let verify = StateStore.shared.state.verifiesCopies
+      || sources.contains(where: { IPhoneBrowser.shared.isManaged($0) })
+    if moving && verify
       && !confirm(
         L("%@ファイルを移動しますか？", String(sources.count)),
         L("保存先: %@\nコピーを検証した後、移動元をゴミ箱へ入れます。フォルダの移動は未対応です。", destination.path), button: L("検証して移動"))
     {
       return
     }
+    if moving && !verify
+      && !confirm(
+        L("照合せずに%@項目をコピーしますか？", String(sources.count)),
+        L("保存先: %@\n照合しないため、移動元はゴミ箱へ入れません。", destination.path),
+        button: L("照合せずコピー"))
+    {
+      return
+    }
     let ops = operations
-    let label = moving ? L("移動と検証中") : L("コピーと検証中")
-    let kind: TransferProgressKind = moving ? .move : .copy
+    let label = verify
+      ? (moving ? L("移動と検証中") : L("コピーと検証中"))
+      : L("照合なしでコピー中")
+    let unverifiedDone = moving
+      ? L("照合なしでコピーしました。移動元は残しています。")
+      : L("照合なしでコピーしました")
+    let kind: TransferProgressKind = verify ? (moving ? .move : .copy) : .unverifiedCopy
     let total = sources.count
     let firstName = sources.first?.lastPathComponent
     runOperation(label) { [weak self] in
@@ -1250,16 +1267,20 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
               progress: progress)
           }
         }
-        if moving {
-          try await ops.moveFile(source, to: target, progress: reportProgress)
+        if moving && verify {
+          try await ops.moveFile(source, to: target, progress: reportProgress, verify: true)
           await MainActor.run {
             TagStore.shared.migratePath(from: source.path, to: target.path, includeDescendants: false)
           }
         } else {
-          try await ops.copy(source, to: target, progress: reportProgress)
+          // Unverified moves stay copies: the source is not trashed.
+          try await ops.copy(source, to: target, progress: reportProgress, verify: verify)
         }
         priorBytes += itemSize
         created.append(target)
+      }
+      if !verify {
+        await MainActor.run { self?.pendingCompletionStatus = unverifiedDone }
       }
       return created
     }
@@ -1516,6 +1537,14 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     activePane.table.sizeLastColumnToFit()
     saveState()
     status(L("作成日時・更新日時の列を表示しました。列見出しのクリックで並べ替えできます"))
+  }
+  @objc func toggleCopyVerification(_ sender: Any?) {
+    let next = !StateStore.shared.state.verifiesCopies
+    StateStore.shared.state.verifyCopies = next
+    saveState()
+    status(next
+      ? L("コピー後に照合します")
+      : L("照合なしのコピーに切り替えました。移動元は削除しません。"))
   }
   @objc func toggleFolderSizes(_ sender: Any?) {
     let next = !StateStore.shared.state.showsFolderSizes
@@ -2016,6 +2045,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     }
     if a == #selector(toggleFolderSizes(_:)) {
       item.state = StateStore.shared.state.showsFolderSizes ? .on : .off
+      return mainWindowKey
+    }
+    if a == #selector(toggleCopyVerification(_:)) {
+      item.state = StateStore.shared.state.verifiesCopies ? .on : .off
       return mainWindowKey
     }
     if a == #selector(toggleColumn(_:)) {

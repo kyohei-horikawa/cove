@@ -182,6 +182,8 @@ import Carbon
     add(
       edit, L("対向ペインへ移動…"), #selector(BrowserWindowController.moveToOther(_:)),
       String(UnicodeScalar(NSF6FunctionKey)!), [])
+    edit.addItem(.separator())
+    add(edit, L("コピーを照合"), #selector(BrowserWindowController.toggleCopyVerification(_:)), "", [])
     let view = menu(L("表示"))
     let languageItem = NSMenuItem(title: L("言語"), action: nil, keyEquivalent: "")
     let languages = NSMenu(title: L("言語"))

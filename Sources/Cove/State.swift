@@ -43,6 +43,9 @@ struct SavedState: Codable {
   var cardIngest: CardIngestPreferences?
   var calculateFolderSizes: Bool?
   var showsFolderSizes: Bool { calculateFolderSizes ?? true }
+  /// Nil keeps the original default: hash-check a copy before publishing it.
+  var verifyCopies: Bool?
+  var verifiesCopies: Bool { verifyCopies ?? true }
 }
 @MainActor final class StateStore {
   static let shared = StateStore()

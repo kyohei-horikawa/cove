@@ -74,6 +74,9 @@ public enum FileIntegrity {
   }
 
   static func manifest(at root: URL, onRead: (Int64, String) -> Void) throws -> String {
+    // Tests set this for the current task to prove which roots a copy re-reads.
+    // Production leaves it unset, so this is a nil check.
+    ManifestReadTrace.box?.add(root.standardizedFileURL.path)
     var items: [ManifestItem] = []
     var pending: [(URL, String)] = [(URL(fileURLWithPath: root.standardizedFileURL.path), "")]
     while let (url, relative) = pending.popLast() {
@@ -101,6 +104,25 @@ public enum FileIntegrity {
       }
     }
     return try digest(for: items)
+  }
+}
+
+/// Counts `FileIntegrity.manifest` calls on the current task. Unset unless a test opts in.
+enum ManifestReadTrace {
+  @TaskLocal static var box: Box?
+  final class Box: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [String] = []
+    func add(_ path: String) {
+      lock.lock()
+      values.append(path)
+      lock.unlock()
+    }
+    func snapshot() -> [String] {
+      lock.lock()
+      defer { lock.unlock() }
+      return values
+    }
   }
 }
 
@@ -585,18 +607,26 @@ public actor FileOperations: FileOperating {
     return try FileIntegrity.digest(for: items)
   }
   public func copy(_ source: URL, to destination: URL) throws {
-    try copy(source, to: destination, progress: nil)
+    try copy(source, to: destination, progress: nil, verify: true)
+  }
+  public func copy(_ source: URL, to destination: URL, verify: Bool) throws {
+    try copy(source, to: destination, progress: nil, verify: verify)
   }
   public func copy(
     _ source: URL,
     to destination: URL,
-    progress: (@Sendable (FileTransferProgress) -> Void)?
+    progress: (@Sendable (FileTransferProgress) -> Void)?,
+    verify: Bool = true
   ) throws {
     try Task.checkCancellation()
     try iPhone.denyWrite(destination)
     try Self.validateName(destination.lastPathComponent)
     try ensureFree(destination)
     let normalizedSource = URL(fileURLWithPath: source.standardizedFileURL.path)
+    // iPhone copies always re-check. The preference does not apply to them.
+    let shouldVerify = verify || iPhone.isManaged(normalizedSource)
+    // Verified copies still report copying as the first half and verification as the second.
+    let copyFractionScale = shouldVerify ? 0.5 : 1.0
     if iPhone.isManaged(normalizedSource) {
       progress?(FileTransferProgress(phase: .preparing, currentFileName: normalizedSource.lastPathComponent))
       try iPhone.materialize(normalizedSource)
@@ -651,7 +681,7 @@ public actor FileOperations: FileOperating {
           phase: .copying,
           completedBytes: min(copiedBytes, totalBytes),
           totalBytes: totalBytes,
-          fractionCompleted: 0.5 * phaseFrac,
+          fractionCompleted: copyFractionScale * phaseFrac,
           phaseFraction: phaseFrac,
           currentFileName: name))
     }
@@ -660,75 +690,81 @@ public actor FileOperations: FileOperating {
         phase: .copying,
         completedBytes: totalBytes,
         totalBytes: totalBytes,
-        fractionCompleted: 0.5,
+        fractionCompleted: copyFractionScale,
         phaseFraction: 1.0,
         currentFileName: rootName),
       force: true)
 
-    emitThrottled(
-      FileTransferProgress(
-        phase: .verifying,
-        completedBytes: 0,
-        totalBytes: totalBytes,
-        fractionCompleted: 0.5,
-        phaseFraction: 0,
-        currentFileName: rootName),
-      force: true)
+    if shouldVerify {
+      emitThrottled(
+        FileTransferProgress(
+          phase: .verifying,
+          completedBytes: 0,
+          totalBytes: totalBytes,
+          fractionCompleted: 0.5,
+          phaseFraction: 0,
+          currentFileName: rootName),
+        force: true)
 
-    let verifyTotalBytes = totalBytes * 2
-    var verifiedReadBytes: Int64 = 0
-    let copied = try FileIntegrity.manifest(at: staging) { delta, name in
-      verifiedReadBytes += delta
-      let phaseFrac = verifyTotalBytes > 0
-        ? min(1.0, Double(verifiedReadBytes) / Double(verifyTotalBytes)) : 1.0
-      let displayBytes = min(totalBytes, verifiedReadBytes / 2)
+      let verifyTotalBytes = totalBytes * 2
+      var verifiedReadBytes: Int64 = 0
+      let copied = try FileIntegrity.manifest(at: staging) { delta, name in
+        verifiedReadBytes += delta
+        let phaseFrac = verifyTotalBytes > 0
+          ? min(1.0, Double(verifiedReadBytes) / Double(verifyTotalBytes)) : 1.0
+        let displayBytes = min(totalBytes, verifiedReadBytes / 2)
+        emitThrottled(
+          FileTransferProgress(
+            phase: .verifying,
+            completedBytes: displayBytes,
+            totalBytes: totalBytes,
+            fractionCompleted: 0.5 + 0.5 * phaseFrac,
+            phaseFraction: phaseFrac,
+            currentFileName: name))
+      }
+      let recheckedSource = try FileIntegrity.manifest(at: normalizedSource) { delta, name in
+        verifiedReadBytes += delta
+        let phaseFrac = verifyTotalBytes > 0
+          ? min(1.0, Double(verifiedReadBytes) / Double(verifyTotalBytes)) : 1.0
+        let displayBytes = min(totalBytes, verifiedReadBytes / 2)
+        emitThrottled(
+          FileTransferProgress(
+            phase: .verifying,
+            completedBytes: displayBytes,
+            totalBytes: totalBytes,
+            fractionCompleted: 0.5 + 0.5 * phaseFrac,
+            phaseFraction: phaseFrac,
+            currentFileName: name))
+      }
+      guard before == copied, recheckedSource == before else {
+        throw CoveError.verificationFailed
+      }
       emitThrottled(
         FileTransferProgress(
           phase: .verifying,
-          completedBytes: displayBytes,
+          completedBytes: totalBytes,
           totalBytes: totalBytes,
-          fractionCompleted: 0.5 + 0.5 * phaseFrac,
-          phaseFraction: phaseFrac,
-          currentFileName: name))
+          fractionCompleted: 1.0,
+          phaseFraction: 1.0,
+          currentFileName: rootName),
+        force: true)
     }
-    let recheckedSource = try FileIntegrity.manifest(at: normalizedSource) { delta, name in
-      verifiedReadBytes += delta
-      let phaseFrac = verifyTotalBytes > 0
-        ? min(1.0, Double(verifiedReadBytes) / Double(verifyTotalBytes)) : 1.0
-      let displayBytes = min(totalBytes, verifiedReadBytes / 2)
-      emitThrottled(
-        FileTransferProgress(
-          phase: .verifying,
-          completedBytes: displayBytes,
-          totalBytes: totalBytes,
-          fractionCompleted: 0.5 + 0.5 * phaseFrac,
-          phaseFraction: phaseFrac,
-          currentFileName: name))
-    }
-    guard before == copied, recheckedSource == before else {
-      throw CoveError.verificationFailed
-    }
-    emitThrottled(
-      FileTransferProgress(
-        phase: .verifying,
-        completedBytes: totalBytes,
-        totalBytes: totalBytes,
-        fractionCompleted: 1.0,
-        phaseFraction: 1.0,
-        currentFileName: rootName),
-      force: true)
 
     try Task.checkCancellation()
     try exclusiveRename(staging, destination)
-    logBestEffort("done:verified-copy", source, destination)
+    logBestEffort(shouldVerify ? "done:verified-copy" : "done:unverified-copy", source, destination)
   }
   public func moveFile(_ source: URL, to destination: URL) throws {
-    try moveFile(source, to: destination, progress: nil)
+    try moveFile(source, to: destination, progress: nil, verify: true)
+  }
+  public func moveFile(_ source: URL, to destination: URL, verify: Bool) throws {
+    try moveFile(source, to: destination, progress: nil, verify: verify)
   }
   public func moveFile(
     _ source: URL,
     to destination: URL,
-    progress: (@Sendable (FileTransferProgress) -> Void)?
+    progress: (@Sendable (FileTransferProgress) -> Void)?,
+    verify: Bool = true
   ) throws {
     if iPhone.isManaged(source) { throw CoveError.unsupported(IPhoneBrowser.moveMessage) }
     try iPhone.denyWrite(destination)
@@ -737,8 +773,14 @@ public actor FileOperations: FileOperating {
     guard !e.isDirectory && !e.isSymbolicLink else {
       throw CoveError.unsupported("初期版の検証付き移動は通常ファイルのみ対応します。フォルダはコピーをご利用ください。")
     }
+    if !verify {
+      // Leave the source. An unverified copy is not a reason to trash it.
+      try copy(source, to: destination, progress: progress, verify: false)
+      logBestEffort("done:unverified-copy-kept-source", source, destination)
+      return
+    }
     let id = try identity(source)
-    try copy(source, to: destination, progress: progress)
+    try copy(source, to: destination, progress: progress, verify: true)
     try same(source, id)
     progress?(
       FileTransferProgress(
